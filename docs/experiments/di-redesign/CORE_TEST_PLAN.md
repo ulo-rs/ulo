@@ -723,7 +723,7 @@ Breaks planted, each in the working tree and then restored:
 
 ### Q28-14 status (the HTTP suite published)
 
-- Leaf: `scripts/release_check.py lockstep` derives `ulo-http-conformance` as a leaf, 17 core crates and 42 leaves. The suite owns no doc-hidden module: it re-exports `Slots`, `startup_failed!`, `report`, `failures_dir` and `PARALLEL_VAR` from `ulo-conformance-support`, so one copy of each exists.
+- Leaf: `scripts/release_check.py lockstep` derives `ulo-http-conformance` as a leaf. The suite owns no doc-hidden module: it re-exports `Slots`, `startup_failed!`, `report`, `failures_dir` and `PARALLEL_VAR` from `ulo-conformance-support`, so one copy of each exists.
 - The stamper writes `#[ignore = reason]` with the reason a literal, so libtest prints the declared reason as written, with no prefix; `tests/ignore_reason.rs` reads it from libtest's report.
 - The README's first run, the suite stamped over the reference host on `OnTokio`, compiles as a doctest of the crate; `check_readme_install.py` holds its Install section to the workspace version; `ci/public-reach.txt` lists the crate.
 - `failures_dir` is the support crate's, which reads the running test binary's target directory rather than `CARGO_MANIFEST_DIR`, a registry-cache directory once published.
@@ -736,3 +736,25 @@ Breaks planted, each in the working tree and then restored:
 | the README's first run misnaming an item | the crate's doctest |
 | a caret on the README pin | `check_readme_install.py`, naming the line |
 | a `ulo_http::__private` path in the fixture | `private_paths.py scan` |
+
+### Q28-14 status (the WebSocket suite published)
+
+- Leaf: `scripts/release_check.py lockstep` derives `ulo-ws-conformance` as a leaf, 17 core crates and 43 leaves. The suite owns no doc-hidden module: it re-exports `Slots`, `startup_failed!`, `report`, `skipped`, `failures_dir` and `PARALLEL_VAR` from `ulo-conformance-support`, so one copy of each exists, and `skips` is a public function the stamper calls with the declaration scenario's name, which the stamper writes once and checks against its list.
+- The stamper writes `#[ignore = reason]` with the reason a literal, so libtest prints the declared reason as written; `tests/ignore_reason.rs` stamps the suite over the standalone server and reads the line from libtest's report.
+- The README's first run, the suite stamped over `ulo-ws-hyper`'s standalone server on tokio, compiles as a doctest of the crate; it names the four declarations a host sets, `PORT`, `CLOSES_IDLE_AT_DRAIN`, `why_not_upgrades` and `connections_read`; `check_readme_install.py` holds its Install section to the workspace version; `ci/public-reach.txt` lists the crate, and the suite re-exports `Port`, which `Host::PORT` names.
+- The suite has no cargo feature and no runtime crate among its normal dependencies; `runtime_levels.py` holds it at `runtime-free`.
+- `failures_dir` is the support crate's, which reads the running test binary's target directory rather than `CARGO_MANIFEST_DIR`.
+- The `community ws` job builds `fixtures/community-ws`, a server written outside the workspace: its own accept loop, request-head parsing and handshake handling over a bare tokio listener, with `GatewayTable` and `Switch::serve` from `ulo-ws`, run through the suite with `private_paths.py scan` over it first. It names no `ulo-ws-hyper`, `ulo-server-hyper` or hyper crate in its normal dependencies, needs no private item of `ulo-ws`, `ulo-http` or `ulo`, and passes 42 scenarios. It refuses 400 with `Connection: close` an HTTP/1.1 request with no `Host`, two `Host` lines and any `Transfer-Encoding`, which `ulo-ws-hyper` refuses through `ulo_http::__private::missing_host` and `ambiguous_head`; no scenario sends any of them, so the suite passes the fixture with the check removed.
+- Packaged alone against the alpha.3 crates on crates.io, the suite compiles and 38 of 42 scenarios pass; `connect_refusal_closes_by_kind`, `handshake_checks_origin`, `refuse_handshake_answers_401_or_403` and `refuse_handshake_answers_the_error_s_http_status` assert behaviour of `ulo-ws` that master has and alpha.3 lacks, so the suite is published with the version that carries it.
+
+| Plant | Check that fails |
+| --- | --- |
+| `#[ignore = concat!(..)]` in place of the literal | `tests/ignore_reason.rs`, the ignore reason absent from the report |
+| the README's first run misnaming an item | the crate's doctest |
+| a caret on the README pin | `check_readme_install.py`, naming the line |
+| a `ulo_http::__private` path in the fixture | `private_paths.py scan` |
+| a `tokio` normal dependency in the suite | `runtime_levels.py`, naming the chain |
+| the `Port` re-export removed | `public_reach.py check`, naming `Host` and `ulo_ws::gateway::Port` |
+| the declaration scenario renamed in the list alone | the suite's build, the stamper's constant naming it (E0425) |
+| a `#[doc(hidden)] pub mod __private` in the suite | `lockstep`: the suite placed in the core |
+| the fixture's server never closing an idle connection at the drain | `handshake_refuses_during_the_drain` |

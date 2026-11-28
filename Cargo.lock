@@ -10009,10 +10009,15 @@ dependencies = [
  "futures-io",
  "futures-util",
  "serde_json",
+ "tokio",
+ "tokio-util",
  "ulo",
+ "ulo-conformance-support",
  "ulo-http",
+ "ulo-runtime-tokio",
  "ulo-transport",
  "ulo-ws",
+ "ulo-ws-hyper",
 ]
 
 [[package]]

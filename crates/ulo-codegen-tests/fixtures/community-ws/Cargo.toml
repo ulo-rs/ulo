@@ -1,0 +1,27 @@
+[package]
+name = "community-ws"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A WebSocket server written as a crate outside the workspace would write one: ulo-ws's public serving surface over a bare tokio listener"
+
+# Its own workspace root: built as a crate outside the repository's workspace is, against the
+# real crates by path, and never adopted by the workspace.
+[workspace]
+
+[dependencies]
+ulo = { path = "../../../ulo" }
+ulo-http = { path = "../../../ulo-http" }
+ulo-transport = { path = "../../../ulo-transport" }
+ulo-ws = { path = "../../../ulo-ws" }
+http = "1"
+httparse = "1"
+tokio = { version = "1", features = ["net", "io-util", "sync", "macros", "rt"] }
+# `compat`: the accepted stream, tokio's I/O traits, reaches `Upgraded::from_futures` as `futures-io`'s.
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[dev-dependencies]
+# By path, the suite in this tree; a server outside the repository depends on the published crate.
+ulo-ws-conformance = { path = "../../../ulo-ws-conformance" }
+ulo-runtime-tokio = { path = "../../../ulo-runtime-tokio" }
+tokio = { version = "1", features = ["net", "macros", "rt-multi-thread", "sync", "time"] }
