@@ -34,7 +34,7 @@ pub enum Codec {
 }
 
 /// CBOR's `null`, which an empty payload decodes as.
-const CBOR_NULL: [u8; 1] = [0xf6];
+pub(crate) const CBOR_NULL: [u8; 1] = [0xf6];
 
 impl Codec {
     /// Whether the codec carries raw bytes.
@@ -76,14 +76,17 @@ impl Codec {
         Ok(Bytes::from(out))
     }
 
+    /// One whole frame. A frame that does not decode fails with an error naming where it broke
+    /// and never a value the peer wrote: a link logs it, and the decoder's own text quotes the
+    /// frame, its headers among it.
     pub fn decode_frame(self, bytes: &[u8]) -> Result<Frame, BoxError> {
         match self {
             Codec::Json => {
-                let wire: WireIn<Box<RawValue>> = serde_json::from_slice(bytes)?;
+                let wire: WireIn<Box<RawValue>> = serde_json::from_slice(bytes).map_err(FrameUndecodable::json)?;
                 wire.into_frame(|raw| Ok(Data(Bytes::copy_from_slice(raw.get().as_bytes()))))
             }
             Codec::Cbor => {
-                let wire: WireIn<ciborium::Value> = ciborium::from_reader(bytes)?;
+                let wire: WireIn<ciborium::Value> = ciborium::from_reader(bytes).map_err(FrameUndecodable::cbor)?;
                 wire.into_frame(|value| {
                     let mut out = Vec::new();
                     ciborium::into_writer(&value, &mut out)?;
@@ -278,7 +281,7 @@ impl<D> WireIn<D> {
             "cancel" => Frame::Cancel { id: id()? },
             "credit" => Frame::Credit { id: id()?, n: n.ok_or_else(|| missing(kind, "n"))? },
             "goaway" => Frame::Goaway,
-            other => return Err(format!("`{other}` is not a frame kind").into()),
+            _ => return Err("the frame's `t` names no frame kind".into()),
         })
     }
 }
@@ -286,6 +289,43 @@ impl<D> WireIn<D> {
 fn missing(kind: &str, field: &str) -> BoxError {
     format!("a `{kind}` frame lacks `{field}`").into()
 }
+
+/// A frame the codec did not decode, by the decoder's category and position alone: a field of the
+/// wrong type is reported as the grammar's, never as the value written in it.
+#[derive(Debug)]
+struct FrameUndecodable(String);
+
+impl FrameUndecodable {
+    fn json(error: serde_json::Error) -> BoxError {
+        use serde_json::error::Category;
+        let at = format!("at line {} column {}", error.line(), error.column());
+        Box::new(FrameUndecodable(match error.classify() {
+            Category::Syntax => format!("the frame is not valid JSON, {at}"),
+            Category::Eof => format!("the frame ends early, {at}"),
+            Category::Data => format!("the frame's members are not the grammar's, {at}"),
+            Category::Io => "the frame could not be read".to_owned(),
+        }))
+    }
+
+    fn cbor(error: ciborium::de::Error<io::Error>) -> BoxError {
+        use ciborium::de::Error;
+        Box::new(FrameUndecodable(match error {
+            Error::Syntax(offset) => format!("the frame is not valid CBOR, at byte {offset}"),
+            Error::Semantic(Some(offset), _) => format!("the frame's members are not the grammar's, at byte {offset}"),
+            Error::Semantic(None, _) => "the frame's members are not the grammar's".to_owned(),
+            Error::RecursionLimitExceeded => "the frame is nested past the decoder's limit".to_owned(),
+            Error::Io(_) => "the frame could not be read".to_owned(),
+        }))
+    }
+}
+
+impl fmt::Display for FrameUndecodable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FrameUndecodable {}
 
 /// `h` in order, a repeated name kept once per value.
 #[derive(Clone)]
@@ -388,6 +428,22 @@ fn detail_from(entry: serde_json::Value) -> Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame that does not decode is reported without a value the peer wrote: a header of the
+    /// wrong type, an unknown kind, a member of the wrong type on CBOR. Planted breaks: the
+    /// decoder's error passed through with `?`; the kind quoted.
+    #[test]
+    fn a_frame_that_does_not_decode_quotes_none_of_it() {
+        let refused = |codec: Codec, bytes: &[u8]| codec.decode_frame(bytes).expect_err("the frame does not decode").to_string();
+        let header = br#"{"t":"req","id":1,"p":"a","h":"Bearer hunter2-planted"}"#;
+        assert_eq!(refused(Codec::Json, header), "the frame's members are not the grammar's, at line 1 column 54");
+        assert_eq!(refused(Codec::Json, br#"{"t":"hunter2-planted"}"#), "the frame's `t` names no frame kind");
+        assert_eq!(refused(Codec::Json, br#"{"t": hunter2-planted}"#), "the frame is not valid JSON, at line 1 column 7");
+        let mut cbor = Vec::new();
+        ciborium::into_writer(&serde_json::json!({ "t": "req", "id": "hunter2-planted" }), &mut cbor).expect("CBOR encodes");
+        let text = refused(Codec::Cbor, &cbor);
+        assert!(text.starts_with("the frame's members are not the grammar's") && !text.contains("planted"), "{text}");
+    }
 
     /// Every kind's wire name reads back as that kind, `cancelled` included, and a name this
     /// version does not know as `internal`. Planted break: `cancelled` left out of the table.

@@ -1,7 +1,8 @@
 //! The transport-neutral half of every `ulo` transport (transports DESIGN §1, §2): how a handler
 //! parameter is built from a call ([`FromCall`]), how a handler's answer becomes a reply
 //! ([`IntoReply`]), the one error model ([`CallError`], [`ErrorKind`], [`Classify`], [`Details`]),
-//! extraction failures ([`ExtractError`]), declarative validation ([`Valid`], [`Validate`]),
+//! extraction failures ([`ExtractError`]) and decode failures described without their input
+//! ([`decode_json`], [`Misfit`]), declarative validation ([`Valid`], [`Validate`]),
 //! declared metadata ([`Metadata`]), load shedding ([`Admission`]), the count a server setting
 //! bounds ([`Count`]), call spans ([`span`]), stream-end tracking ([`Tracked`]), the tasks a
 //! server spawns ([`TaskSet`]), the one way a server builds its `prepare` failure
@@ -12,6 +13,7 @@
 
 mod admission;
 mod count;
+mod decode;
 mod details;
 mod error;
 mod extract;
@@ -45,6 +47,7 @@ pub mod __derive {
 
 pub use admission::{Admission, ConnectionAdmission, Permit, SHED_LOG_INTERVAL, ShedLog};
 pub use count::Count;
+pub use decode::{DecodeFailure, Misfit, ParsedValue, decode_json};
 pub use details::{Detail, Details, FieldViolation, Link};
 pub use error::{CallError, Classify, ErrorBounds, ErrorKind, SHUTDOWN_MESSAGE};
 pub use extract::{ExtractError, FromCall, Injected};

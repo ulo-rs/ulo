@@ -16,7 +16,7 @@ use crate::lifecycle::phase::Phase as Stage;
 use crate::lifecycle::shutdown;
 use crate::module::Module;
 use crate::module::handle::ModuleRef;
-use crate::redact::{Redacted, redact, scrub_text};
+use crate::redact::{Redacted, redact, redact_as, scrub_text};
 use crate::runtime::Runtime;
 use crate::signal::Signal;
 use crate::timer::{BoxError, Timer};
@@ -178,10 +178,20 @@ impl AppHandle {
 
     /// Runs the graph's own redaction over `err`: every `Secret` registered with this app is
     /// replaced, and userinfo is stripped from anything shaped like a URL (§9.3, X14). For code
-    /// outside the core that stores an outside error where it may be printed, such as
-    /// `ExtractError::Malformed`'s decoder error.
+    /// outside the core that stores an outside error where it may be printed, such as a typed
+    /// header's decode error in `ExtractError::Malformed`. Its text is the error's own, so an
+    /// error quoting input the caller sent goes through [`redact_as`](Self::redact_as).
     pub fn redact(&self, err: BoxError) -> Redacted {
         redact(&self.shared.graph().secrets, err)
+    }
+
+    /// An outside error kept under a text written for it: `text`, scrubbed as
+    /// [`redact`](Self::redact) scrubs, is what the `Redacted` prints, and `err` is reached through
+    /// [`Redacted::original`] and [`Redacted::downcast_ref`] alone. For an error whose own text
+    /// quotes input the caller sent, such as a decoder's: `ulo_transport::decode_json` keeps
+    /// serde_json's error under a message built from the failure's structure.
+    pub fn redact_as(&self, err: BoxError, text: String) -> Redacted {
+        redact_as(&self.shared.graph().secrets, err, text)
     }
 
     /// The same redaction over a text: every registered `Secret` replaced by `[redacted]`, and the
