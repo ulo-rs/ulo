@@ -7,9 +7,9 @@ description = "The conformance suite every Ulo WebSocket server runs, ulo-ws-hyp
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-# A dev-dependency of the WebSocket server crates and of nothing else. Cargo strips dev-dependencies
-# when publishing them, so this never needs a crates.io release.
-publish = false
+readme = "README.md"
+keywords = ["ulo", "websocket", "conformance", "testing"]
+categories = ["development-tools::testing", "web-programming::websocket"]
 
 [dependencies]
 ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
@@ -17,6 +17,9 @@ ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
 # `WithHttpStatus`: an error `/strict` refuses its handshake with names its HTTP status.
 ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
 ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.3" }
+# `Slots`, `startup_failed!`, `report`, `skipped`, `failures_dir` and `PARALLEL_VAR`, shared with the
+# other suites and re-exported here, so a server author depends on the suite alone.
+ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.3" }
 # The suite's client: `handshake` for the key and the accept value it derives. No runtime feature:
 # the client runs over the host's `futures-io` stream.
 async-tungstenite = { workspace = true, features = ["handshake"] }
@@ -26,6 +29,15 @@ futures-io.workspace = true
 # `io`: the upgrade request written and its response read over the host's stream.
 futures-util = { workspace = true, features = ["io"] }
 serde_json.workspace = true
+
+[dev-dependencies]
+# The README's first run, compiled as a doctest of this crate and run by `tests/ignore_reason.rs`:
+# the suite stamped over the standalone server on tokio. Cargo strips a dev-dependency that names
+# no version from the published manifest.
+ulo-ws-hyper = { path = "../ulo-ws-hyper" }
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
 
 [lints]
 workspace = true
