@@ -49,6 +49,20 @@ dependencies are `ulo`, `ulo-http`, `ulo-http-hyper` (the reference host), `ulo-
 dev-dependency, which Cargo strips when publishing, and the suite takes itself as one for the
 README's first run. The community-host fixture takes it through a dev-dependency too.
 
+`ulo-ws-conformance`, the WebSocket conformance suite, is a leaf by the same two conditions. It owns
+no doc-hidden module: `ws_conformance_suite!` expands to `Slots`, a public item of the support
+crate that the suite re-exports, and to the suite's own public items, reached through `$crate`.
+Its dependencies are `ulo`, `ulo-http`, `ulo-transport`, `ulo-ws` and the support crate, with no
+feature and no runtime crate: a server author's runtime arrives with the server. `ulo-ws`,
+`ulo-ws-hyper`, `ulo-http-poem` and the four other embedding host crates take it as a
+dev-dependency, which Cargo strips when publishing. The suite takes `ulo-ws-hyper`,
+`ulo-runtime-tokio`, `tokio` and `tokio-util` as dev-dependencies, for the README's first run and
+`tests/ignore_reason.rs`; the two `ulo` crates name no version, so Cargo strips them, and `tokio`
+and `tokio-util` are crates.io crates. The suite's normal dependencies are all published
+workspace crates and crates.io crates, and its two dev-dependencies on workspace crates are stripped,
+so it has no publish-order constraint beyond them, and no cycle with `ulo-ws-hyper` or `ulo-ws`, which
+take it as dev-dependencies. The community-ws fixture takes the suite through a dev-dependency.
+
 ## What `release check` checks
 
 The job checks out the last release, the nearest tag matching `v[0-9]*` among the ancestors of the
@@ -128,8 +142,8 @@ needs first.
 One pull request moves `[workspace.package] version` and every `=` pin to the new version,
 regenerates `Cargo.lock` for the workspace members, and updates the Install sections of `README.md`,
 `crates/ulo/README.md`, `crates/ulo-rpc-conformance/README.md`,
-`crates/ulo-runtime-conformance/README.md` and `crates/ulo-http-conformance/README.md`, which
-`scripts/check_readme_install.py` holds to the workspace version.
+`crates/ulo-runtime-conformance/README.md`, `crates/ulo-http-conformance/README.md` and
+`crates/ulo-ws-conformance/README.md`, which `scripts/check_readme_install.py` holds to the workspace version.
 While that version is a pre-release the Install sections pin each crate `=<version>`, and the
 script refuses any other operator: a caret on a pre-release also takes a later pre-release of the
 same version, which may break the first.
@@ -165,7 +179,8 @@ commit is tagged first. A crate is uploaded once every publishable workspace cra
 through a normal or build dependency, is on crates.io, and a name crates.io already has goes before
 a new name that is ready at the same time. Cargo strips a dev-dependency that names no version from
 the published manifest, so it imposes no order; `ulo-rpc-conformance` and `ulo-rpc-tcp` are each a
-dev-dependency of the other, and so are `ulo-runtime-conformance` and `ulo-runtime-smol`.
+dev-dependency of the other, and so are `ulo-runtime-conformance` and `ulo-runtime-smol`, and
+`ulo-ws-conformance` and `ulo-ws-hyper`.
 `ulo-http-conformance` depends on `ulo-http-hyper` through a normal dependency, so the reference
 host goes first; its dev-dependency on the suite, and the suite's on itself, impose nothing. A
 dev-dependency that names a version stays in the manifest and is resolved on crates.io, so it orders

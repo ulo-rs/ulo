@@ -1,33 +1,13 @@
-//! The conformance suite every `ulo-ws` server runs (transports DESIGN §3.5, §4): one scenario
+#![doc = include_str!("../README.md")]
+//!
+//! ## What the scenarios assert
+//!
+//! The suite is the WebSocket conformance suite of transports DESIGN §3.5 and §4: one scenario
 //! list, stamped per server by [`ws_conformance_suite!`] from a [`Host`] the server's crate
 //! implements in its `tests/`. `ulo-ws-hyper`'s standalone server is the reference; the upgrade
 //! hand-off on the HTTP server's port runs the same list, served by `ulo-http-hyper` and inside
 //! each framework an `Embed` adapter hosts the app in, which serves the app on its own listener
 //! through [`Host::serve`].
-//!
-//! ```ignore
-//! # // reason: a template for a server crate's tests/conformance.rs: it elides the host's bodies
-//! // crates/ulo-ws-hyper/tests/conformance.rs
-//! struct Standalone { read_count: ulo_ws_hyper::ReadCount }
-//!
-//! impl ulo_ws_conformance::Host for Standalone {
-//!     type Runtime = ulo_runtime_tokio::Tokio;
-//!     type Stream = ulo_http::Upgraded;
-//!     const PORT: ulo_ws::Port = ulo_ws::Port::Own;
-//!     const CLOSES_IDLE_AT_DRAIN: bool = true; // hyper's graceful shutdown
-//!     fn runtime() -> ulo_runtime_tokio::Tokio { ulo_runtime_tokio::Tokio::current() }
-//!     fn block_on<F: Future>(fut: F) -> F::Output { /* a runtime of its own per scenario */ }
-//!     fn bind(app: App<Connected>) -> (App<Connected>, Self) {
-//!         let server = ulo_ws_hyper::Server::new("127.0.0.1:0");
-//!         let read_count = server.read_count();
-//!         (app.bind(server), Standalone { read_count })
-//!     }
-//!     fn connections_read(&self) -> Option<usize> { Some(self.read_count.get()) }
-//!     async fn connect(addresses: &[BoundAddr]) -> io::Result<ulo_http::Upgraded> { /* a TCP connection */ }
-//! }
-//!
-//! ulo_ws_conformance::ws_conformance_suite!(Standalone);
-//! ```
 //!
 //! The suite names no runtime and depends on none. A scenario runs inside [`Host::block_on`] on
 //! the app's runtime, [`Host::runtime`], whose `Timer` bounds every wait, and speaks to the server
@@ -54,7 +34,6 @@
 //! read it. Unset or empty, it bounds nothing, and libtest's `--test-threads` still applies on top
 //! of it.
 
-use std::error::Error;
 use std::future::Future;
 use std::io;
 use std::time::Duration;
@@ -62,25 +41,20 @@ use std::time::Duration;
 use futures_io::{AsyncRead, AsyncWrite};
 use ulo::app::{Bound, Connected};
 use ulo::{App, BoundAddr, BoxFuture, Runtime, Signal};
-use ulo_ws::Port;
 
 mod app;
 pub mod cases;
 mod client;
-mod failures;
 
-pub use failures::failures_dir;
+pub use ulo_conformance_support::{PARALLEL_VAR, Slots, failures_dir, report, skipped, startup_failed};
+/// What [`Host::PORT`] names, so a host's crate writes it without depending on `ulo-ws`.
+pub use ulo_ws::Port;
 
 /// How long a scenario waits for anything it expects before failing.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The suite app's drain window: long enough for a scenario to act while the drain runs.
 pub const DRAIN: Duration = Duration::from_secs(4);
-
-/// The environment variable through which a host bounds how many scenarios of one suite run at
-/// once; the HTTP and RPC suites read the same one. A value that is not a positive integer fails
-/// every scenario through [`startup_failed!`].
-pub const PARALLEL_VAR: &str = "ULO_CONFORMANCE_PARALLEL";
 
 /// One WebSocket server as the suite drives it.
 ///
@@ -181,51 +155,12 @@ pub struct Serving {
     pub until_closed: BoxFuture<'static, ()>,
 }
 
-/// `error` and every source under it, joined by `: `, for a failure message: a scenario that fails
-/// while its server starts says what failed, the app's wiring, its `listen` or the connection, and
-/// why. A source whose text the message already carries is not repeated.
-pub fn report(error: &(dyn Error + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let line = cause.to_string();
-        if !text.contains(&line) {
-            text.push_str(": ");
-            text.push_str(&line);
-        }
-        source = cause.source();
-    }
-    text
-}
-
-/// Skips a scenario whose host is declared without the capability it needs: writes one line naming
-/// the scenario, the capability and the declared reason to the process's standard error, which
-/// libtest does not capture, so the line is in the run's output whether the test passes or fails.
-/// The scenario then returns, and libtest counts it as passed.
-pub fn skipped(scenario: &str, capability: &str, reason: &str) {
-    use std::io::Write;
-    // One write, so the line is not split by another test thread's output.
-    let line = format!("skipped `{scenario}`: declared without `{capability}`: {reason}\n");
-    let _ = io::stderr().write_all(line.as_bytes());
-}
-
-/// Fails a scenario whose environment did not start, as `panic!` with the same arguments would,
-/// after writing the message to a file of its own under [`failures_dir`]; the panic names the file.
-/// Every startup path in the suite fails through it, and a [`Host`] implementation's own startup
-/// should too.
-#[macro_export]
-macro_rules! startup_failed {
-    ($($arg:tt)+) => {
-        $crate::__private::startup_failed(::std::format!($($arg)+))
-    };
-}
-
 /// Stamps one `#[test]` per scenario in [`cases`] for the host type `$host`, each running its
 /// scenario through [`Host::block_on`].
 ///
 /// A scenario that cannot apply to a host is declared with its reason, and stamped
-/// `#[ignore = "not applicable: <reason>"]`, so the test report counts it as ignored rather than
-/// passed:
+/// `#[ignore = "<reason>"]`, so the test report counts it as ignored rather than passed and prints
+/// the reason beside it:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the server crate's own tests/conformance.rs
@@ -265,7 +200,9 @@ macro_rules! ws_conformance_suite {
             $(
                 ($skip, $d($d test:tt)*) => {
                     #[test]
-                    #[ignore = concat!("not applicable: ", $why)]
+                    // A literal: libtest prints an `ignore` reason only when it is one, and drops
+                    // a `concat!`'s.
+                    #[ignore = $why]
                     $d($d test)*
                 };
             )*
@@ -287,7 +224,7 @@ macro_rules! ws_conformance_suite {
         $crate::ws_conformance_suite!(@list $host);
     };
     (@list $host:ty) => {
-        $crate::ws_conformance_suite!(@cases $host;
+        $crate::ws_conformance_suite!(@cases $host; handshake_upgrades_as_the_host_declares;
             handshake_upgrades_as_the_host_declares => handshake::as_declared,
             handshake_switches_with_the_accept_key => handshake::switches,
             handshake_refuses_a_path_without_a_gateway => handshake::no_gateway,
@@ -332,188 +269,56 @@ macro_rules! ws_conformance_suite {
             discarded_stream_reports_nothing => stream_end::discarded,
         );
     };
-    (@cases $host:ty; $($name:ident => $module:ident :: $case:ident),* $(,)?) => {
-        static __ULO_WS_CONFORMANCE_SLOTS: $crate::__private::Slots = $crate::__private::Slots::new();
+    (@cases $host:ty; $declaration:ident; $($name:ident => $module:ident :: $case:ident),* $(,)?) => {
+        static __ULO_WS_CONFORMANCE_SLOTS: $crate::Slots = $crate::Slots::new();
         #[allow(dead_code, non_upper_case_globals)]
         mod __ulo_ws_conformance_scenarios {
             $(pub(super) const $name: () = ();)*
         }
-        const _: () = ::core::assert!(
-            $crate::__private::lists_declaration(&[$(::core::stringify!($name)),*]),
-            "the stamped scenarios do not include the upgrades declaration, which `__private::skips` never skips"
-        );
+        // `skips` never skips `$declaration`, the scenario asserting the upgrades declaration, so
+        // the list must name it: a list without it fails to compile here.
+        const _: () = __ulo_ws_conformance_scenarios::$declaration;
         $(
             __ulo_ws_conformance_stamp!($name, fn $name() {
-                if $crate::__private::skips(::std::stringify!($name), <$host as $crate::Host>::why_not_upgrades()) {
+                if $crate::skips(::std::stringify!($name), ::std::stringify!($declaration), <$host as $crate::Host>::why_not_upgrades()) {
                     return;
                 }
-                let _slot = __ULO_WS_CONFORMANCE_SLOTS.hold();
+                let _slot = __ULO_WS_CONFORMANCE_SLOTS.hold(None);
                 <$host as $crate::Host>::block_on($crate::cases::$module::$case::<$host>());
             });
         )*
     };
 }
 
-#[doc(hidden)]
-pub mod __private {
-    use std::num::NonZeroUsize;
-    use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
-
-    pub use crate::failures::startup_failed;
-    use crate::PARALLEL_VAR;
-
-    /// The scenario the upgrades declaration does not skip: it asserts the declaration itself.
-    const DECLARATION: &str = "handshake_upgrades_as_the_host_declares";
-
-    /// Whether the stamped `scenario` is skipped on a host whose `why_not_upgrades` answered
-    /// `why_not`, writing the skip's line when it is.
-    pub fn skips(scenario: &str, why_not: Option<&'static str>) -> bool {
-        match why_not {
-            Some(reason) if scenario != DECLARATION => {
-                crate::skipped(scenario, "upgrades", reason);
-                true
-            }
-            _ => false,
+/// Whether the stamped `scenario` is skipped on a host whose [`Host::why_not_upgrades`] answered
+/// `why_not`, writing the skip's line through [`skipped`] when it is: on such a host every
+/// scenario is skipped but `declaration`, the one asserting the declaration itself.
+/// [`ws_conformance_suite!`] calls it at the start of every scenario.
+pub fn skips(scenario: &str, declaration: &str, why_not: Option<&'static str>) -> bool {
+    match why_not {
+        Some(reason) if scenario != declaration => {
+            skipped(scenario, "upgrades", reason);
+            true
         }
-    }
-
-    /// Whether `scenarios`, the names the suite stamps, include `DECLARATION`. The stamping
-    /// macro asserts it in a constant, so a scenario list naming the declaration otherwise fails
-    /// to compile rather than having [`skips`] skip the declaration too.
-    pub const fn lists_declaration(scenarios: &[&str]) -> bool {
-        let wanted = DECLARATION.as_bytes();
-        let mut i = 0;
-        while i < scenarios.len() {
-            let name = scenarios[i].as_bytes();
-            if name.len() == wanted.len() {
-                let mut j = 0;
-                while j < name.len() && name[j] == wanted[j] {
-                    j += 1;
-                }
-                if j == name.len() {
-                    return true;
-                }
-            }
-            i += 1;
-        }
-        false
-    }
-
-    /// The slots one stamped suite's scenarios share. Each scenario runs on its own test thread,
-    /// so a slot is waited for by blocking that thread before the scenario's runtime starts.
-    pub struct Slots {
-        held: Mutex<usize>,
-        freed: Condvar,
-    }
-
-    impl Slots {
-        pub const fn new() -> Self {
-            Slots { held: Mutex::new(0), freed: Condvar::new() }
-        }
-
-        /// A slot when [`PARALLEL_VAR`] bounds the suite, held until the guard drops; `None`
-        /// otherwise.
-        pub fn hold(&'static self) -> Option<Slot> {
-            host_parallel().map(|parallel| self.hold_under(parallel))
-        }
-
-        /// A slot under the bound `parallel`, waited for while that many are held.
-        fn hold_under(&'static self, parallel: NonZeroUsize) -> Slot {
-            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            while *held >= parallel.get() {
-                held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
-            }
-            *held += 1;
-            Slot(self)
-        }
-    }
-
-    impl Default for Slots {
-        fn default() -> Self {
-            Slots::new()
-        }
-    }
-
-    /// One held slot, given back on drop, a scenario's panic included.
-    pub struct Slot(&'static Slots);
-
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            *self.0.held.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-            self.0.freed.notify_one();
-        }
-    }
-
-    /// [`PARALLEL_VAR`] as the host set it, read once per test binary: `None` unset or empty.
-    fn host_parallel() -> Option<NonZeroUsize> {
-        static HOST: OnceLock<Option<NonZeroUsize>> = OnceLock::new();
-        *HOST.get_or_init(|| match std::env::var(PARALLEL_VAR) {
-            Err(std::env::VarError::NotPresent) => None,
-            Ok(value) if value.trim().is_empty() => None,
-            Ok(value) => match value.trim().parse::<NonZeroUsize>() {
-                Ok(parallel) => Some(parallel),
-                Err(_) => startup_failed(format!("{PARALLEL_VAR} is `{value}`, not a positive integer")),
-            },
-            Err(std::env::VarError::NotUnicode(value)) => startup_failed(format!("{PARALLEL_VAR} is {value:?}, not a positive integer")),
-        })
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use std::num::NonZeroUsize;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
-
-        use super::Slots;
-
-        #[test]
-        fn a_bound_of_one_admits_one_holder_at_a_time() {
-            static SLOTS: Slots = Slots::new();
-            let one = NonZeroUsize::MIN;
-            let inside = Arc::new(AtomicUsize::new(0));
-            let most = Arc::new(AtomicUsize::new(0));
-            let threads: Vec<_> = (0..3)
-                .map(|_| {
-                    let (inside, most) = (Arc::clone(&inside), Arc::clone(&most));
-                    std::thread::spawn(move || {
-                        let slot = SLOTS.hold_under(one);
-                        let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
-                        most.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(20));
-                        inside.fetch_sub(1, Ordering::SeqCst);
-                        drop(slot);
-                    })
-                })
-                .collect();
-            for thread in threads {
-                thread.join().expect("a holder panicked");
-            }
-            assert_eq!(most.load(Ordering::SeqCst), 1, "two holders were inside a bound of one at once");
-            assert_eq!(*SLOTS.held.lock().expect("the slots' lock"), 0, "a slot was not given back");
-        }
+        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::__private::{lists_declaration, skips};
+    use super::skips;
+
+    const DECLARATION: &str = "handshake_upgrades_as_the_host_declares";
 
     #[test]
     fn a_host_declared_without_upgrades_skips_every_scenario_but_the_declaration_s() {
-        assert!(skips("event_round_trip", Some("the host hands over no upgraded I/O")));
-        assert!(!skips("handshake_upgrades_as_the_host_declares", Some("the host hands over no upgraded I/O")));
-    }
-
-    #[test]
-    fn a_list_without_the_declaration_is_refused() {
-        assert!(!lists_declaration(&["event_round_trip", "handshake_upgrades_as_declared"]));
-        assert!(lists_declaration(&["event_round_trip", "handshake_upgrades_as_the_host_declares"]));
+        assert!(skips("event_round_trip", DECLARATION, Some("the host hands over no upgraded I/O")));
+        assert!(!skips(DECLARATION, DECLARATION, Some("the host hands over no upgraded I/O")));
     }
 
     #[test]
     fn a_host_that_has_upgrades_skips_nothing() {
-        assert!(!skips("event_round_trip", None));
-        assert!(!skips("handshake_upgrades_as_the_host_declares", None));
+        assert!(!skips("event_round_trip", DECLARATION, None));
+        assert!(!skips(DECLARATION, DECLARATION, None));
     }
 }
