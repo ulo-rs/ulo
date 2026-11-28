@@ -71,10 +71,17 @@ pub(crate) struct MatchedRoute {
 }
 
 /// A matched route's path parameters, percent-decoded but for `%2F`, which stays as sent, in the
-/// order the pattern names them.
-#[derive(Clone, Debug, Default)]
+/// order the pattern names them. `Debug` prints the names and no value, since a route is where a
+/// token ends up when it is placed in a path.
+#[derive(Clone, Default)]
 pub struct PathParams {
     pub(crate) pairs: Vec<(Arc<str>, String)>,
+}
+
+impl std::fmt::Debug for PathParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.pairs.iter().map(|(name, _)| &**name)).finish()
+    }
 }
 
 impl PathParams {
@@ -235,5 +242,19 @@ impl HttpCx {
 impl AsRef<ExecutionRef> for HttpCx {
     fn as_ref(&self) -> &ExecutionRef {
         &self.inner.exec
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PathParams;
+
+    #[test]
+    fn a_path_params_debug_output_carries_the_names_and_no_value() {
+        let params = PathParams { pairs: vec![("token".into(), "s3cr3t-value".to_owned()), ("id".into(), "42".to_owned())] };
+        for text in [format!("{params:?}"), format!("{params:#?}")] {
+            assert!(!text.contains("s3cr3t") && !text.contains("42"), "a value appears in {text}");
+            assert!(text.contains("token") && text.contains("id"), "the names are kept: {text}");
+        }
     }
 }

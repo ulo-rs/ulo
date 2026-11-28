@@ -52,9 +52,16 @@ impl FromCall<Http> for HeaderMap {
 
 /// The `Last-Event-ID` a reconnecting SSE client sends: `None` on a first connection. It hands over
 /// what the client sent and resumes nothing; the handler decides what it means. A value that is
-/// not UTF-8 is `ExtractError::Malformed`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// not UTF-8 is `ExtractError::Malformed`. `Debug` prints whether one was sent and never the id,
+/// which is the caller's resumption token.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LastEventId(pub Option<String>);
+
+impl std::fmt::Debug for LastEventId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastEventId").field("sent", &self.0.is_some()).finish()
+    }
+}
 
 impl FromCall<Http> for LastEventId {
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
@@ -91,5 +98,15 @@ mod tests {
             assert!(!text.contains("s3cr3t") && !text.contains("sid=abc"), "a value appears in {text}");
             assert!(text.contains(name), "{name} is kept: {text}");
         }
+    }
+
+    #[test]
+    fn a_last_event_id_s_debug_output_says_whether_one_was_sent_and_never_the_id() {
+        let sent = LastEventId(Some("tok-s3cr3t".to_owned()));
+        for text in [format!("{sent:?}"), format!("{sent:#?}")] {
+            assert!(!text.contains("s3cr3t"), "the id appears in {text}");
+            assert!(text.contains("true"), "{text}");
+        }
+        assert!(format!("{:?}", LastEventId(None)).contains("false"));
     }
 }
