@@ -146,8 +146,9 @@ impl Error for Redacted {
 /// Under `Debug`, the framework's own types print no value the caller supplied: a request head, a
 /// header, a metadata map, a query string, an init payload and a GraphQL variable print their
 /// names or keys and no value. What names the call prints, its path and a GraphQL document among
-/// them. An error's message is outside the line: an extraction error's can quote the input it
-/// refused. A value the server wrote may print, a response header or a refusal's
+/// them. An extraction error of the framework's decoders names what did not fit by its path, the
+/// kind of value found and what the type expected, and quotes no value under `Display` or `Debug`.
+/// A value the server wrote may print, a response header or a refusal's
 /// `WWW-Authenticate` or `Retry-After`. That line is no permission to print a secret the server
 /// holds: a `Secret` redacts itself wherever it appears. A body type generic over the
 /// application's own `T` prints the application's data, which ulo cannot classify; wrap a

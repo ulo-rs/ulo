@@ -6,6 +6,9 @@
 //! `Missing { param: "page" }` and a value that does not parse `Malformed { param: "page", .. }`;
 //! in a form body both are `Mismatched { param: "page", .. }`.
 //!
+//! A failure's message never quotes the request: its error type writes what [`Misfit`] writes for
+//! each of serde's constructors, and its own messages name counts and types, not values or keys.
+//!
 //! In a query or a form, a struct's or a map's entries are the pairs grouped by name, each group in
 //! the order its name first appears and its values in the order written: `?tag=a&tag=b` fills a
 //! `Vec<String>` field with `["a", "b"]`, and a name written once fills it with one element. A
@@ -21,7 +24,7 @@ use std::fmt;
 use percent_encoding::percent_decode;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use ulo::AppHandle;
-use ulo_transport::ExtractError;
+use ulo_transport::{ExtractError, Misfit};
 
 use crate::cx::HttpCx;
 
@@ -113,9 +116,32 @@ impl fmt::Display for ParamsError {
 
 impl Error for ParamsError {}
 
+/// Each constructor writes what [`Misfit`]'s writes, which keeps what comes from the type and
+/// drops what comes from the request: a variant or field name the caller wrote, the value a type's
+/// own `custom` message formats in.
 impl de::Error for ParamsError {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        ParamsError::new(message)
+        ParamsError::new(<Misfit as de::Error>::custom(message))
+    }
+
+    fn invalid_type(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        ParamsError::new(<Misfit as de::Error>::invalid_type(unexpected, expected))
+    }
+
+    fn invalid_value(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        ParamsError::new(<Misfit as de::Error>::invalid_value(unexpected, expected))
+    }
+
+    fn invalid_length(len: usize, expected: &dyn de::Expected) -> Self {
+        ParamsError::new(<Misfit as de::Error>::invalid_length(len, expected))
+    }
+
+    fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
+        ParamsError::new(<Misfit as de::Error>::unknown_variant(variant, expected))
+    }
+
+    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+        ParamsError::new(<Misfit as de::Error>::unknown_field(field, expected))
     }
 
     fn missing_field(field: &'static str) -> Self {
@@ -400,11 +426,8 @@ impl<'a> Named<'a> {
         if self.count == 1 {
             return Ok(Value { text: self.pairs[self.first].1 });
         }
-        let name = self.pairs[self.first].0;
-        Err(ParamsError::new(format!(
-            "`{name}` is given {} times, and only a sequence such as a `Vec` takes more than one value",
-            self.count
-        )))
+        // The name is the caller's for a map; a struct's field is named by the failure's `param`.
+        Err(ParamsError::new(format!("the name is given {} times, and only a sequence such as a `Vec` takes more than one value", self.count)))
     }
 
     fn values(self) -> NamedValues<'a> {
@@ -640,7 +663,7 @@ mod tests {
     fn a_repeated_key_into_a_scalar_fails_naming_the_field_and_the_count() {
         assert_eq!(
             query::<Page>("page=1&page=2"),
-            Err("page|`page` is given 2 times, and only a sequence such as a `Vec` takes more than one value".to_owned())
+            Err("page|the name is given 2 times, and only a sequence such as a `Vec` takes more than one value".to_owned())
         );
         assert!(query::<Option<Page>>("page=1&page=2").is_err(), "an `Option` around the struct refuses it too");
     }
@@ -648,7 +671,7 @@ mod tests {
     #[test]
     fn a_repeated_key_into_a_map_of_scalars_fails_naming_the_key_and_a_map_of_vecs_groups_it() {
         let refused = query::<HashMap<String, String>>("a=1&a=2").expect_err("a map of scalars takes one value per key");
-        assert!(refused.contains("`a` is given 2 times"), "{refused}");
+        assert!(refused.contains("the name is given 2 times") && !refused.contains("`a`"), "{refused}");
         let grouped = BTreeMap::from([("a".to_owned(), vec!["1".to_owned(), "2".to_owned()]), ("b".to_owned(), vec!["3".to_owned()])]);
         assert_eq!(query::<BTreeMap<String, Vec<String>>>("a=1&b=3&a=2"), Ok(grouped));
     }

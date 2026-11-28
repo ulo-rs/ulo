@@ -11,10 +11,10 @@ use futures_core::Stream;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
-use ulo::{BoxError, CancelReason};
-use ulo_transport::{ExtractError, FieldViolation, FromCall, Validate};
+use ulo::CancelReason;
+use ulo_transport::{DecodeFailure, ExtractError, FieldViolation, FromCall, ParsedValue, Validate, decode_json};
 
-use crate::codec::Codec;
+use crate::codec::{CBOR_NULL, Codec};
 use crate::frame::Data;
 use crate::queue::{Cut, Overflow};
 use crate::transport::{Body, Rpc, RpcCx};
@@ -72,27 +72,29 @@ fn take_data(cx: &RpcCx) -> Result<Data, ExtractError> {
 }
 
 fn decode<T: DeserializeOwned>(cx: &RpcCx, data: &Data) -> Result<T, ExtractError> {
-    cx.codec().decode(data).map_err(|err| {
-        let mismatch = fits_as_json(cx.codec(), data, &err);
-        let source = cx.app().redact(err);
-        if mismatch { ExtractError::mismatched(PAYLOAD, source) } else { ExtractError::malformed(PAYLOAD, source) }
-    })
+    decode_in(cx.codec(), data).map_err(|failure| failure.into_extract(PAYLOAD, cx.app()))
 }
 
-/// Whether a payload that failed to decode is JSON that does not fit the type, which is
-/// `Mismatched`, rather than bytes that are not JSON, `Malformed`: HTTP's `Json` rule. serde_json
-/// reports most misfits as `Data`, and a few as `Syntax` raised while it reads valid JSON for the
-/// type, a map key that is not the number `T` asks for among them, so a `Syntax` failure fits
-/// when the payload is UTF-8 JSON read for no type. CBOR's decode and parse are one step, and its
-/// failures are `Malformed`.
-fn fits_as_json(codec: Codec, data: &Data, error: &BoxError) -> bool {
-    let Some(error) = error.downcast_ref::<serde_json::Error>().filter(|_| codec == Codec::Json) else { return false };
-    match error.classify() {
-        serde_json::error::Category::Data => true,
-        serde_json::error::Category::Syntax => {
-            std::str::from_utf8(data.as_bytes()).is_ok() && serde_json::from_slice::<serde::de::IgnoredAny>(data.as_bytes()).is_ok()
+/// A payload decoded as `T` by `codec`. A JSON payload that fails reads as HTTP's `Json` reads a
+/// body (`ulo_transport::decode_json`). CBOR's decode and parse are one step, and its failures are
+/// `Malformed`, the message built as JSON's is, from the payload parsed again as a `ParsedValue`,
+/// or naming the category alone when the payload does not parse as one; the decoder's own error
+/// stays on the source.
+fn decode_in<T: DeserializeOwned>(codec: Codec, data: &Data) -> Result<T, DecodeFailure> {
+    match codec {
+        Codec::Json => {
+            let bytes: &[u8] = if data.is_empty() { b"null" } else { data.as_bytes() };
+            decode_json(bytes)
         }
-        _ => false,
+        Codec::Cbor => codec.decode(data).map_err(|raw| {
+            let bytes: &[u8] = if data.is_empty() { &CBOR_NULL } else { data.as_bytes() };
+            let parsed = (bytes.len() <= ParsedValue::DESCRIBED_UP_TO).then(|| ciborium::from_reader::<ParsedValue, _>(bytes).ok()).flatten();
+            let message = match parsed.and_then(|parsed| parsed.misfit::<T>()) {
+                Some(misfit) => misfit.to_string(),
+                None => "it does not decode as the expected type".to_owned(),
+            };
+            DecodeFailure::malformed(raw, message)
+        }),
     }
 }
 
@@ -185,8 +187,7 @@ mod tests {
     /// Whether a payload `codec` fails to decode as `T` reads as a misfit.
     fn misfit<T: DeserializeOwned>(codec: Codec, bytes: &[u8]) -> bool {
         let data = Data::new(bytes.to_vec());
-        let error = codec.decode::<T>(&data).err().expect("the payload does not decode");
-        fits_as_json(codec, &data, &error)
+        decode_in::<T>(codec, &data).err().expect("the payload does not decode").is_mismatch()
     }
 
     /// Q34-38: HTTP's rule on the JSON codec, JSON that does not fit `T` a misfit, a map key that
@@ -222,9 +223,9 @@ mod checker_tests {
 
     fn row<T: DeserializeOwned>(what: &str, bytes: &[u8]) -> (String, bool, bool) {
         let data = Data::new(bytes.to_vec());
-        let error = Codec::Json.decode::<T>(&data).err().expect("the payload does not decode");
-        let rpc = fits_as_json(Codec::Json, &data, &error);
-        let http = http_mismatch(bytes, error.downcast_ref::<serde_json::Error>().expect("a serde_json error"));
+        let rpc = decode_in::<T>(Codec::Json, &data).err().expect("the payload does not decode").is_mismatch();
+        let read: &[u8] = if bytes.is_empty() { b"null" } else { bytes };
+        let http = http_mismatch(bytes, &serde_json::from_slice::<T>(read).err().expect("the payload does not decode"));
         (what.to_owned(), rpc, http)
     }
 

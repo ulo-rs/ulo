@@ -34,6 +34,7 @@ use ulo_http::{
     Bytes, CallError, ErrorKind, ExtractError, FromCall, Http, HttpBody, HttpCx, HttpHandler, IntoReplyError, MethodNotAllowed,
     NotAcceptable, Query, Response,
 };
+use ulo_transport::decode_json;
 
 use crate::playground;
 
@@ -126,7 +127,8 @@ async fn get<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError>
 /// over the route's limit with 413. A body that is not JSON is a request error answered 400, and
 /// JSON that is not a GraphQL request, `{"qeury": ..}` or `variables` that is not a map, 422, as is
 /// JSON the server cannot accept whatever category serde_json files it under (a number past
-/// `f64`, nesting past 128).
+/// `f64`, nesting past 128), read as `Json<T>` reads a body (`ulo_transport::decode_json`). The
+/// error's message says what did not fit, never the body's values.
 async fn post<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError> {
     let endpoint = cx.exec().get::<GraphqlEndpoint<Q>>().await?;
     if !is_json(cx.headers()) {
@@ -134,31 +136,15 @@ async fn post<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError
     }
     let media = Media::negotiate(cx.headers())?;
     let body = <Bytes as FromCall<Http>>::from_call(&cx).await?;
-    let request = match serde_json::from_slice::<GqlRequest>(&body) {
+    let request = match decode_json::<GqlRequest>(&body) {
         Ok(request) => request,
-        Err(error) => {
-            let fault = body_fault(&body, &error);
-            return render(&request_error(fault, &format!("the body is not a GraphQL request: {error}")), media);
+        Err(failure) => {
+            let fault = if failure.is_mismatch() { RequestFault::NotWellFormed } else { RequestFault::Encoding };
+            return render(&request_error(fault, &format!("the body is not a GraphQL request: {failure}")), media);
         }
     };
     let response = endpoint.engine.execute(request, cx.exec().clone()).await;
     render(&response, media)
-}
-
-/// The fault of a body that did not decode as a request: `NotWellFormed` when it is JSON the
-/// server cannot accept, `Encoding` when it is not JSON. serde_json files some refusals of valid
-/// JSON under `Syntax` (a number past `f64`, a lone surrogate escape, nesting past 128), so a
-/// `Syntax` failure on UTF-8 that parses as JSON read for no type is a refusal of content, as
-/// `Json<T>` reads it.
-fn body_fault(bytes: &[u8], error: &serde_json::Error) -> RequestFault {
-    let content = match error.classify() {
-        serde_json::error::Category::Data => true,
-        serde_json::error::Category::Syntax => {
-            std::str::from_utf8(bytes).is_ok() && serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
-        }
-        _ => false,
-    };
-    if content { RequestFault::NotWellFormed } else { RequestFault::Encoding }
 }
 
 /// The response media type, negotiated from `Accept`.
@@ -297,8 +283,8 @@ fn is_json(headers: &HeaderMap) -> bool {
 /// and `extensions` as maps, and a GET carries no body whose JSON could fail to parse.
 fn json_object(text: Option<&str>, name: &str) -> Result<Option<Map<String, Value>>, Box<GqlResponse>> {
     let Some(text) = text else { return Ok(None) };
-    serde_json::from_str::<Option<Map<String, Value>>>(text)
-        .map_err(|error| Box::new(request_error(RequestFault::NotWellFormed, &format!("`{name}` is not a JSON object: {error}"))))
+    decode_json::<Option<Map<String, Value>>>(text.as_bytes())
+        .map_err(|failure| Box::new(request_error(RequestFault::NotWellFormed, &format!("`{name}` is not a JSON object: {failure}"))))
 }
 
 fn request_error(fault: RequestFault, message: &str) -> GqlResponse {

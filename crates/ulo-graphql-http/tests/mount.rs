@@ -436,3 +436,43 @@ async fn two_configurations_on_one_path_are_refused_when_the_app_listens() {
     let report = entries[0].source.to_string();
     assert!(report.contains("GET /graphql") && report.contains("POST /graphql"), "both routes the second module repeats: {report}");
 }
+
+/// A POST body or a GET's `variables` that does not fit names what did not fit and never the value
+/// the caller sent (core DESIGN decision 74): the 422's error message, and `Debug` of a
+/// `GqlResponse` refusing with it, carry the path, the kind found and what was expected. A body
+/// that is not JSON is located by serde_json's phrase and the position. Planted break: the
+/// controller decoding with serde_json's message in the error.
+#[tokio::test]
+async fn a_request_that_does_not_fit_names_the_path_and_never_the_value() {
+    const PLANTED: &str = "planted";
+    let seen = Arc::new(Seen::default());
+    let app = start(one_endpoint(&seen, || GraphqlConfig::at("/graphql"), false)).await;
+
+    let refusals = [
+        (json!({ "query": { "text": "hunter2-planted" } }), "the body is not a GraphQL request: `query`: invalid type: map, expected a string"),
+        (json!({ "query": "{ q }", "variables": "hunter2-planted" }), "the body is not a GraphQL request: `variables`: invalid type: string, expected a map"),
+        (
+            json!({ "query": "{ q }", "operationName": ["x-planted"] }),
+            "the body is not a GraphQL request: `operationName`: invalid type: sequence, expected a string",
+        ),
+        (json!({ "operationName": "x-planted" }), "the body is not a GraphQL request: missing field `query`"),
+    ];
+    let mut answers = Vec::new();
+    for (body, message) in refusals {
+        answers.push((app.post("/graphql", &[], body).await, StatusCode::UNPROCESSABLE_ENTITY, message));
+    }
+    let not_json = app.call("POST", "/graphql", &[("content-type", "application/json")], br#"{"query": hunter2-planted}"#).await;
+    answers.push((not_json, StatusCode::BAD_REQUEST, "the body is not a GraphQL request: expected value at line 1 column 11"));
+    let variables = app.call("GET", "/graphql?query=%7B%20q%20%7D&variables=%22hunter2-planted%22", &[], b"").await;
+    answers.push((variables, StatusCode::UNPROCESSABLE_ENTITY, "`variables` is not a JSON object: invalid type: string, expected a map"));
+
+    for (answer, status, message) in answers {
+        assert!(!answer.text().contains(PLANTED), "the reply holds the planted value: {}", answer.text());
+        assert_eq!(answer.status, status, "{}", answer.text());
+        assert_eq!(answer.json()["errors"][0]["message"], message);
+        let refusing = ulo_graphql::GqlResponse::request_fault(ulo_graphql::RequestFault::NotWellFormed, vec![ulo_graphql::GqlError::new(message)]);
+        assert!(!format!("{refusing:?}").contains(PLANTED));
+    }
+    assert!(seen.requests().is_empty(), "the engine heard none of them");
+    app.stop().await;
+}

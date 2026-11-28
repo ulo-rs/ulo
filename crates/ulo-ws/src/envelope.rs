@@ -21,7 +21,7 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, IgnoredAny, MapAccess, 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use ulo::BoxError;
-use ulo_transport::{CallError, Details, ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, Validate};
+use ulo_transport::{CallError, DecodeFailure, Details, ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, ParsedValue, Validate, decode_json};
 
 use crate::codec::Codec;
 use crate::transport::{Reply, Ws, WsCx};
@@ -115,7 +115,9 @@ impl fmt::Display for MessageId {
 /// `ExtractError::Missing { param: "data" }`. On JSON the `data` has already parsed as JSON with
 /// the envelope, so one that does not decode as `T` does not fit it and fails as `Mismatched`,
 /// classified `Unprocessable`; on MessagePack the decode and the parse are one step, and a failure
-/// is `Malformed`. It consumes the payload, so a handler takes one.
+/// is `Malformed`. Either failure's message is built from its structure, the path, the kind of
+/// value found and what `T` expected, and never quotes the `data` (`ulo_transport::Misfit`). It
+/// consumes the payload, so a handler takes one.
 #[derive(Clone, Debug)]
 pub struct Payload<T>(pub T);
 
@@ -129,22 +131,32 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Ws> for Payload<T> {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &WsCx) -> Result<Self, ExtractError> {
-        let decoded: Result<Option<T>, (BoxError, bool)> = match &cx.inner.data {
+        let decoded: Result<Option<T>, DecodeFailure> = match &cx.inner.data {
             Data::Absent => Ok(None),
-            Data::Json(raw) => serde_json::from_str::<T>(raw.get()).map(Some).map_err(|error| (BoxError::from(error), true)),
+            Data::Json(raw) => decode_json::<T>(raw.get().as_bytes()).map(Some),
             Data::MsgPack(frame) => match rmp_serde::from_slice::<DataField<T>>(frame) {
                 Ok(DataField { data: Field::Present(value) }) => Ok(Some(value)),
                 Ok(DataField { data: Field::Absent }) => Ok(None),
-                Err(error) => Err((BoxError::from(error), false)),
+                Err(error) => Err(DecodeFailure::malformed(Box::new(error), msgpack_misfit::<T>(frame))),
             },
         };
         match decoded {
             Ok(Some(value)) => Ok(Payload(value)),
             Ok(None) => Err(ExtractError::missing("data")),
-            Err((error, true)) => Err(ExtractError::mismatched("data", cx.app().redact(error))),
-            Err((error, false)) => Err(ExtractError::malformed("data", cx.app().redact(error))),
+            Err(failure) => Err(failure.into_extract("data", cx.app())),
         }
     }
+}
+
+/// Why a MessagePack message's `data` does not decode as `T`, from the message parsed again as a
+/// `ParsedValue`, or the category alone when it does not parse as one.
+fn msgpack_misfit<T: DeserializeOwned>(frame: &[u8]) -> String {
+    let parsed = (frame.len() <= ParsedValue::DESCRIBED_UP_TO).then(|| rmp_serde::from_slice::<DataField<ParsedValue>>(frame));
+    let misfit = match parsed {
+        Some(Ok(DataField { data: Field::Present(parsed) })) => parsed.misfit::<T>(),
+        Some(Ok(DataField { data: Field::Absent }) | Err(_)) | None => None,
+    };
+    misfit.map_or_else(|| "it does not decode as the expected type".to_owned(), |misfit| misfit.to_string())
 }
 
 /// `Valid<Payload<T>>` checks the `T`.

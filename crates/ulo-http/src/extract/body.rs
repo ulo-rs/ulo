@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ulo::{AppHandle, BoxError};
-use ulo_transport::{ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, Validate};
+use ulo_transport::{ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, Validate, decode_json};
 
 use crate::body::HttpBody;
 use crate::cx::{HttpCx, NoBody};
@@ -30,9 +30,11 @@ const BODY: &str = "body";
 /// `TooLarge` (413) before any of it is decoded, a body that is not JSON `Malformed` (400), and
 /// JSON that does not fit `T`, a field missing or of the wrong type, `Mismatched` (422, RFC 9110
 /// §15.5.21), as is JSON the decoder refuses for what it holds whatever category serde_json files
-/// it under: a number past `f64`, a lone surrogate escape, nesting past 128, each carrying
-/// serde_json's detail. A body a guard or interceptor took first is `BodyTaken` (500), for `Option<Json<T>>`
-/// too.
+/// it under: a number past `f64`, a lone surrogate escape, nesting past 128. A failure's message is
+/// built from its structure and never quotes the body: the path, the kind of value found and what
+/// `T` expected (`` `age`: invalid type: string, expected u32 ``), or for a body that is not JSON
+/// the line and column where it broke (`ulo_transport::decode_json`). A body a guard or
+/// interceptor took first is `BodyTaken` (500), for `Option<Json<T>>` too.
 ///
 /// A handler reads the body once, so a second body extractor beside it fails to compile:
 ///
@@ -87,7 +89,7 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Http> for Json<T> {
             return Err(ExtractError::unsupported_media_type(BODY, "application/json"));
         }
         let bytes = collect(cx, body).await?;
-        serde_json::from_slice(&bytes).map(Json).map_err(|error| decode_failure(cx, &bytes, error))
+        decode_json(&bytes).map(Json).map_err(|failure| failure.into_extract(BODY, cx.app()))
     }
 }
 
@@ -285,22 +287,6 @@ fn take_present<E>(cx: &HttpCx) -> Result<HttpBody, ExtractError> {
         return Err(ExtractError::missing(BODY));
     }
     Ok(body)
-}
-
-/// A JSON body that failed to decode: `Mismatched` when it is JSON that does not fit the type, and
-/// `Malformed` when it is not JSON. serde_json reports most fits as `Data`, but a few as `Syntax`
-/// raised while it reads valid JSON for the type, a map key that is not the number `T` asks for
-/// among them, so a `Syntax` failure is a fit when the body is UTF-8 JSON read for no type.
-fn decode_failure(cx: &HttpCx, bytes: &[u8], error: serde_json::Error) -> ExtractError {
-    let mismatch = match error.classify() {
-        serde_json::error::Category::Data => true,
-        serde_json::error::Category::Syntax => {
-            std::str::from_utf8(bytes).is_ok() && serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
-        }
-        _ => false,
-    };
-    let source = cx.app().redact(Box::new(error));
-    if mismatch { ExtractError::mismatched(BODY, source) } else { ExtractError::malformed(BODY, source) }
 }
 
 /// The essence of `Content-Type`, the type and subtype lowercased without parameters.

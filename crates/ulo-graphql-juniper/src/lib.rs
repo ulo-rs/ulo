@@ -232,8 +232,9 @@ fn request_of(req: GqlRequest) -> Result<GraphQLRequest<DefaultScalarValue>, Box
     let variables = match req.variables {
         Some(variables) => match serde_json::from_value::<InputValue<DefaultScalarValue>>(Value::Object(variables)) {
             Ok(variables) => Some(variables),
-            Err(error) => {
-                let errors = vec![GqlError::new(format!("`variables` is not a GraphQL value: {error}"))];
+            // serde's text would quote the value refused; the caller is told which member failed.
+            Err(_) => {
+                let errors = vec![GqlError::new("`variables` is not a GraphQL value")];
                 return Err(Box::new(GqlResponse::request_fault(RequestFault::Coercion, errors)));
             }
         },

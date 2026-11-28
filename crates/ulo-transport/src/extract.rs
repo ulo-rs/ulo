@@ -145,21 +145,28 @@ fn unwritten_extension(exec: &ExecutionRef, param: &'static str, extension: KeyN
 /// source; an error handler reshapes it with
 /// `err.downcast_ref::<CallError>()?.source_as::<ExtractError>()`. Each transport documents its
 /// rendering; HTTP answers 413 for `TooLarge` and 415 for `UnsupportedMediaType`.
+///
+/// `Debug` prints each `source` as `Display` does, its `Redacted` text. A failure of the
+/// framework's own decoders prints no value the caller sent under either (core DESIGN decision 74).
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ExtractError {
     /// A required header, query field or path segment.
     #[non_exhaustive]
     Missing { param: &'static str },
-    /// Could not decode: the syntax is wrong, or the input ended early. `source` is built through
-    /// `AppHandle::redact`, so a decoder's error echoing a credential is redacted like any outside
-    /// error.
+    /// Could not decode: the syntax is wrong, or the input ended early. The framework's decoders
+    /// build `source` through [`DecodeFailure`](crate::DecodeFailure) or a [`Misfit`](crate::Misfit):
+    /// it prints where the input broke, or the path, the kind of value found and what the type
+    /// expected, never the input, and holds the decoder's own error, whose text may quote the
+    /// input, for `Redacted::downcast_ref` alone. An extractor of its own builds `source` through
+    /// `AppHandle::redact`, or `AppHandle::redact_as` under a text it writes.
     #[non_exhaustive]
     Malformed { param: &'static str, source: Redacted },
     /// Decoded, and does not fit the type: a JSON body missing a field or holding a value of the
     /// wrong type, a form lacking a field. A body that parses as JSON and is refused for what it
     /// holds is this whatever category the decoder files it under: a number past `f64`, nesting
-    /// past 128. `source`, redacted as `Malformed`'s is, names what did not fit.
+    /// past 128. `source`, built as `Malformed`'s is, names what did not fit by its path, the kind
+    /// of value found and what was expected: `` `age`: invalid type: string, expected u32 ``.
     #[non_exhaustive]
     Mismatched { param: &'static str, source: Redacted },
     #[non_exhaustive]
@@ -229,7 +236,9 @@ impl ExtractError {
         ExtractError::Missing { param }
     }
 
-    /// `source` from `AppHandle::redact`, as every outside error the extractor stores.
+    /// `source` from `AppHandle::redact`, as every outside error the extractor stores, or from
+    /// `AppHandle::redact_as` under a text of the extractor's own; a decode failure's comes from
+    /// [`DecodeFailure::into_extract`](crate::DecodeFailure::into_extract).
     pub fn malformed(param: &'static str, source: Redacted) -> Self {
         ExtractError::Malformed { param, source }
     }
