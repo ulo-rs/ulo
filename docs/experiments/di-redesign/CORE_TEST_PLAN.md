@@ -758,3 +758,22 @@ Breaks planted, each in the working tree and then restored:
 | the declaration scenario renamed in the list alone | the suite's build, the stamper's constant naming it (E0425) |
 | a `#[doc(hidden)] pub mod __private` in the suite | `lockstep`: the suite placed in the core |
 | the fixture's server never closing an idle connection at the drain | `handshake_refuses_during_the_drain` |
+
+### Q28-14 status (the database suite published)
+
+- Leaf: `scripts/release_check.py lockstep` derives `ulo-db-conformance` as a leaf, 17 core crates and 44 leaves. The suite owns no doc-hidden module: it re-exports `Slots`, `Budget`, `Harness`, `relay`, `startup_failed!`, `report`, `skipped` and `PARALLEL_VAR` from `ulo-conformance-support`, and `Store` and `StoreModule` from `ulo-db`, which `Host` names.
+- The stamper writes `#[ignore = reason]` with the reason a literal, so libtest prints the declared reason as written, with no `not applicable: ` prefix; `tests/create_loop.rs` reads it from libtest's report.
+- The README's first run, the suite stamped over a store whose database is a static in the test process, on `OnTokio`, compiles as a doctest of the crate; run as a test it passes 12 scenarios and ignores the declared one. `check_readme_install.py` holds its Install section to the workspace version; `ci/public-reach.txt` lists the crate.
+- The package excludes `support/`, which the five store crates include by path. Packaged alone, the crate compiles and its doctests pass against the other workspace crates taken from this tree; against the alpha.3 crates on crates.io it does not compile (six errors in `src/cases/mod.rs`, from `ulo` API that master has and alpha.3 lacks), so the suite is published with the version that carries it.
+- The `community db` job builds `fixtures/community-db`: `Store` and `MigrationLock` over a database in the test process with a password, an outage switch, a version table and a lock. It names no private item of `ulo-db` or `ulo`, needs no container, and passes 12 of 13 scenarios with the connecting-`create` scenario declared not applicable. Unverified here: no store over a real server was run, and the five shipped stores' own suites need Docker, so their runs are CI's.
+- F728: `tests/lock_wait.rs` runs each test on a current-thread tokio runtime with a paused clock. The 600 ms bound, 400 ms lock wait and 300 ms migration pass in virtual time, so the order of grant, migration and bounds is fixed by the numbers; the file ran 20 times alone and 3 times beside 16 busy processes with 12 of 12 passing each time.
+
+| Plant | Check that fails |
+| --- | --- |
+| `#[ignore = concat!(..)]` in place of the literal | `a_declared_scenario_is_reported_ignored_with_its_reason`, the reason absent from the report |
+| a caret on the README pin | `check_readme_install.py`, naming the line |
+| a `ulo_db::__private` path in the fixture | `private_paths.py scan` |
+| the `Store` and `StoreModule` re-exports removed | `public_reach.py check`, naming `Host` and the two `ulo_db` paths |
+| the fixture's lock replaced by a mutex of the call's own | `migrations_run_once_across_replicas` |
+| the fixture's `close` leaving the client open | `a_closed_pool_refuses_queries` |
+| the migrations' bound given only what is left of `connect_within` after the lock's wait | `migrate_within_counts_from_the_grant` and `migrations_longer_than_the_connect_bound_succeed_when_migrate_within_allows` |
