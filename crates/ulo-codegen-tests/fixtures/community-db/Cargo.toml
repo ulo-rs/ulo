@@ -1,0 +1,22 @@
+[package]
+name = "community-db"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A database store written as a crate outside the workspace would write one: ulo-db's public Store and MigrationLock over an in-process database"
+
+# Its own workspace root: built as a crate outside the repository's workspace is, against the
+# real crates by path, and never adopted by the workspace.
+[workspace]
+
+[dependencies]
+ulo = { path = "../../../ulo" }
+ulo-db = { path = "../../../ulo-db" }
+serde = { version = "1", features = ["derive"] }
+# `sync`: the migration lock, a mutex whose guard owns itself.
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+# By path, the suite in this tree; a store outside the repository depends on the published crate.
+# `tokio`: the suite's tokio harness.
+ulo-db-conformance = { path = "../../../ulo-db-conformance", features = ["tokio"] }
