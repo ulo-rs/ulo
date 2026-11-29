@@ -45,6 +45,55 @@ const CLIENT_PORT: u16 = 9095;
 /// takes to be answered once `disrupt` begins, three seconds.
 const OUTAGE: Duration = Duration::from_secs(4);
 
+/// Container starts tried before the scenario fails. A start can end before the broker prints its
+/// ready line ("End of stream reached before finding message") on a loaded host.
+const START_ATTEMPTS: u32 = 3;
+const START_PAUSE: Duration = Duration::from_secs(2);
+
+/// Starts the broker container, waiting for its ready line, and tries again after a short pause
+/// when a start fails.
+async fn started(advertised: &str) -> ContainerAsync<GenericImage> {
+    let mut last = String::new();
+    for attempt in 1..=START_ATTEMPTS {
+        match image(advertised).start().await {
+            Ok(container) => return container,
+            Err(error) => {
+                last = report(&error);
+                eprintln!("the Kafka container did not start (attempt {attempt} of {START_ATTEMPTS}): {last}");
+            }
+        }
+        if attempt < START_ATTEMPTS {
+            tokio::time::sleep(START_PAUSE).await;
+        }
+    }
+    startup_failed!("the Kafka container did not log \"Kafka Server started\" in any of {START_ATTEMPTS} starts; last error: {last}")
+}
+
+fn image(advertised: &str) -> testcontainers::ContainerRequest<GenericImage> {
+    GenericImage::new("apache/kafka-native", "3.8.0")
+        .with_exposed_port(SERVER_PORT.tcp())
+        .with_exposed_port(CLIENT_PORT.tcp())
+        .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
+        .with_env_var("CLUSTER_ID", "ulo-rpc-conformance-kafka")
+        .with_env_var("KAFKA_NODE_ID", "1")
+        .with_env_var("KAFKA_PROCESS_ROLES", "broker,controller")
+        .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
+        .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
+        .with_env_var("KAFKA_LISTENERS", "SERVER://:9092,CLIENT://:9095,CONTROLLER://:9093,BROKER://:9094")
+        .with_env_var("KAFKA_ADVERTISED_LISTENERS", advertised)
+        .with_env_var(
+            "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
+            "SERVER:PLAINTEXT,CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT,BROKER:PLAINTEXT",
+        )
+        .with_env_var("KAFKA_INTER_BROKER_LISTENER_NAME", "BROKER")
+        .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+        .with_env_var("KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS", "1")
+        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
+        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+        // A group's first join otherwise waits three seconds for more members.
+        .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
+}
+
 struct KraftBroker {
     server: Relay,
     client: Relay,
@@ -72,31 +121,7 @@ impl Broker for KraftBroker {
         let (container, addrs) = unshadowed("the Kafka container", || {
             let advertised = advertised.clone();
             async move {
-                let container = GenericImage::new("apache/kafka-native", "3.8.0")
-                    .with_exposed_port(SERVER_PORT.tcp())
-                    .with_exposed_port(CLIENT_PORT.tcp())
-                    .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
-                    .with_env_var("CLUSTER_ID", "ulo-rpc-conformance-kafka")
-                    .with_env_var("KAFKA_NODE_ID", "1")
-                    .with_env_var("KAFKA_PROCESS_ROLES", "broker,controller")
-                    .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
-                    .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
-                    .with_env_var("KAFKA_LISTENERS", "SERVER://:9092,CLIENT://:9095,CONTROLLER://:9093,BROKER://:9094")
-                    .with_env_var("KAFKA_ADVERTISED_LISTENERS", advertised)
-                    .with_env_var(
-                        "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
-                        "SERVER:PLAINTEXT,CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT,BROKER:PLAINTEXT",
-                    )
-                    .with_env_var("KAFKA_INTER_BROKER_LISTENER_NAME", "BROKER")
-                    .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
-                    .with_env_var("KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS", "1")
-                    .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
-                    .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
-                    // A group's first join otherwise waits three seconds for more members.
-                    .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
-                    .start()
-                    .await
-                    .unwrap_or_else(|error| startup_failed!("the Kafka container did not start: {}", report(&error)));
+                let container = started(&advertised).await;
                 let mut addrs = Vec::new();
                 for port in [SERVER_PORT, CLIENT_PORT] {
                     let port = container.get_host_port_ipv4(port).await
