@@ -3,9 +3,13 @@
 //! decide: `"held"` never frees, `"expires"` answers `LockTimedOut` at half the bound, `"free"` is
 //! taken at once. The two waits have separate bounds: the lock's is `connect_within`, the
 //! migrations' `migrate_within`, counted from the moment the lock is granted.
+//!
+//! Every test runs on a paused clock, so a wait lasts exactly its length and no wall-clock margin
+//! decides a result.
 
+use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ulo::{
     App, Bound, BoxError, BoxFuture, Module, ModuleDef, ModuleIdentity, Permanent, Signal, StartupError, Timer,
@@ -124,14 +128,28 @@ impl Module for Root {
     }
 }
 
+/// Runs `fut` on a runtime whose clock is paused: it moves only when every task is waiting on it,
+/// and then to the nearest deadline. Each wait below passes exactly as long as it names, however
+/// loaded the machine is, so the order in which the lock's grant, the migration and each bound fall
+/// is fixed by the numbers in the test and not by scheduling. A real clock left a margin of a few
+/// hundred milliseconds that a loaded runner could spend.
+fn on_a_paused_clock<F: Future>(fut: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("a paused tokio runtime")
+        .block_on(fut)
+}
+
 fn start(mode: &'static str, bound: Duration, migrate: Bound, hook: Option<Duration>) -> (Result<(), StartupError>, Duration) {
-    <OnTokio as Harness>::block_on(async move {
+    on_a_paused_clock(async move {
         let mut builder = App::builder(Root(mode, bound, migrate)).runtime(<OnTokio as Harness>::runtime());
         if let Some(hook) = hook {
             builder = builder.hook_timeout(hook);
         }
         let app = builder.wire().expect("wires");
-        let began = Instant::now();
+        let began = tokio::time::Instant::now();
         let result = app.connect().await;
         let took = began.elapsed();
         match result {

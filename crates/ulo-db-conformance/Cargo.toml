@@ -28,6 +28,9 @@ futures-util.workspace = true
 [dev-dependencies]
 # `OnTokio` for `tests/create_loop.rs`.
 ulo-conformance-support = { path = "../ulo-conformance-support", features = ["tokio"] }
+# A paused clock for `tests/lock_wait.rs`: `test-util` for `start_paused`, `rt` for the runtime
+# that holds it.
+tokio = { workspace = true, features = ["rt", "time", "test-util"] }
 
 [lints]
 workspace = true
