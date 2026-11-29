@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -168,10 +169,17 @@ impl Source for Defaults {
 }
 
 /// The source [`Defaults::of`] builds: a type's `Default` value as the bottom layer.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TypeDefaults {
     value: Result<serde_json::Value, String>,
     path: Vec<String>,
+}
+
+/// The path only: the defaults are caller-supplied values.
+impl fmt::Debug for TypeDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypeDefaults").field("path", &self.path).finish_non_exhaustive()
+    }
 }
 
 impl TypeDefaults {
@@ -354,11 +362,23 @@ impl Source for DotEnv {
 /// lowercased into a path: `APP_HTTP__PORT` under the prefix `APP_` is `http.port`. A value is
 /// text, which a typed read parses as the number or boolean the field asks for. A variable that
 /// is not UTF-8 is left out.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Env {
     vars: Option<BTreeMap<String, String>>,
     prefix: Option<String>,
     separator: String,
+}
+
+/// Names only: a variable's value is whatever the deployment put there, a credential included.
+impl fmt::Debug for Env {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.vars.as_ref().map(|vars| vars.keys().collect::<Vec<_>>());
+        f.debug_struct("Env")
+            .field("vars", &names)
+            .field("prefix", &self.prefix)
+            .field("separator", &self.separator)
+            .finish()
+    }
 }
 
 impl Env {
@@ -421,12 +441,24 @@ impl Source for Env {
 }
 
 /// A value of a type a `Values` entry accepts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Scalar {
     Bool(bool),
     Integer(i64),
     Float(f64),
     String(String),
+}
+
+/// The kind only: the value is caller-supplied and may be a credential.
+impl fmt::Debug for Scalar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Scalar::Bool(_) => "Scalar::Bool(..)",
+            Scalar::Integer(_) => "Scalar::Integer(..)",
+            Scalar::Float(_) => "Scalar::Float(..)",
+            Scalar::String(_) => "Scalar::String(..)",
+        })
+    }
 }
 
 macro_rules! scalar_from {
@@ -470,9 +502,17 @@ impl From<String> for Scalar {
 }
 
 /// Values set in code, each at a dotted path: `Values::new().set("http.port", 8080)`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Values {
     entries: Vec<(String, Scalar)>,
+}
+
+/// Paths only, for the reason [`Env`]'s `Debug` prints names only.
+impl fmt::Debug for Values {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let paths: Vec<&str> = self.entries.iter().map(|(path, _)| path.as_str()).collect();
+        f.debug_struct("Values").field("paths", &paths).finish()
+    }
 }
 
 impl Values {
