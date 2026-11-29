@@ -53,11 +53,19 @@ impl<C: GrpcClient> Module for GrpcClientModule<C> {
 
 /// Where a client connects: the URI and its TLS. The URI is parsed when the app wires, so a bad
 /// one is reported with the wiring errors. An `https` URI without `tls` trusts the platform's
-/// roots, as `ClientTls::system_roots()` does.
-#[derive(Clone, Debug)]
+/// roots, as `ClientTls::system_roots()` does. `Debug` prints the URI as
+/// `ulo::secrets::setting_url` reports it, since a URI can carry a credential in its userinfo or
+/// query.
+#[derive(Clone)]
 pub struct GrpcEndpoint {
     pub(crate) uri: String,
     pub(crate) tls: Option<ClientTls>,
+}
+
+impl std::fmt::Debug for GrpcEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrpcEndpoint").field("uri", &ulo::secrets::setting_url(&self.uri)).field("tls", &self.tls).finish()
+    }
 }
 
 impl GrpcEndpoint {
@@ -193,7 +201,7 @@ struct ClientEndpoint<C> {
 impl<C: GrpcClient> ClientEndpoint<C> {
     fn parse(endpoint: &GrpcEndpoint) -> Result<Self, BoxError> {
         let parsed = Endpoint::from_shared(endpoint.uri.clone())
-            .map_err(|error| BoxError::from(format!("`{}` is not a gRPC endpoint URI: {error}", endpoint.uri)))?;
+            .map_err(|error| BoxError::from(format!("`{}` is not a gRPC endpoint URI: {error}", ulo::secrets::setting_url(&endpoint.uri))))?;
         let https = parsed.uri().scheme_str() == Some("https");
         let tls = endpoint.tls.clone().or_else(|| https.then(ClientTls::system_roots));
         Ok(ClientEndpoint { endpoint: parsed, tls, _client: PhantomData })
@@ -410,5 +418,29 @@ mod tests {
         let sent = through(None, &[("traceparent", "x"), ("tracestate", "vendor=1")]).await.expect("the request is not refused");
         assert_eq!(sent.metadata().get("traceparent").and_then(|v| v.to_str().ok()), Some("x"));
         assert_eq!(sent.metadata().get("tracestate").and_then(|v| v.to_str().ok()), Some("vendor=1"));
+    }
+
+    /// A credential in the URI's userinfo or query prints nowhere a wiring error or `Debug` reaches.
+    #[test]
+    fn an_endpoint_prints_its_uri_without_userinfo_or_query() {
+        use tonic::transport::Channel;
+
+        use super::{ClientEndpoint, GrpcClient, GrpcEndpoint};
+
+        struct Probe;
+        impl GrpcClient for Probe {
+            fn from_channel(_: Channel) -> Self {
+                Probe
+            }
+        }
+
+        let endpoint = GrpcEndpoint::new("https://user:s3cr3t@orders:50051/svc?key=s3cr3t2");
+        for text in [format!("{endpoint:?}"), format!("{endpoint:#?}")] {
+            assert!(!text.contains("s3cr3t"), "the credential appears in {text}");
+            assert!(text.contains("orders:50051"), "the host is kept: {text}");
+        }
+        let bad = GrpcEndpoint::new("http://u:s3cr3t@bad host/?key=s3cr3t2");
+        let message = ClientEndpoint::<Probe>::parse(&bad).err().expect("a space in the host is refused").to_string();
+        assert!(!message.contains("s3cr3t"), "the credential appears in {message}");
     }
 }
