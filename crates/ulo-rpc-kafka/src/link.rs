@@ -202,6 +202,12 @@ impl Kafka {
         }
     }
 
+    /// Names the brokers as the setting is reported: the error is shown whole, and an entry may
+    /// carry credentials.
+    fn connect_timed_out(&self) -> ConnectTimedOut {
+        ConnectTimedOut::new(self.connect_within, ulo::secrets::setting_url_list(&self.brokers), "Kafka")
+    }
+
     /// The client side as the RPC conformance suite reads it. Built by the `conformance-probe`
     /// feature, which is for the conformance suite, not an application feature.
     #[doc(hidden)]
@@ -497,8 +503,7 @@ impl Link for Kafka {
     /// minutes, librdkafka's metadata refresh interval, and logs a `warn` naming the topic and both
     /// counts when it has changed (`watch_partitions`).
     async fn listen(&self, subscriptions: &[Subscription]) -> Result<Inbound, BoxError> {
-        topics(subscriptions)?;
-        let group = self
+        topics(subscriptions)?;        let group = self
             .group
             .clone()
             .or_else(|| self.default_group.clone())
@@ -507,7 +512,7 @@ impl Link for Kafka {
         let brokers = Brokers::parse(&self.brokers)?;
         let base = brokers.config();
         let timer = self.timer.clone().ok_or(NoTimer { link: "Kafka" })?;
-        let timed_out = ConnectTimedOut::new(self.connect_within, brokers.list, "Kafka");
+        let timed_out = self.connect_timed_out();
         let (every, shared): (Vec<&Subscription>, Vec<&Subscription>) =
             subscriptions.iter().partition(|subscription| subscription.instances == Instances::Every);
         let topics: Vec<String> = shared.iter().map(|subscription| subscription.pattern.as_str().to_owned()).collect();
@@ -766,7 +771,7 @@ impl Brokers {
             }
             let port = address.rsplit_once(':').map(|(_, port)| port);
             if port.is_none_or(|port| port.parse::<u16>().is_err()) {
-                return Err(format!("the Kafka link's broker `{entry}` is not `host:port`").into());
+                return Err(format!("the Kafka link's broker `{}` is not `host:port`", ulo::secrets::setting_url(entry)).into());
             }
             entries.push(address.to_owned());
         }
@@ -2121,6 +2126,19 @@ mod tests {
         assert!(!endpoint.contains("pass") && !endpoint.contains("user"), "a credential reached the endpoint: {endpoint}");
         let split = Link::endpoint(&Kafka::brokers("u:12,34@h:9092")).expect("an endpoint");
         assert_eq!(split, "[unreadable],h:9092", "a password holding a comma leaves its start unreported");
+    }
+
+    /// The connect timeout and the malformed-broker refusal are shown whole, so neither carries an
+    /// entry's credentials.
+    #[test]
+    fn the_broker_errors_carry_no_credentials() {
+        let link = Kafka::brokers("user:hunter2-sentinel@broker1:9092");
+        let timed_out = link.connect_timed_out();
+        let shown = format!("{timed_out} {timed_out:?} {}", timed_out.address());
+        assert!(shown.contains("broker1:9092"), "{shown}");
+        assert!(!shown.contains("hunter2-sentinel"), "{shown}");
+        let refusal = Brokers::parse("user:hunter2-sentinel@broker1").err().expect("a broker with no port is refused").to_string();
+        assert!(!refusal.contains("hunter2-sentinel"), "{refusal}");
     }
 
     /// The partition watcher compares each topic's count on its own: a failed read beside them
