@@ -121,11 +121,11 @@ fn the_lazy_scenario_runs_on_a_host_declaring_nothing() {
     OnTokio::block_on(ulo_db_conformance::cases::lazy::waits_for_the_first_ping::<Host<false>>());
 }
 
-/// On the host declaring nothing a migration scenario runs, and fails finding no migration
-/// applied, since the store has no migrator. Planted break: the migration scenarios skipping
+/// On the host declaring nothing a migration scenario runs, and fails finding no reader of the
+/// version table, since the store has no migrator. Planted break: the migration scenarios skipping
 /// whatever the declaration.
 #[test]
-#[should_panic(expected = "the requested migrations were not finished")]
+#[should_panic(expected = "no migration called `MigrationProbe::reads_with`")]
 fn a_migration_scenario_runs_on_a_host_declaring_nothing() {
     OnTokio::block_on(ulo_db_conformance::cases::migrate::only_on_request::<Host<false>>());
 }

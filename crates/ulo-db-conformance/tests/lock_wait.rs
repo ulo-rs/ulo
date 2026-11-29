@@ -4,8 +4,9 @@
 //! taken at once. The two waits have separate bounds: the lock's is `connect_within`, the
 //! migrations' `migrate_within`, counted from the moment the lock is granted.
 //!
-//! Every test runs on a paused clock, so a wait lasts exactly its length and no wall-clock margin
-//! decides a result.
+//! Every test runs on a paused clock, so a wait lasts exactly its length, no wall-clock margin
+//! decides a result, and each test asserts the exact time its start took: a bound off by a
+//! millisecond, either way, fails it.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -174,11 +175,11 @@ const BOUND: Duration = Duration::from_millis(600);
 fn waited_to_the_bound(mode: &'static str) {
     let (error, took) = connect(mode, BOUND);
     assert!(!is_permanent(&error), "{mode}: a wait for another replica's lock is permanent: {error}");
-    assert!(took >= BOUND, "{mode}: failed after {took:?}, before the {BOUND:?} bound");
-    assert!(took < BOUND * 3, "{mode}: took {took:?}, far past the {BOUND:?} bound");
+    assert_eq!(took, BOUND, "{mode}: failed after {took:?}, not at the {BOUND:?} bound");
     assert!(error.to_string().contains("migration lock"), "{mode}: the failure does not name the lock: {error}");
 }
 
+/// Planted breaks: the lock's wait bounded a millisecond short of `connect_within`, or at twice it.
 #[test]
 fn a_lock_that_never_frees_fails_retryably_at_the_bound() {
     waited_to_the_bound("held");
@@ -189,7 +190,7 @@ fn a_lock_that_never_frees_fails_retryably_at_the_bound() {
 fn a_lock_wait_that_expires_in_the_store_fails_retryably() {
     let (error, took) = connect("expires", BOUND);
     assert!(!is_permanent(&error), "a lock wait the store timed out is permanent: {error}");
-    assert!(took < BOUND, "failed after {took:?}: the module's bound ended it, not the store's answer");
+    assert_eq!(took, BOUND / 2, "failed after {took:?}, not at the store's answer, half the bound");
     assert!(error.to_string().contains("migration lock"), "the failure does not name the lock: {error}");
 }
 
@@ -198,14 +199,15 @@ fn a_lock_wait_that_expires_in_the_store_fails_retryably() {
 fn a_lock_step_the_store_does_not_call_permanent_is_retryable() {
     let (error, took) = connect("broken", BOUND);
     assert!(!is_permanent(&error), "a lost lock connection is permanent: {error}");
-    assert!(took < BOUND, "failed after {took:?}: the error waited for the bound");
+    assert_eq!(took, Duration::ZERO, "failed after {took:?}: the error waited");
 }
 
 /// Planted break: a lock-step error treated as retryable whatever the store marked.
 #[test]
 fn a_lock_step_the_store_calls_permanent_is_permanent() {
-    let (error, _) = connect("refused", BOUND);
+    let (error, took) = connect("refused", BOUND);
     assert!(is_permanent(&error), "a refusal the store marked permanent is retryable: {error}");
+    assert_eq!(took, Duration::ZERO, "failed after {took:?}: the error waited");
 }
 
 /// Planted break: the migrations counted against `connect_within` from the lock's request.
@@ -215,7 +217,8 @@ fn a_lock_step_the_store_calls_permanent_is_permanent() {
 fn a_lock_granted_at_the_connect_bound_still_migrates() {
     let (result, took) = start("late", BOUND, Bound::Default, None);
     result.unwrap_or_else(|error| panic!("a lock granted just inside the bound failed the start: {error}"));
-    assert!(took >= BOUND - Duration::from_millis(100), "granted after {took:?}, not near the bound");
+    let finished = BOUND - Duration::from_millis(60) + Duration::from_millis(100);
+    assert_eq!(took, finished, "started after {took:?}, not when the migration after the grant finished");
 }
 
 /// Planted break: the migrations bounded by `connect_within`.
@@ -223,7 +226,7 @@ fn a_lock_granted_at_the_connect_bound_still_migrates() {
 fn migrations_longer_than_the_connect_bound_succeed_when_migrate_within_allows() {
     let (result, took) = start("free-400", Duration::from_millis(200), Bound::After(Duration::from_secs(5)), None);
     result.unwrap_or_else(|error| panic!("a migration within `migrate_within` failed the start: {error}"));
-    assert!(took >= Duration::from_millis(400), "finished after {took:?}, before the migration could");
+    assert_eq!(took, Duration::from_millis(400), "finished after {took:?}, not when the migration did");
 }
 
 /// Planted break: the hook left at `hook_timeout`, which would cut the lock's wait and the
@@ -233,15 +236,16 @@ fn the_init_hook_covers_both_waits() {
     let (result, took) =
         start("late-slow", BOUND, Bound::After(Duration::from_secs(2)), Some(Duration::from_millis(250)));
     result.unwrap_or_else(|error| panic!("`hook_timeout` cut the migration step: {error}"));
-    assert!(took >= Duration::from_millis(600), "finished after {took:?}");
+    assert_eq!(took, Duration::from_millis(600), "finished after {took:?}, not after the lock's wait and the migration");
 }
 
 /// The migrations' bound runs from the grant: a lock that arrives late does not shorten it.
 /// Planted break: the migrations given only what is left of `connect_within`.
 #[test]
 fn migrate_within_counts_from_the_grant() {
-    let (result, _) = start("late-bound-slow", BOUND, Bound::After(Duration::from_millis(500)), None);
+    let (result, took) = start("late-bound-slow", BOUND, Bound::After(Duration::from_millis(500)), None);
     result.unwrap_or_else(|error| panic!("a 300 ms migration after a 400 ms lock wait failed a 500 ms bound: {error}"));
+    assert_eq!(took, Duration::from_millis(700), "finished after {took:?}, not after the lock's wait and the migration");
 }
 
 #[test]
@@ -258,19 +262,20 @@ fn a_migration_that_panics_is_permanent() {
     assert!(is_permanent(&error), "a migration that panicked is retryable: {error}");
 }
 
-/// Planted break: running out of `migrate_within` classified as a lock wait.
+/// Planted breaks: running out of `migrate_within` classified as a lock wait; the migrations' bound
+/// longer than `migrate_within`.
 #[test]
 fn migrations_past_migrate_within_are_permanent() {
     let limit = Duration::from_millis(300);
     let (result, took) = start("free-slow", BOUND, Bound::After(limit), None);
     let error = result.expect_err("migrations that never finish succeeded");
     assert!(is_permanent(&error), "migrations that ran past `migrate_within` are retryable: {error}");
-    assert!(took >= limit && took < BOUND, "failed after {took:?}, against a {limit:?} bound on the migrations");
+    assert_eq!(took, limit, "failed after {took:?}, not at the {limit:?} bound on the migrations");
 }
 
 #[test]
 fn migrations_with_no_bound_are_not_cut_by_the_connect_bound() {
     let (result, took) = start("free-400", Duration::from_millis(150), Bound::Default, None);
     result.unwrap_or_else(|error| panic!("an unbounded migration was cut: {error}"));
-    assert!(took >= Duration::from_millis(400));
+    assert_eq!(took, Duration::from_millis(400), "finished after {took:?}, not when the migration did");
 }

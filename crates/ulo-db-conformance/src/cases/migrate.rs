@@ -47,6 +47,7 @@ pub async fn only_on_request<H: Host>() {
         Ok(app) => app,
         Err(error) => panic!("an app with `.migrate(..)` did not connect{}: {}", migration_failure(&error), report(&error)),
     };
+    read_through(&probe);
     assert_eq!(
         probe.applied().await,
         1,
@@ -97,10 +98,21 @@ pub async fn once_across_replicas<H: Host>() {
     let (first, second) = join(first.connect(), second.connect()).await;
     let first = started(first, "replica 1");
     let second = started(second, "replica 2");
+    read_through(&probe);
     let applied = probe.applied().await;
     assert_eq!(applied, 1, "the version table holds {applied} rows after two replicas raced on one server");
     closed(first, "replica 1").await;
     closed(second, "replica 2").await;
+}
+
+/// Fails the scenario when no migration handed the probe a reader once the app connected: the
+/// version table would read empty and the failure would blame the store.
+fn read_through(probe: &MigrationProbe) {
+    if !probe.has_reader() {
+        crate::startup_failed!(
+            "no migration called `MigrationProbe::reads_with` before `connect` returned, so the version table cannot be read: the host's `migrating` gave the module no migrations, or they never call it"
+        );
+    }
 }
 
 fn started(outcome: Result<App<Connected>, StartupError>, what: &str) -> App<Connected> {

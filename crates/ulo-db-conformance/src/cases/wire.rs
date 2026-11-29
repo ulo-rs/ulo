@@ -10,9 +10,10 @@ use crate::{Host, PASSWORD, report};
 /// not some other wiring error. The refusal is `StartupError::Wiring` holding the
 /// `WiringError::ValueFailed` that `try_value` records for `Store::validate`'s problems, it is
 /// permanent, and no rendering of it, the whole report, its `Debug` or any recorded value failure,
-/// prints [`PASSWORD`]. `wire` builds nothing, so the registry holds no secret yet and nothing
-/// scrubs a password `validate` writes: the store has to write its problems from the failure's
-/// category.
+/// prints [`PASSWORD`]. `wire` builds nothing, so the registry holds no secret yet: the core
+/// removes the userinfo of URL-shaped text and nothing else, and a password `validate` writes
+/// anywhere else prints, a key-value DSN's `password=` among them. The store has to write its
+/// problems from the failure's category.
 pub async fn malformed_url_is_refused<H: Host>() {
     let host = H::start().await;
 

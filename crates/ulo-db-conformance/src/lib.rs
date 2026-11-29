@@ -5,13 +5,14 @@
 //! One scenario list, stamped per store by [`conformance_suite!`] from a [`Host`] the store crate
 //! implements in its `tests/`, against a real server in a container, or a file for SQLite.
 //!
-//! A store that lacks a capability, [`Capabilities::lazy_start`] or [`Capabilities::migrations`],
-//! declares it absent with its reason in [`Host::capabilities`], and the scenarios that need it
-//! skip from the declaration, writing the reason to standard error through [`skipped`]. A scenario
-//! that cannot apply to a host for any other reason is declared not applicable with its reason,
-//! stamped `#[ignore]` so the report counts it as ignored, and run on a host it does not apply to it
-//! fails. A scenario a store should pass but does not yet is declared `pending`, with the reason and
-//! the change that must un-ignore it; it is also ignored, and also fails when run.
+//! A store that lacks a capability, [`Capabilities::lazy_start`], [`Capabilities::migrations`] or
+//! [`Capabilities::close`], declares it absent with its reason in [`Host::capabilities`], and the
+//! scenarios that need it skip from the declaration, writing the reason to standard error through
+//! [`skipped`]. A scenario that cannot apply to a host for any other reason is declared not
+//! applicable with its reason, stamped `#[ignore]` so the report counts it as ignored, and run on a
+//! host it does not apply to it fails. A scenario a store should pass but does not yet is declared
+//! `pending`, with the reason and the change that must un-ignore it; it is also ignored, and also
+//! fails when run.
 //!
 //! | Scenario | Applies to |
 //! | --- | --- |
@@ -20,9 +21,10 @@
 //! | `migrations_run_only_on_request`, `migrations_run_once_across_replicas` | a store offering `.migrate(..)` |
 //! | every other | every store |
 //!
-//! A scenario asserts kinds, reasons and the bounds it waits within. The one thing it reads in a
-//! message's text is the absence of [`PASSWORD`]. None passes on silence: a timeout is the answer
-//! only in the scenario about the connect bound.
+//! A scenario asserts kinds, reasons and the bounds it waits within. It reads a message's text in
+//! two places: every refusal it renders is checked for the absence of [`PASSWORD`], and on a host
+//! whose `create` connects, the refusal of `.lazy()` must name the store. None passes on silence: a
+//! timeout is the answer only in the scenario about the connect bound.
 //!
 //! The suite names no runtime: a host's [`Harness`] is its runtime half, as the RPC suite's is. It
 //! shares that suite's pieces through `ulo-conformance-support`: [`Budget`] with its `stall`,
@@ -201,9 +203,15 @@ impl MigrationProbe {
     }
 
     /// Called by the host's migrations with a reader of the version table through the replica's
-    /// own client; the latest replaces the earlier.
+    /// own client; the latest replaces the earlier. A migration scenario fails, naming this method,
+    /// when no migration called it.
     pub fn reads_with(&self, reader: Reader) {
         *self.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reader);
+    }
+
+    /// Whether a migration has handed over a reader through [`reads_with`](Self::reads_with).
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
     }
 
     /// The rows the version table holds now, zero while no replica has reached the migrations or
@@ -237,7 +245,10 @@ pub trait Host: Sized + Send + Sync + 'static {
     fn options(&self) -> <Self::Store as Store>::Options;
 
     /// Options naming a host nothing answers at, whose connection attempts fail as unreachable and
-    /// not as refused credentials.
+    /// not as refused credentials. Each attempt ends within about a second, through the driver's own
+    /// connect or acquire timeout where it has one: the scenario bounds the connect at three seconds
+    /// and fails when fewer than two attempts fit, so a driver waiting out the operating system's
+    /// connect timeout fails it.
     fn unreachable_options(&self) -> <Self::Store as Store>::Options;
 
     /// Options that reach the server with credentials it refuses, [`PASSWORD`] as the refused

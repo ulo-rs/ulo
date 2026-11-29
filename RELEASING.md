@@ -193,7 +193,8 @@ through a normal or build dependency, is on crates.io, and a name crates.io alre
 a new name that is ready at the same time. Cargo strips a dev-dependency that names no version from
 the published manifest, so it imposes no order; `ulo-rpc-conformance` and `ulo-rpc-tcp` are each a
 dev-dependency of the other, and so are `ulo-runtime-conformance` and `ulo-runtime-smol`, and
-`ulo-ws-conformance` and `ulo-ws-hyper`, and `ulo-db-conformance` and each of the five store crates.
+`ulo-ws-conformance` and `ulo-ws-hyper`. The five store crates take `ulo-db-conformance` as a
+dev-dependency, and the suite takes none of them.
 `ulo-http-conformance` depends on `ulo-http-hyper` through a normal dependency, so the reference
 host goes first; its dev-dependency on the suite, and the suite's on itself, impose nothing. A
 dev-dependency that names a version stays in the manifest and is resolved on crates.io, so it orders

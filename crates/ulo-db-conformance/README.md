@@ -14,7 +14,8 @@ the stores `ulo` ships, each of which runs the suite in CI.
 ## Install
 
 The suite is a dev-dependency of the store crate. Its `tokio` feature brings `OnTokio`, the harness
-for a store on tokio:
+for a store on tokio. The example below defines its store in the test file, so it takes `ulo` and
+`ulo-db` as dev-dependencies too; a store crate already depends on both:
 
 ```toml
 [dev-dependencies]
@@ -24,8 +25,9 @@ ulo-db-conformance = { version = "=0.1.0-alpha.3", features = ["tokio"] }
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which
-may break this one. Without the feature the suite names no runtime, and a store on another runtime
-writes its own `Harness`.
+may break this one. Every store runs on tokio: `StoreModule` refuses at `connect` a runtime whose
+`Spawn::name` is not `"tokio"`. Without the feature the suite names no runtime crate, and a host
+that drives tokio its own way writes its own `Harness`.
 
 ## First run
 
@@ -167,14 +169,19 @@ Your store takes `Memory`'s place, as a type implementing `Store`, and your host
 - `start()` starts the environment for one scenario, so no state leaks between scenarios: a fresh
   container, or a fresh file.
 - `options()` reaches the server through a relay the host cuts for the outage scenarios;
-  `unreachable_options()` names a host nothing answers at; `bad_credentials()` carries
+  `unreachable_options()` names a host nothing answers at, each attempt ending within about a
+  second through the driver's connect or acquire timeout, since the scenario bounds the connect at
+  three seconds and wants at least two attempts inside it; `bad_credentials()` carries
   `ulo_db_conformance::PASSWORD` as the refused password, so a scenario can assert that no refusal
   prints it; `malformed_options(password)` is what the store's `validate` refuses.
 - `cut()` and `restore()` begin and end an outage: connections through `options()` close and new
   ones fail between them. `Relay::cut_for` in `ulo_db_conformance::relay` does both for a server
   reached over TCP.
 - `lazily(module)` and `migrating(module, probe)` give the store module `.lazy()` and the migrations
-  the lock scenario runs, which record in the probe each time one is applied.
+  the lock scenario runs. Each migration hands the probe a reader of the version table through
+  `probe.reads_with(..)`, then waits at `probe.rendezvous::<OnTokio>()` before the migrator runs, so
+  two unlocked replicas migrate together; a migration scenario fails when no migration handed over
+  a reader.
 
 ## What a host declares
 
@@ -202,8 +209,9 @@ fails. A scenario the store should pass and does not yet goes under
 
 The scenarios are the functions of the [`cases`](https://docs.rs/ulo-db-conformance/latest/ulo_db_conformance/cases/)
 modules, each generic over the host, so a store crate runs one alone to debug it. A scenario asserts
-kinds, reasons and the bounds it waits within; the one thing it reads in a message's text is the
-absence of the password.
+kinds, reasons and the bounds it waits within. It reads a message's text in two places: no refusal
+prints the password, and on a store whose `create` connects, the refusal of `.lazy()` names the
+store.
 
 [`community-db`](https://github.com/ulo-rs/ulo/tree/master/crates/ulo-codegen-tests/fixtures/community-db)
 is a complete store written as a crate outside the workspace would write it, over an in-process
@@ -213,8 +221,8 @@ database with a lock and a version table, against the public API of `ulo-db` alo
 ## Will it work for me
 
 - **Rust 1.88** or later.
-- **Runtimes:** the suite's `tokio` feature brings `OnTokio`; every `ulo-db` store is on tokio.
-  Without it the suite names no runtime and a host supplies a `Harness`.
+- **Runtimes:** tokio alone. The suite's `tokio` feature brings `OnTokio`, and `StoreModule` refuses
+  a runtime of another name.
 - **A server per scenario:** a store over a real server starts one for each scenario, so no state
   leaks between them. The scenarios run in parallel under libtest; a host short of memory sets
   `Host::PARALLEL`, or `ULO_CONFORMANCE_PARALLEL` to a positive integer, to bound how many hold a
@@ -222,9 +230,10 @@ database with a lock and a version table, against the public API of `ulo-db` alo
 - **Timing:** the suite runs on your machine, and its waits are bounded rather than exact. A
   scenario about a bound, such as the unreachable database's three seconds, passes when the
   store's answer lands within a margin of it and fails on a store that answers early or ignores
-  the bound. A slow server raises what a scenario allows through `Host::budget`. A scenario fails
-  loud on a start that does not finish: it writes the cause to a file and panics rather than
-  hanging.
+  the bound. A slow server raises what a scenario allows through `Host::budget`. An app the
+  scenario starts is bounded: one that fails to wire or connect writes the cause to a file and
+  panics. `Host::start`, `cut` and `restore` are the host's own and run unbounded, so one that
+  never returns hangs its scenario.
 - **Startup failures** are written to a file before the test panics: under `$ULO_CONFORMANCE_FAILURES`
   when it is set, otherwise under `conformance-failures` in the target directory the test binary
   was built into.
