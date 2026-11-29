@@ -139,3 +139,17 @@ ulo_db_conformance::conformance_suite!(Host<true>; not_applicable {
     unsupported_runtime_is_refused: "covered by the stores",
     two_keyed_instances_stay_separate: "covered by the stores",
 });
+
+/// libtest prints an `ignore` reason only when the attribute carries a string literal, so the
+/// stamper must not build it with a macro. This binary runs again on one declared scenario and
+/// reads the line libtest writes for it.
+#[test]
+fn a_declared_scenario_is_reported_ignored_with_its_reason() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
+        .args(["--exact", "malformed_url_is_refused", "--test-threads=1"])
+        .output()
+        .expect("the test binary runs again");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = "test malformed_url_is_refused ... ignored, the options are no URL";
+    assert!(stdout.lines().any(|found| found == line), "libtest's report lacks `{line}`:\n{stdout}");
+}

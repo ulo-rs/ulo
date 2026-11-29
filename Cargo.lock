@@ -8960,6 +8960,7 @@ dependencies = [
  "ulo-config",
  "ulo-conformance-support",
  "ulo-db",
+ "ulo-db-conformance",
  "ulo-health",
 ]
 

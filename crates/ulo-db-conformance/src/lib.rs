@@ -1,31 +1,17 @@
-//! The conformance suite every `ulo-db` store runs (integrations DESIGN §4.9): one scenario list,
-//! stamped per store by [`conformance_suite!`] from a [`Host`] the store crate implements in its
-//! `tests/`, against a real server in a container, or a file for SQLite.
+#![doc = include_str!("../README.md")]
 //!
-//! ```ignore
-//! # // reason: a template for a store crate's tests/conformance.rs: it needs a live server and elides the host's bodies
-//! // crates/ulo-db-sqlx/tests/conformance.rs
-//! struct PostgresHost { /* a fresh container */ }
+//! ## What the scenarios assert
 //!
-//! impl ulo_db_conformance::Host for PostgresHost {
-//!     type Harness = ulo_db_conformance::OnTokio;
-//!     type Store = ulo_db_sqlx::Postgres;
-//!     async fn start() -> Self { /* a fresh server */ }
-//!     fn options(&self) -> PgOptions { /* reaching it */ }
-//!     /* ... */
-//! }
+//! One scenario list, stamped per store by [`conformance_suite!`] from a [`Host`] the store crate
+//! implements in its `tests/`, against a real server in a container, or a file for SQLite.
 //!
-//! ulo_db_conformance::conformance_suite!(PostgresHost);
-//! ```
-//!
-//! A store that lacks a capability, [`Capabilities::lazy_start`] or [`Capabilities::migrations`], declares
-//! it absent with its reason in [`Host::capabilities`], and the scenarios that need it skip from the
-//! declaration, writing the reason to standard error through [`skipped`]. A scenario that cannot
-//! apply to a host for any other reason is declared not applicable with its reason, stamped
-//! `#[ignore]` so the report counts it as ignored, and run on a host it does not apply to it fails.
-//! A scenario a store should pass but does not yet is declared `pending`, with the ruling that
-//! settles it and the batch that must un-ignore it; it is also ignored, and also fails when run.
-//! Every scenario names the planted break it is shown failing against.
+//! A store that lacks a capability, [`Capabilities::lazy_start`] or [`Capabilities::migrations`],
+//! declares it absent with its reason in [`Host::capabilities`], and the scenarios that need it
+//! skip from the declaration, writing the reason to standard error through [`skipped`]. A scenario
+//! that cannot apply to a host for any other reason is declared not applicable with its reason,
+//! stamped `#[ignore]` so the report counts it as ignored, and run on a host it does not apply to it
+//! fails. A scenario a store should pass but does not yet is declared `pending`, with the reason and
+//! the change that must un-ignore it; it is also ignored, and also fails when run.
 //!
 //! | Scenario | Applies to |
 //! | --- | --- |
@@ -49,7 +35,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ulo_db::{Store, StoreModule};
+/// What [`Host`]'s signatures name, so a store's crate writes its host with the suite alone.
+pub use ulo_db::{Store, StoreModule};
 
 pub mod cases;
 
@@ -295,7 +282,7 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// the host's [`Harness::block_on`].
 ///
 /// A scenario that cannot apply to a store for a reason no [`Capabilities`] entry names is
-/// declared with its reason, and stamped `#[ignore = "not applicable: <reason>"]`:
+/// declared with its reason, and stamped `#[ignore = "<reason>"]`, so the report prints the reason as written:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the store crate's own tests/conformance.rs
@@ -304,15 +291,15 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// });
 /// ```
 ///
-/// A scenario a store should pass and does not yet is declared `pending`, with the ruling that
-/// settles it and the batch that must remove the line; it is stamped
-/// `#[ignore = "<reason>"]` (`not_applicable` is for a scenario that cannot apply, not for a defect),
-/// and run with `--ignored` it fails until the store is fixed:
+/// A scenario a store should pass and does not yet is declared `pending`, with the reason and the
+/// change that must remove the line; it is stamped `#[ignore = "<reason>"]` (`not_applicable` is
+/// for a scenario that cannot apply, not for a defect), and run with `--ignored` it fails until
+/// the store is fixed:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the store crate's own tests/conformance.rs
 /// ulo_db_conformance::conformance_suite!(MongoHost; not_applicable {}; pending {
-///     unreachable_database_fails_at_the_bound: "pending the laziness batch, designer ruling QUESTIONS_4 Q2/Q5; that batch must un-ignore this",
+///     unreachable_database_fails_at_the_bound: "pending the lazy-connect change, which must un-ignore this",
 /// });
 /// ```
 ///
@@ -324,7 +311,7 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// ulo_db_conformance::conformance_suite!(MongoHost; not_applicable {
 ///     unreachable_database_fails_at_the_bound: "the store connects nothing at `create`",
 /// }; pending {
-///     unreachable_database_fails_at_the_bound: "pending the laziness batch",
+///     unreachable_database_fails_at_the_bound: "pending the lazy-connect change",
 /// });
 /// ```
 ///
@@ -351,7 +338,9 @@ macro_rules! conformance_suite {
             $(
                 ($skip, $d($d test:tt)*) => {
                     #[test]
-                    #[ignore = concat!("not applicable: ", $why)]
+                    // A literal: libtest prints an `ignore` reason only when it is one, and drops
+                    // a `concat!`'s.
+                    #[ignore = $why]
                     $d($d test)*
                 };
             )*
