@@ -862,8 +862,14 @@ async fn close_on(runtime: &Tokio, close: impl Future<Output = lapin::Result<()>
 /// `Url::domain`, which answers nothing for an IP literal, and puts `localhost` in its place, so
 /// `amqp://[2001:db8::7]` would dial the local machine. The host is written without brackets, as
 /// the connection dials it as a `(host, port)` pair.
+///
+/// amq-protocol-uri quotes the whole url in the refusal of one with no `//` after its scheme
+/// (`amqp:user:password@host`), so a refusal holding the url is replaced by a reason of the link's.
 fn uri(url: &str) -> Result<AMQPUri, BoxError> {
-    let mut parsed = url.parse::<AMQPUri>().map_err(|error| format!("the RabbitMQ link's url does not parse: {error}"))?;
+    let mut parsed = url.parse::<AMQPUri>().map_err(|error| {
+        let why = if !url.is_empty() && error.contains(url) { String::from("it is not `amqp://` or `amqps://` followed by a host") } else { error };
+        format!("the RabbitMQ link's url does not parse: {why}")
+    })?;
     if let Some(host) = ipv6_host(url) {
         parsed.authority.host = host.to_string();
     }
@@ -1711,6 +1717,18 @@ mod tests {
             let parsed = uri(url).expect("the url parses");
             assert_eq!((parsed.authority.host.as_str(), address(&parsed).as_str()), (host, shown), "{url}");
         }
+    }
+
+    /// A url refused as unparsable is not quoted in the refusal, which `prepare` returns whole and
+    /// the core's userinfo strip does not read without a `://`. Planted break: amq-protocol-uri's
+    /// message passed through.
+    #[test]
+    fn a_url_that_does_not_parse_is_refused_without_its_credentials() {
+        let refused = uri("amqp:guest:hunter2-sentinel@broker").expect_err("a url with no `//` is refused").to_string();
+        assert!(refused.starts_with("the RabbitMQ link's url does not parse: "), "{refused}");
+        assert!(!refused.contains("hunter2-sentinel"), "{refused}");
+        let port = uri("amqp://guest:hunter2-sentinel@broker:port").expect_err("a port that is not a number is refused").to_string();
+        assert!(port.contains("invalid port number") && !port.contains("hunter2-sentinel"), "{port}");
     }
 
     /// A call held once `close` has closed the table is refused, so no call waits on an answer

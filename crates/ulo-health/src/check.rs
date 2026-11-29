@@ -1,3 +1,5 @@
+use std::fmt;
+
 use ulo::{Bound, BoxError, BoxFuture};
 
 /// A named question the app answers about one dependency.
@@ -27,11 +29,20 @@ pub trait Check: Send + Sync + 'static {
 }
 
 /// What a check answers.
-#[derive(Debug)]
 pub enum Health {
     Up,
-    /// Down, with a reason. The reason is redacted before it is shown.
+    /// Down, with a reason. The health body redacts the reason through the app before showing it;
+    /// `Debug` has no app to redact with, so it prints no reason.
     Down(BoxError),
+}
+
+impl fmt::Debug for Health {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Health::Up => f.write_str("Up"),
+            Health::Down(_) => f.write_str("Down(..)"),
+        }
+    }
 }
 
 impl Health {
@@ -49,4 +60,23 @@ impl Health {
 pub enum Probe {
     Readiness,
     Liveness,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::run::{CheckResult, Report};
+
+    use super::{Health, Probe};
+
+    const PLANTED: &str = "postgres://svc:hunter2-sentinel@db/app";
+
+    #[test]
+    fn debug_prints_no_down_reason() {
+        let health = Health::down(PLANTED);
+        let result = CheckResult { name: String::from("db"), probe: Probe::Readiness, health: Health::down(PLANTED) };
+        let report = Report { results: vec![result] };
+        let shown = format!("{health:?} {report:?} {report:#?}");
+        assert!(shown.contains("Down"), "{shown}");
+        assert!(!shown.contains("hunter2-sentinel"), "{shown}");
+    }
 }
