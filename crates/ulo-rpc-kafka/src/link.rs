@@ -503,7 +503,8 @@ impl Link for Kafka {
     /// minutes, librdkafka's metadata refresh interval, and logs a `warn` naming the topic and both
     /// counts when it has changed (`watch_partitions`).
     async fn listen(&self, subscriptions: &[Subscription]) -> Result<Inbound, BoxError> {
-        topics(subscriptions)?;        let group = self
+        topics(subscriptions)?;
+        let group = self
             .group
             .clone()
             .or_else(|| self.default_group.clone())
@@ -2128,8 +2129,9 @@ mod tests {
         assert_eq!(split, "[unreadable],h:9092", "a password holding a comma leaves its start unreported");
     }
 
-    /// The connect timeout and the malformed-broker refusal are shown whole, so neither carries an
-    /// entry's credentials.
+    /// The connect timeout and the malformed-broker refusal are shown whole, and neither carries
+    /// an entry's credentials. Planted breaks: the timeout naming the parsed list, the refusal
+    /// quoting the entry as written.
     #[test]
     fn the_broker_errors_carry_no_credentials() {
         let link = Kafka::brokers("user:hunter2-sentinel@broker1:9092");

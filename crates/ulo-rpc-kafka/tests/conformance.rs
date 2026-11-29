@@ -45,8 +45,9 @@ const CLIENT_PORT: u16 = 9095;
 /// takes to be answered once `disrupt` begins, three seconds.
 const OUTAGE: Duration = Duration::from_secs(4);
 
-/// Container starts tried before the scenario fails. A start can end before the broker prints its
-/// ready line ("End of stream reached before finding message") on a loaded host.
+/// Container starts tried before the scenario fails. On a loaded host the container can exit
+/// before the broker prints its ready line, which testcontainers reports as "End of stream reached
+/// before finding message".
 const START_ATTEMPTS: u32 = 3;
 const START_PAUSE: Duration = Duration::from_secs(2);
 
@@ -66,7 +67,7 @@ async fn started(advertised: &str) -> ContainerAsync<GenericImage> {
             tokio::time::sleep(START_PAUSE).await;
         }
     }
-    startup_failed!("the Kafka container did not log \"Kafka Server started\" in any of {START_ATTEMPTS} starts; last error: {last}")
+    startup_failed!("the Kafka container did not start in any of {START_ATTEMPTS} attempts; last error: {last}")
 }
 
 fn image(advertised: &str) -> testcontainers::ContainerRequest<GenericImage> {
