@@ -84,7 +84,7 @@ const MAX_EVERY_INSTANCE_PATTERN: usize = MAX_PATTERN - ".".len() - uuid::fmt::S
 /// The refusal of a client frame carrying `name`, the `what` the link carries in at most `limit`
 /// bytes, which nothing is published for.
 fn too_long(what: &'static str, name: &str, limit: usize) -> BoxError {
-    Box::new(NameTooLong { what, name: name.to_owned(), limit: limit as u64 })
+    Box::new(NameTooLong::new(what, name, limit as u64))
 }
 
 /// A request's or a stream's routing key, its pattern, as a `shortstr`, or the frame's refusal
@@ -643,7 +643,7 @@ impl Link for RabbitMq {
     async fn listen(&self, subscriptions: &[Subscription]) -> Result<Inbound, BoxError> {
         let declared = declared(subscriptions)?;
         let runtime = self.runtime()?;
-        let clock = self.timer.clone().ok_or(NoTimer { link: "RabbitMQ" })?;
+        let clock = self.timer.clone().ok_or(NoTimer::new("RabbitMQ"))?;
         let (uri, prefetch) = (uri(&self.url)?, self.prefetch);
         let timed_out = ConnectTimedOut::new(self.connect_within, address(&uri), "RabbitMQ");
         let connecting = runtime.run(async move {
@@ -1450,7 +1450,7 @@ impl ClientSide {
                 Ok(confirmation) if confirmation.is_nack() => Err(format!("the RabbitMQ broker refused a frame on `{pattern}`").into()),
                 // Only a request is published `mandatory`, so only a request comes back returned.
                 Ok(confirmation) => match (call, confirmation.take_message()) {
-                    (Some(_), Some(_)) => Err(BoxError::from(NoDestination { pattern: pattern.to_string() })),
+                    (Some(_), Some(_)) => Err(BoxError::from(NoDestination::new(pattern.to_string()))),
                     _ => Ok(()),
                 },
                 Err(error) => Err(error.into()),

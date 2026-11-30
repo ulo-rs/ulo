@@ -2443,12 +2443,12 @@ mod tests {
                             let _ = lane.unbounded_send(Frame::Err { id: *id, error });
                             Ok(())
                         }
-                        (Frame::Req { .. }, Refuses::Send) => Err(BoxError::from(FrameTooLarge { size: 2, limit: 1 })),
+                        (Frame::Req { .. }, Refuses::Send) => Err(BoxError::from(FrameTooLarge::new(2, 1))),
                         (Frame::Req { pattern, .. }, Refuses::Name) => {
-                            Err(BoxError::from(NameTooLong { what: "request pattern", name: pattern.clone(), limit: 8 }))
+                            Err(BoxError::from(NameTooLong::new("request pattern", pattern.clone(), 8)))
                         }
                         (Frame::Req { pattern, .. }, Refuses::Invalid) => {
-                            Err(BoxError::from(NameInvalid { what: "request pattern", name: pattern.clone(), allowed: "letters alone" }))
+                            Err(BoxError::from(NameInvalid::new("request pattern", pattern.clone(), "letters alone")))
                         }
                         _ => Ok(()),
                     };
@@ -2905,7 +2905,7 @@ mod tests {
         async fn connect(&self, _runtime: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
             self.connects.fetch_add(1, Ordering::SeqCst);
             match self.fails {
-                Fails::Misconfigured => Err(Misconfigured { source: "no root certificate loaded".into() }.into()),
+                Fails::Misconfigured => Err(Misconfigured::new("no root certificate loaded").into()),
                 Fails::ShutDown => Err(ulo::RuntimeShutDown::new(ulo::Refused).into()),
                 Fails::TimedOut => Err(ConnectTimedOut::new(Duration::from_secs(3), "127.0.0.1:4222", "NATS").into()),
                 Fails::Other => Err("connection refused".into()),

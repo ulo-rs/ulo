@@ -288,7 +288,7 @@ impl Link for Udp {
             return Err("the UDP link is already listening".into());
         }
         let Some(timer) = self.timer.clone() else {
-            return Err(NoTimer { link: "UDP" }.into());
+            return Err(NoTimer::new("UDP").into());
         };
         let runtime = self.runtime()?;
         let endpoint = self.target()?;
@@ -1180,7 +1180,7 @@ fn encode(codec: Codec, frame: &Frame) -> Result<Bytes, BoxError> {
     let bytes = codec.encode_frame(frame)?;
     let size = bytes.len() as u64;
     if size > MAX_DATAGRAM {
-        return Err(Box::new(FrameTooLarge { size, limit: MAX_DATAGRAM }));
+        return Err(Box::new(FrameTooLarge::new(size, MAX_DATAGRAM)));
     }
     Ok(bytes)
 }

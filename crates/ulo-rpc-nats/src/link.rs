@@ -425,7 +425,7 @@ impl Link for Nats {
             .clone()
             .or_else(|| self.default_group.clone())
             .ok_or("the NATS link's queue group is unset: `listen` ran before `prepare`")?;
-        let timer = self.timer.clone().ok_or(NoTimer { link: "NATS" })?;
+        let timer = self.timer.clone().ok_or(NoTimer::new("NATS"))?;
         let runtime = self.runtime()?;
         let servers = servers(&self.url)?;
         // The server's one connection reconnects with the options it is made with for the app's
@@ -1205,7 +1205,7 @@ impl ClientSide {
     fn fits(&self, size: usize) -> Result<(), BoxError> {
         let limit = self.max_payload.load(Ordering::Relaxed);
         if limit > 0 && size as u64 > limit {
-            return Err(Box::new(FrameTooLarge { size: size as u64, limit }));
+            return Err(Box::new(FrameTooLarge::new(size as u64, limit)));
         }
         Ok(())
     }
@@ -1533,23 +1533,20 @@ impl Roots {
     /// a load that ended unanswered, the runtime it ran on having shut down first.
     async fn wait(&self, runtime: &Tokio, clock: &dyn Timer, tls: bool, bound: Bound) -> Result<Arc<Load>, BoxError> {
         if tls && let Err(refusal) = self.resolved.get_or_init(self.resolve) {
-            return Err(Misconfigured { source: refusal.clone().into() }.into());
+            return Err(Misconfigured::new(refusal.clone()).into());
         }
         let load = self.held(runtime);
         match within(clock, bound, load.wait()).await {
             Ok(Some(Ok(_))) => Ok(load),
-            Ok(Some(Err(Unloaded::Failed(cause)))) => Err(Misconfigured { source: format!("{}: {cause}", unloaded(tls)).into() }.into()),
+            Ok(Some(Err(Unloaded::Failed(cause)))) => Err(Misconfigured::new(format!("{}: {cause}", unloaded(tls))).into()),
             Ok(Some(Err(Unloaded::Panicked(message)))) => Err(RootsPanicked { tls, message }.into()),
             // The load's task never finished, its runtime having shut down: the runtime refused it.
             Ok(None) => Err(RuntimeShutDown::new(Refused).into()),
             Err(Cut::Refused(refused)) => Err(RuntimeShutDown::new(refused).into()),
-            Err(Cut::Expired(after)) => Err(Misconfigured {
-                source: format!(
-                    "{}: the load did not end within `roots_timeout`'s {after:?}; raise it with `.roots_timeout(..)`, or write `Bound::Unbounded` to wait for as long as the load takes",
-                    unloaded(tls)
-                )
-                .into(),
-            }
+            Err(Cut::Expired(after)) => Err(Misconfigured::new(format!(
+                "{}: the load did not end within `roots_timeout`'s {after:?}; raise it with `.roots_timeout(..)`, or write `Bound::Unbounded` to wait for as long as the load takes",
+                unloaded(tls)
+            ))
             .into()),
         }
     }

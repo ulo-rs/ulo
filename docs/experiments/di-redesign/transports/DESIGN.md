@@ -1160,11 +1160,12 @@ impl Capabilities {
 
 #[non_exhaustive] pub struct Subscription { pub pattern: Pattern, pub instances: Instances }   // one mounted pattern; `From<Pattern>` reaches one instance
 #[non_exhaustive] pub enum Instances { One, Every }   // `One` (default): every request, an event left at its default; `Every`: an event declared `every_instance`
-pub struct NoDestination { pub pattern: String }   // the miss signal, failing a client `send`; `RpcClient` answers `Unavailable`, `reason: "no_destination"`
-pub struct FrameTooLarge { pub size: u64, pub limit: u64 }   // a frame over the link's limit, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "payload_too_large"`
-pub struct NameTooLong { pub what: &'static str, pub name: String, pub limit: u64 }   // a frame carrying a name over the link's limit on it, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "name_too_long"`
-pub struct NameInvalid { pub what: &'static str, pub name: String, pub allowed: &'static str }   // a frame carrying a name the broker refuses for what it holds, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "name_invalid"`
-pub struct FrameUnencodable { pub codec: Codec, pub source: BoxError }   // a frame the codec cannot encode, from `Codec::encode_frame`; `Display` carries the cause and `source()` answers it
+#[non_exhaustive] pub struct NoDestination { pub pattern: String }   // the miss signal, failing a client `send`; `RpcClient` answers `Unavailable`, `reason: "no_destination"`
+#[non_exhaustive] pub struct FrameTooLarge { pub size: u64, pub limit: u64 }   // a frame over the link's limit, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "payload_too_large"`
+#[non_exhaustive] pub struct NameTooLong { pub what: &'static str, pub name: String, pub limit: u64 }   // a frame carrying a name over the link's limit on it, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "name_too_long"`
+#[non_exhaustive] pub struct NameInvalid { pub what: &'static str, pub name: String, pub allowed: &'static str }   // a frame carrying a name the broker refuses for what it holds, refused before it is sent; `RpcClient` answers `BadRequest`, `reason: "name_invalid"`
+#[non_exhaustive] pub struct FrameUnencodable { pub codec: Codec, pub source: BoxError }   // a frame the codec cannot encode, from `Codec::encode_frame`; `Display` carries the cause and `source()` answers it
+// each of these, with `NoTimer { link }` and `Misconfigured { source }`, is built through its `new`, as `FrameTooLarge::new(size, limit)`
 impl Codec { pub fn encode_frame(self, frame: &Frame) -> Result<Bytes, FrameUnencodable>; pub fn decode_frame(self, bytes: &[u8]) -> Result<Frame, BoxError>; }
 ```
 

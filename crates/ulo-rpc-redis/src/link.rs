@@ -759,7 +759,7 @@ impl ClientSide {
     async fn request(&self, publisher: &mut ConnectionManager, pattern: &Pattern, frame: &Frame) -> Result<(), BoxError> {
         let receivers = publish(publisher, pattern.as_str(), &self.codec.encode_frame(frame)?).await?;
         if receivers == 0 {
-            return Err(Box::new(NoDestination { pattern: pattern.to_string() }));
+            return Err(Box::new(NoDestination::new(pattern.to_string())));
         }
         Ok(())
     }

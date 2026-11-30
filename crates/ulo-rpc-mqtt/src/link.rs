@@ -454,7 +454,7 @@ impl Link for Mqtt {
             .clone()
             .or_else(|| self.default_group.clone())
             .ok_or("the MQTT link's group is unset: `listen` ran before `prepare`")?;
-        let timer = self.timer.clone().ok_or(NoTimer { link: "MQTT" })?;
+        let timer = self.timer.clone().ok_or(NoTimer::new("MQTT"))?;
         let runtime = self.runtime()?;
         let target = Target::parse(&self.url)?;
         let tls = self.tls(&target, &runtime).await.map_err(at_startup)?;
@@ -903,10 +903,9 @@ impl Roots {
             .await;
         match loaded {
             Ok(Ok(tls)) => Ok(tls.clone()),
-            Ok(Err(Unloaded::Failed(cause))) => Err(Misconfigured {
-                source: format!("the MQTT link could not load the platform's root certificates for `mqtts://`: {cause}").into(),
+            Ok(Err(Unloaded::Failed(cause))) => {
+                Err(Misconfigured::new(format!("the MQTT link could not load the platform's root certificates for `mqtts://`: {cause}")).into())
             }
-            .into()),
             Ok(Err(Unloaded::Panicked(message))) => Err(RootsPanicked(Arc::clone(message)).into()),
             // Not kept: the next connect, on a runtime still running, loads them again.
             Err(_) => Err(RuntimeShutDown::new(Refused).into()),
@@ -1690,7 +1689,7 @@ impl ClientSide {
         let limit = self.max_packet.load(Ordering::Relaxed);
         let size = (body + topic.len() + self.reply_topic.len() + self.id.len() + 64) as u64;
         if limit > 0 && size > limit {
-            return Err(Box::new(FrameTooLarge { size: body as u64, limit }));
+            return Err(Box::new(FrameTooLarge::new(body as u64, limit)));
         }
         Ok(())
     }

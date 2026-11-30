@@ -359,7 +359,7 @@ impl Core {
             return Err("the TCP link listens once `prepare` has resolved its endpoint".into());
         };
         let Some(timer) = self.timer.clone() else {
-            return Err(NoTimer { link: "TCP" }.into());
+            return Err(NoTimer::new("TCP").into());
         };
         let mut accept = lock(&self.accept);
         if accept.is_some() {
@@ -1449,7 +1449,7 @@ fn encode(codec: Codec, limit: u64, frame: &Frame) -> Result<Bytes, BoxError> {
     let bytes = codec.encode_frame(frame)?;
     let size = bytes.len() as u64;
     if size > limit {
-        return Err(Box::new(FrameTooLarge { size, limit }));
+        return Err(Box::new(FrameTooLarge::new(size, limit)));
     }
     Ok(bytes)
 }
