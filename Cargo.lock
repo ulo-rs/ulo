@@ -8955,10 +8955,12 @@ name = "ulo-db-conformance"
 version = "0.1.0-alpha.3"
 dependencies = [
  "futures-util",
+ "tokio",
  "ulo",
  "ulo-config",
  "ulo-conformance-support",
  "ulo-db",
+ "ulo-db-conformance",
  "ulo-health",
 ]
 

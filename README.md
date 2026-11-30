@@ -160,7 +160,8 @@ pub struct NotesModule;
 
 Around them: `ulo-config` (layered configuration), `ulo-health` with `ulo-health-http` and
 `ulo-health-grpc` (probes), `ulo-db` with `ulo-db-sqlx`, `-seaorm`, `-diesel`, `-mongodb` and
-`-redis` (a database as a module), `ulo-otel` with `ulo-otel-otlp` (trace context across
+`-redis` (a database as a module; each store passes `ulo-db-conformance`, the suite a store written
+outside this repository runs too), `ulo-otel` with `ulo-otel-otlp` (trace context across
 transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
 
 ## Will it work for me

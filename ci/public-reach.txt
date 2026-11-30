@@ -9,6 +9,7 @@ crate ulo-rpc-conformance
 crate ulo-conformance-support
 crate ulo-http-conformance
 crate ulo-ws-conformance
+crate ulo-db-conformance
 crate ulo-runtime-conformance
 crate ulo-ws
 crate ulo-grpc

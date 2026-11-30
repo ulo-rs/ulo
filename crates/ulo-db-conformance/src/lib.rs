@@ -1,31 +1,18 @@
-//! The conformance suite every `ulo-db` store runs (integrations DESIGN §4.9): one scenario list,
-//! stamped per store by [`conformance_suite!`] from a [`Host`] the store crate implements in its
-//! `tests/`, against a real server in a container, or a file for SQLite.
+#![doc = include_str!("../README.md")]
 //!
-//! ```ignore
-//! # // reason: a template for a store crate's tests/conformance.rs: it needs a live server and elides the host's bodies
-//! // crates/ulo-db-sqlx/tests/conformance.rs
-//! struct PostgresHost { /* a fresh container */ }
+//! ## What the scenarios assert
 //!
-//! impl ulo_db_conformance::Host for PostgresHost {
-//!     type Harness = ulo_db_conformance::OnTokio;
-//!     type Store = ulo_db_sqlx::Postgres;
-//!     async fn start() -> Self { /* a fresh server */ }
-//!     fn options(&self) -> PgOptions { /* reaching it */ }
-//!     /* ... */
-//! }
+//! One scenario list, stamped per store by [`conformance_suite!`] from a [`Host`] the store crate
+//! implements in its `tests/`, against a real server in a container, or a file for SQLite.
 //!
-//! ulo_db_conformance::conformance_suite!(PostgresHost);
-//! ```
-//!
-//! A store that lacks a capability, [`Capabilities::lazy_start`] or [`Capabilities::migrations`], declares
-//! it absent with its reason in [`Host::capabilities`], and the scenarios that need it skip from the
-//! declaration, writing the reason to standard error through [`skipped`]. A scenario that cannot
-//! apply to a host for any other reason is declared not applicable with its reason, stamped
-//! `#[ignore]` so the report counts it as ignored, and run on a host it does not apply to it fails.
-//! A scenario a store should pass but does not yet is declared `pending`, with the ruling that
-//! settles it and the batch that must un-ignore it; it is also ignored, and also fails when run.
-//! Every scenario names the planted break it is shown failing against.
+//! A store that lacks a capability, [`Capabilities::lazy_start`], [`Capabilities::migrations`] or
+//! [`Capabilities::close`], declares it absent with its reason in [`Host::capabilities`], and the
+//! scenarios that need it skip from the declaration, writing the reason to standard error through
+//! [`skipped`]. A scenario that cannot apply to a host for any other reason is declared not
+//! applicable with its reason, stamped `#[ignore]` so the report counts it as ignored, and run on a
+//! host it does not apply to it fails. A scenario a store should pass but does not yet is declared
+//! `pending`, with the reason and the change that must un-ignore it; it is also ignored, and also
+//! fails when run.
 //!
 //! | Scenario | Applies to |
 //! | --- | --- |
@@ -34,9 +21,10 @@
 //! | `migrations_run_only_on_request`, `migrations_run_once_across_replicas` | a store offering `.migrate(..)` |
 //! | every other | every store |
 //!
-//! A scenario asserts kinds, reasons and the bounds it waits within. The one thing it reads in a
-//! message's text is the absence of [`PASSWORD`]. None passes on silence: a timeout is the answer
-//! only in the scenario about the connect bound.
+//! A scenario asserts kinds, reasons and the bounds it waits within. It reads a message's text in
+//! two places: every refusal it renders is checked for the absence of [`PASSWORD`], and on a host
+//! whose `create` connects, the refusal of `.lazy()` must name the store. None passes on silence: a
+//! timeout is the answer only in the scenario about the connect bound.
 //!
 //! The suite names no runtime: a host's [`Harness`] is its runtime half, as the RPC suite's is. It
 //! shares that suite's pieces through `ulo-conformance-support`: [`Budget`] with its `stall`,
@@ -49,7 +37,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ulo_db::{Store, StoreModule};
+/// What [`Host`]'s signatures name, so a store's crate writes its host with the suite alone.
+pub use ulo_db::{Store, StoreModule};
 
 pub mod cases;
 
@@ -214,9 +203,15 @@ impl MigrationProbe {
     }
 
     /// Called by the host's migrations with a reader of the version table through the replica's
-    /// own client; the latest replaces the earlier.
+    /// own client; the latest replaces the earlier. A migration scenario fails, naming this method,
+    /// when no migration called it.
     pub fn reads_with(&self, reader: Reader) {
         *self.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reader);
+    }
+
+    /// Whether a migration has handed over a reader through [`reads_with`](Self::reads_with).
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
     }
 
     /// The rows the version table holds now, zero while no replica has reached the migrations or
@@ -250,7 +245,10 @@ pub trait Host: Sized + Send + Sync + 'static {
     fn options(&self) -> <Self::Store as Store>::Options;
 
     /// Options naming a host nothing answers at, whose connection attempts fail as unreachable and
-    /// not as refused credentials.
+    /// not as refused credentials. Each attempt ends within about a second, through the driver's own
+    /// connect or acquire timeout where it has one: the scenario bounds the connect at three seconds
+    /// and fails when fewer than two attempts fit, so a driver waiting out the operating system's
+    /// connect timeout fails it.
     fn unreachable_options(&self) -> <Self::Store as Store>::Options;
 
     /// Options that reach the server with credentials it refuses, [`PASSWORD`] as the refused
@@ -295,7 +293,7 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// the host's [`Harness::block_on`].
 ///
 /// A scenario that cannot apply to a store for a reason no [`Capabilities`] entry names is
-/// declared with its reason, and stamped `#[ignore = "not applicable: <reason>"]`:
+/// declared with its reason, and stamped `#[ignore = "<reason>"]`, so the report prints the reason as written:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the store crate's own tests/conformance.rs
@@ -304,15 +302,15 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// });
 /// ```
 ///
-/// A scenario a store should pass and does not yet is declared `pending`, with the ruling that
-/// settles it and the batch that must remove the line; it is stamped
-/// `#[ignore = "<reason>"]` (`not_applicable` is for a scenario that cannot apply, not for a defect),
-/// and run with `--ignored` it fails until the store is fixed:
+/// A scenario a store should pass and does not yet is declared `pending`, with the reason and the
+/// change that must remove the line; it is stamped `#[ignore = "<reason>"]` (`not_applicable` is
+/// for a scenario that cannot apply, not for a defect), and run with `--ignored` it fails until
+/// the store is fixed:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the store crate's own tests/conformance.rs
 /// ulo_db_conformance::conformance_suite!(MongoHost; not_applicable {}; pending {
-///     unreachable_database_fails_at_the_bound: "pending the laziness batch, designer ruling QUESTIONS_4 Q2/Q5; that batch must un-ignore this",
+///     unreachable_database_fails_at_the_bound: "pending the lazy-connect change, which must un-ignore this",
 /// });
 /// ```
 ///
@@ -324,7 +322,7 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// ulo_db_conformance::conformance_suite!(MongoHost; not_applicable {
 ///     unreachable_database_fails_at_the_bound: "the store connects nothing at `create`",
 /// }; pending {
-///     unreachable_database_fails_at_the_bound: "pending the laziness batch",
+///     unreachable_database_fails_at_the_bound: "pending the lazy-connect change",
 /// });
 /// ```
 ///
@@ -351,7 +349,9 @@ macro_rules! conformance_suite {
             $(
                 ($skip, $d($d test:tt)*) => {
                     #[test]
-                    #[ignore = concat!("not applicable: ", $why)]
+                    // A literal: libtest prints an `ignore` reason only when it is one, and drops
+                    // a `concat!`'s.
+                    #[ignore = $why]
                     $d($d test)*
                 };
             )*

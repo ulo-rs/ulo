@@ -758,3 +758,40 @@ Breaks planted, each in the working tree and then restored:
 | the declaration scenario renamed in the list alone | the suite's build, the stamper's constant naming it (E0425) |
 | a `#[doc(hidden)] pub mod __private` in the suite | `lockstep`: the suite placed in the core |
 | the fixture's server never closing an idle connection at the drain | `handshake_refuses_during_the_drain` |
+
+### Q28-14 status (the database suite published)
+
+- Leaf: `scripts/release_check.py lockstep` derives `ulo-db-conformance` as a leaf, 17 core crates and 44 leaves. The suite owns no doc-hidden module: it re-exports `Slots`, `Budget`, `Harness`, `relay`, `startup_failed!`, `failures_dir`, `report`, `skipped` and `PARALLEL_VAR` from `ulo-conformance-support`, and `Store` and `StoreModule` from `ulo-db`, which `Host` names.
+- The stamper writes `#[ignore = reason]` with the reason a literal, so libtest prints the declared reason as written, with no `not applicable: ` prefix; `tests/create_loop.rs` reads it from libtest's report.
+- The README's first run, the suite stamped over a store whose database is a static in the test process, on `OnTokio`, compiles as a doctest of the crate; run as a test it passes 12 scenarios and ignores the declared one. `check_readme_install.py` holds its Install section to the workspace version; `ci/public-reach.txt` lists the crate.
+- The package excludes `support/`, which the five store crates include by path. Packaged alone, the crate compiles and its doctests pass against the other workspace crates taken from this tree; against the alpha.3 crates on crates.io it does not compile (six errors in `src/cases/runtime.rs` and `src/cases/mod.rs`, from `ulo` API that master has and alpha.3 lacks: `Spawn::spawn_blocking` and `StartupError::Connect`'s `error` field), so the suite is published with the version that carries it. Packaged together with the nine workspace crates it depends on, the tarballs extracted and the README's first run built against them as a crate outside the workspace, 12 scenarios pass and the declared one is ignored.
+- The `community db` job builds `fixtures/community-db`: `Store` and `MigrationLock` over a database in the test process with a password, an outage switch, a version table and a lock. It names no private item of `ulo-db` or `ulo`, needs no container, and passes 12 of 13 scenarios with the connecting-`create` scenario declared not applicable. Each of the 13 scenarios fails against a plant in the fixture or in `ulo-db` (table below). The five shipped stores run the suite in the `store conformance` job; SQLite needs no Docker (`cargo test -p ulo-db-sqlx --features sqlite --test conformance`: 9 pass, 4 declared not applicable).
+- F728: `tests/lock_wait.rs` runs each test on a current-thread tokio runtime with a paused clock. The 600 ms bound, 400 ms lock wait and 300 ms migration pass in virtual time, so the order of grant, migration and bounds is fixed by the numbers, and each test asserts the exact virtual time its start took: 600 ms for a lock that never frees, 700 ms for the late grant and its migration. The file passes 20 runs alone and 20 beside 16 busy processes.
+
+| Plant | Check that fails |
+| --- | --- |
+| `#[ignore = concat!(..)]` in place of the literal | `a_declared_scenario_is_reported_ignored_with_its_reason`, the reason absent from the report |
+| a caret on the README pin | `check_readme_install.py`, naming the line |
+| a `ulo_db::__private` path in the fixture | `private_paths.py scan` |
+| the `Store` and `StoreModule` re-exports removed | `public_reach.py check`, naming `Host` and the two `ulo_db` paths |
+| the fixture's lock replaced by a mutex of the call's own | `migrations_run_once_across_replicas` |
+| the fixture's `close` leaving the client open | `a_closed_pool_refuses_queries` |
+| the migrations' bound given only what is left of `connect_within` after the lock's wait | `migrate_within_counts_from_the_grant`, `migrations_longer_than_the_connect_bound_succeed_when_migrate_within_allows`, `a_lock_granted_at_the_connect_bound_still_migrates`, `migrations_with_no_bound_are_not_cut_by_the_connect_bound` |
+| the migrations' bound counted from the lock's request | `migrate_within_counts_from_the_grant` |
+| the lock's wait bounded 1 ms short of `connect_within` | `a_lock_that_never_frees_fails_retryably_at_the_bound` |
+| the lock's wait bounded at twice `connect_within` | `a_lock_that_never_frees_fails_retryably_at_the_bound` |
+| the migrations' bound 250 ms longer than `migrate_within` | `migrations_past_migrate_within_are_permanent` |
+| the fixture's `close` a no-op | `a_closed_pool_refuses_queries` |
+| one open flag shared by every client the fixture creates | `two_keyed_instances_stay_separate` |
+| the fixture's refused password not `Permanent` | `bad_credentials_fail_at_once` |
+| the fixture's unreachable address `Permanent` | `unreachable_database_fails_at_the_bound` |
+| the fixture's unreachable ping never answering | `unreachable_database_fails_at_the_bound`, one attempt in the bound |
+| the fixture's `validate` writing the password outside a URL | `malformed_url_is_refused` |
+| the fixture's auth refusal quoting the password, its `secrets` emptied | `bad_credentials_fail_at_once` |
+| the fixture's lock released before the migrations run | `migrations_run_once_across_replicas` |
+| the fixture's ping ignoring the outage | `health_goes_down_in_an_outage_and_recovers`, `lazy_readiness_waits_for_the_first_ping` |
+| a 120 ms `std::thread::sleep` in the fixture's `create` | `connecting_does_not_stall_the_thread` |
+| the fixture's migration applied in a detached task | `migrations_run_only_on_request`, `migrations_run_once_across_replicas` |
+| the fixture's migrations never calling `reads_with` | both migration scenarios, naming `MigrationProbe::reads_with` |
+| `ulo-db` closing the client in `before_shutdown` | `pool_closes_after_the_drain` |
+| `ulo-db`'s runtime-name check removed | `unsupported_runtime_is_refused` |
