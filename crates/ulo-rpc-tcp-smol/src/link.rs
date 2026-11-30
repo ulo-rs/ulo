@@ -332,4 +332,58 @@ mod tests {
             assert!(releasing.await.is_finished(), "the releasing task ends");
         });
     }
+
+    struct Empty;
+
+    impl ulo::Module for Empty {
+        fn identity(&self) -> ulo::ModuleIdentity {
+            ulo::ModuleIdentity::of_type::<Self>()
+        }
+
+        fn register(&self, _m: &mut ulo::ModuleDef<'_>) {}
+    }
+
+    /// A lookup answering at once that the name has no address, so the tests below do not wait on
+    /// a resolver, which with the machine's network down can outlast any bound.
+    fn resolving_to_nothing() -> Lookup {
+        Lookup::from_fn(|_| Err(io::Error::new(io::ErrorKind::NotFound, "no such host")))
+    }
+
+    /// A server whose name resolves to nothing fails `listen()` as `Configure`, naming it, before
+    /// any socket.
+    #[test]
+    fn a_server_on_a_name_resolving_to_nothing_is_refused_at_listen() {
+        OnSmol::block_on(async {
+            let refused = ulo::App::builder(Empty)
+                .runtime(OnSmol::runtime())
+                .wire()
+                .expect("the server wires")
+                .connect()
+                .await
+                .expect("the server connects")
+                .bind(ulo_rpc::Server::new(on("nosuch.invalid:0", resolving_to_nothing())))
+                .listen()
+                .await
+                .err()
+                .expect("a server on a name resolving to nothing listened");
+            assert!(matches!(refused, ulo::StartupError::Configure(_)), "{refused:?}");
+            let text = refused.to_string();
+            assert!(text.contains("`nosuch.invalid:0` resolved to no address: no such host"), "the refusal does not name the host and the planted lookup's answer: {text}");
+        });
+    }
+
+    /// A client whose name resolves to nothing is built, the name being well formed, and each call
+    /// fails `Unavailable`, naming it, since a later connect may find it.
+    #[test]
+    fn a_client_on_a_name_resolving_to_nothing_fails_each_call_unavailable() {
+        OnSmol::block_on(async {
+            let rpc = ulo_rpc::RpcClient::new(on("nosuch.invalid:7000", resolving_to_nothing()), Arc::new(OnSmol::runtime()))
+                .expect("a client on a well-formed host name is built");
+            for _ in 0..2 {
+                let failed = rpc.request::<_, u32>("client_address.add", &1).timeout(PATIENCE).await.expect_err("a call to a name resolving to nothing");
+                assert_eq!(failed.kind(), ulo_transport::ErrorKind::Unavailable, "{failed:?}");
+                assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address: no such host"), "the failure does not name the host and the planted lookup's answer: {failed:?}");
+            }
+        });
+    }
 }

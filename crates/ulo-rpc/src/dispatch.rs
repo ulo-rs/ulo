@@ -768,8 +768,8 @@ fn unsent(err: &BoxError) -> CancelReason {
 }
 
 /// Whether an `E` is `err` itself or on its `source()` chain, to 32 levels, so a link that wraps
-/// its send errors keeps what they say.
-fn on_chain<E: Error + 'static>(err: &BoxError) -> bool {
+/// its send or connect errors keeps what they say.
+pub(crate) fn on_chain<E: Error + 'static>(err: &BoxError) -> bool {
     const MAX_DEPTH: usize = 32;
     let mut cause: Option<&(dyn Error + 'static)> = Some(&**err);
     for _ in 0..MAX_DEPTH {

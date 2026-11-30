@@ -1,5 +1,6 @@
 //! Scenarios: cancel, how a streamed request read on a task of its own ends when its call ends
-//! before the caller's last item, and what a reply to a caller the link lost cancels its call.
+//! before the caller's last item, and the reason a reply to a caller the link lost cancels its call
+//! with.
 
 use std::future::Future;
 use std::sync::Arc;

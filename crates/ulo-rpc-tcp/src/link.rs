@@ -387,7 +387,7 @@ mod tests {
         for _ in 0..2 {
             let failed = rpc.request::<_, u32>("client_address.add", &1).timeout(PATIENCE).await.expect_err("a call to a name resolving to nothing");
             assert_eq!(failed.kind(), ulo_transport::ErrorKind::Unavailable, "the call to `nosuch.invalid:7000` answered {failed:?}, where a `Timeout` is its {PATIENCE:?} passing while it waited on the lookup");
-            assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address"), "the failure does not name the host: {failed:?}");
+            assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address: no such host"), "the failure does not name the host and the planted lookup's answer: {failed:?}");
         }
     }
 
@@ -420,6 +420,6 @@ mod tests {
             .expect("a server on a name resolving to nothing listened");
         assert!(matches!(refused, ulo::StartupError::Configure(_)), "{refused:?}");
         let text = refused.to_string();
-        assert!(text.contains("`nosuch.invalid:0` resolved to no address"), "the refusal does not name the host: {text}");
+        assert!(text.contains("`nosuch.invalid:0` resolved to no address: no such host"), "the refusal does not name the host and the planted lookup's answer: {text}");
     }
 }

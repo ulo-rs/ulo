@@ -97,7 +97,7 @@ impl Broker for Mosquitto {
 // own pass counts, which do not tell a link that lingers past its DISCONNECT from one that does
 // not (F479).
 ulo_rpc_conformance::conformance_suite!(Mosquitto; not_applicable {
-    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the MQTT broker does not tell a server that its caller left",
+    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: the server reads no reason code off a reply's PUBACK",
     a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item: "the frame bound is the broker's Maximum Packet Size, enforced on the publisher, so no item over it reaches the server's link",
 });
 

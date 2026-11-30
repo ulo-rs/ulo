@@ -43,7 +43,7 @@ use ulo::{Bound, BoxError, BoxFuture, CancelReason, ExecutionRef, Runtime, Shape
 use ulo_transport::{Classify, Count, Detail, Details, ErrorKind};
 
 use crate::codec::Codec;
-use crate::dispatch::{SHAPE_UNSUPPORTED, quote, reason};
+use crate::dispatch::{SHAPE_UNSUPPORTED, on_chain, quote, reason};
 use crate::frame::{Data, ErrorBody, Frame};
 use crate::link::{ConnectTimedOut, FrameTooLarge, FrameUnencodable, Link, Misconfigured, NameInvalid, NameTooLong, NoDestination, Outbound, Pattern, ReplyTo, SendFrame};
 use crate::queue::{self, Drain, Feed, Overflow};
@@ -1236,34 +1236,36 @@ fn lost() -> RpcError {
 /// A connect the link's runtime refused, having shut down, a wait of the connect's or the connect
 /// itself, answers a [`RuntimeShutDown`](ulo::RuntimeShutDown), which keeps its reason. A connect
 /// that panicked keeps the link's error as the call's source, so [`ulo::is_panic`] finds the panic
-/// on the call's error.
+/// on the call's error. Each type is read itself or anywhere on the error's `source()` chain, so
+/// a link that wraps its connect errors keeps what they say.
 fn connect_error(link: &str, err: BoxError) -> RpcError {
     if ulo::is_panic(&err) {
         let mut error = RpcError::new(ErrorKind::Unavailable, format!("the {link} link could not connect: {err}"));
         error.source = Some(err);
         error
-    } else if err.is::<Misconfigured>() {
+    } else if on_chain::<Misconfigured>(&err) {
         RpcError::new(ErrorKind::Internal, format!("the {link} link cannot connect: {err}")).with_reason("misconfigured_link")
-    } else if err.is::<ulo::RuntimeShutDown>() {
+    } else if on_chain::<ulo::RuntimeShutDown>(&err) {
         RpcError::new(ErrorKind::Unavailable, format!("the {link} link could not connect: {err}")).with_reason(ulo::RUNTIME_SHUT_DOWN)
-    } else if err.is::<ConnectTimedOut>() {
+    } else if on_chain::<ConnectTimedOut>(&err) {
         RpcError::new(ErrorKind::Unavailable, format!("the {link} link could not connect: {err}")).with_reason("connect_timed_out")
     } else {
         RpcError::new(ErrorKind::Unavailable, format!("the {link} link could not connect: {err}"))
     }
 }
 
-/// A link's refusal of a frame, mapped one way on every link.
+/// A link's refusal of a frame, mapped one way on every link, each type read itself or anywhere on
+/// the error's `source()` chain.
 fn send_error(err: BoxError) -> RpcError {
-    if err.is::<NoDestination>() {
+    if on_chain::<NoDestination>(&err) {
         RpcError::new(ErrorKind::Unavailable, err.to_string()).with_reason("no_destination")
-    } else if err.is::<FrameTooLarge>() {
+    } else if on_chain::<FrameTooLarge>(&err) {
         RpcError::new(ErrorKind::BadRequest, err.to_string()).with_reason("payload_too_large")
-    } else if err.is::<NameTooLong>() {
+    } else if on_chain::<NameTooLong>(&err) {
         RpcError::new(ErrorKind::BadRequest, err.to_string()).with_reason("name_too_long")
-    } else if err.is::<NameInvalid>() {
+    } else if on_chain::<NameInvalid>(&err) {
         RpcError::new(ErrorKind::BadRequest, err.to_string()).with_reason("name_invalid")
-    } else if err.is::<FrameUnencodable>() {
+    } else if on_chain::<FrameUnencodable>(&err) {
         RpcError::new(ErrorKind::Internal, err.to_string())
     } else if ulo::is_panic(&err) {
         // A link task's panic, from `TaskPanics::explain`, kept as the call's source so
@@ -2397,20 +2399,29 @@ mod tests {
         Name,
         /// Refuses to send it, as a frame whose pattern holds what the link cannot carry.
         Invalid,
+        /// Refuses to send it, as a frame on a pattern nothing listens on.
+        Nowhere,
+        /// Refuses to send it, as a frame its codec cannot encode.
+        Unencodable,
     }
 
     /// A link counting its connects and every frame it is asked to send, whose server refuses
-    /// each `req` as [`Refuses`] says.
+    /// each `req` as [`Refuses`] says, the refusal inside a [`Wrapped`] when `wrapped` is set.
     #[derive(Clone)]
     struct Refusing {
         refuses: Refuses,
+        wrapped: bool,
         connects: Arc<AtomicU64>,
         sends: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl Refusing {
         fn new(refuses: Refuses) -> Refusing {
-            Refusing { refuses, connects: Arc::default(), sends: Arc::default() }
+            Refusing { refuses, wrapped: false, connects: Arc::default(), sends: Arc::default() }
+        }
+
+        fn wrapped(refuses: Refuses) -> Refusing {
+            Refusing { wrapped: true, ..Refusing::new(refuses) }
         }
 
         /// Connects made and the kinds of the frames the client asked the link to send.
@@ -2433,7 +2444,7 @@ mod tests {
         async fn connect(&self, _runtime: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
             self.connects.fetch_add(1, Ordering::SeqCst);
             let (lane, replies) = mpsc::unbounded();
-            let (refuses, sends) = (self.refuses, Arc::clone(&self.sends));
+            let (refuses, wrapped, sends) = (self.refuses, self.wrapped, Arc::clone(&self.sends));
             Ok(Outbound {
                 send: Box::new(move |_pattern, frame, _reply_to| {
                     sends.lock().unwrap_or_else(PoisonError::into_inner).push(frame.kind());
@@ -2450,8 +2461,11 @@ mod tests {
                         (Frame::Req { pattern, .. }, Refuses::Invalid) => {
                             Err(BoxError::from(NameInvalid::new("request pattern", pattern.clone(), "letters alone")))
                         }
+                        (Frame::Req { pattern, .. }, Refuses::Nowhere) => Err(BoxError::from(NoDestination::new(pattern.as_str()))),
+                        (Frame::Req { .. }, Refuses::Unencodable) => Err(BoxError::from(FrameUnencodable::new(Codec::Json, "not JSON"))),
                         _ => Ok(()),
                     };
+                    let refused = if wrapped { refused.map_err(|error| BoxError::from(Wrapped(error))) } else { refused };
                     Box::pin(async move { refused })
                 }),
                 replies: Box::pin(replies),
@@ -2516,6 +2530,43 @@ mod tests {
         assert!(invalid.message().contains("request pattern `refusing.request` is not a name"), "the refusal names the pattern: {invalid:?}");
         tokio::time::sleep(HOUR).await;
         assert_eq!(link.counts(), (1, vec!["req"]), "the connects and frames of a request whose pattern the link refuses for its characters");
+    }
+
+    /// A link's own error around the one it was given, its `source()`.
+    #[derive(Debug)]
+    struct Wrapped(BoxError);
+
+    impl fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "the wrapping link: {}", self.0)
+        }
+    }
+
+    impl Error for Wrapped {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&*self.0)
+        }
+    }
+
+    /// A link's refusal of a frame is answered by its type, read itself or on the error's
+    /// `source()` chain, so a link wrapping its send errors keeps the kind and reason. Planted
+    /// break: `send_error` reading each type at the top level alone.
+    #[tokio::test]
+    async fn a_refusal_a_link_wraps_keeps_its_kind_and_reason() {
+        for (refuses, expected) in [
+            (Refuses::Nowhere, (ErrorKind::Unavailable, Some("no_destination"))),
+            (Refuses::Send, (ErrorKind::BadRequest, Some("payload_too_large"))),
+            (Refuses::Name, (ErrorKind::BadRequest, Some("name_too_long"))),
+            (Refuses::Invalid, (ErrorKind::BadRequest, Some("name_invalid"))),
+            (Refuses::Unencodable, (ErrorKind::Internal, None)),
+        ] {
+            for link in [Refusing::new(refuses), Refusing::wrapped(refuses)] {
+                let wrapped = link.wrapped;
+                let client = RpcClient::new(link, Arc::new(ulo_runtime_tokio::Tokio::current())).expect("the link is usable");
+                let refused = client.request::<_, u32>("refusing.request", &()).await.expect_err("the link refuses the request");
+                assert_eq!((refused.kind(), refused.reason()), expected, "the refusal, wrapped: {wrapped}: {refused:?}");
+            }
+        }
     }
 
     /// The `deadline-ms` values a caller might set: the four the server cannot read, then two it
@@ -2863,6 +2914,7 @@ mod tests {
     /// [`RuntimeShutDown`](ulo::RuntimeShutDown), a [`ConnectTimedOut`], or any other error.
     struct FailsToConnect {
         fails: Fails,
+        wrapped: bool,
         connects: Arc<AtomicU64>,
     }
 
@@ -2904,7 +2956,7 @@ mod tests {
 
         async fn connect(&self, _runtime: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
             self.connects.fetch_add(1, Ordering::SeqCst);
-            match self.fails {
+            let failed: Result<Outbound, BoxError> = match self.fails {
                 Fails::Misconfigured => Err(Misconfigured::new("no root certificate loaded").into()),
                 Fails::ShutDown => Err(ulo::RuntimeShutDown::new(ulo::Refused).into()),
                 Fails::TimedOut => Err(ConnectTimedOut::new(Duration::from_secs(3), "127.0.0.1:4222", "NATS").into()),
@@ -2913,7 +2965,8 @@ mod tests {
                     Err(ulo::TaskEnd::Panicked(message)) => Err(Box::new(Panicked(message))),
                     other => panic!("the connect task did not panic: {other:?}"),
                 },
-            }
+            };
+            if self.wrapped { failed.map_err(|error| BoxError::from(Wrapped(error))) } else { failed }
         }
 
         async fn drain(&self) {}
@@ -2927,10 +2980,11 @@ mod tests {
     /// `reason: "misconfigured_link"`, the link's cause in its message, one answered
     /// `RuntimeShutDown` `Unavailable` with `reason: "runtime_shut_down"`, one answered
     /// `ConnectTimedOut` `Unavailable` with `reason: "connect_timed_out"`, and any other failed
-    /// connect `Unavailable`. Each call asks the link again.
+    /// connect `Unavailable`. Each call asks the link again. A link wrapping its connect error is
+    /// answered the same. Planted break: `connect_error` reading each type at the top level alone.
     #[tokio::test]
     async fn a_misconfigured_link_fails_every_call_internal() {
-        for (fails, expected, cause) in [
+        for ((fails, expected, cause), wrapped) in [
             (Fails::Misconfigured, (ErrorKind::Internal, Some("misconfigured_link")), "no root certificate loaded"),
             (Fails::ShutDown, (ErrorKind::Unavailable, Some(ulo::RUNTIME_SHUT_DOWN)), "the runtime has shut down"),
             (
@@ -2939,13 +2993,16 @@ mod tests {
                 "the NATS broker at 127.0.0.1:4222 did not answer within the link's `connect_within` of 3s",
             ),
             (Fails::Other, (ErrorKind::Unavailable, None), "connection refused"),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+        {
             let connects = Arc::new(AtomicU64::new(0));
-            let link = FailsToConnect { fails, connects: Arc::clone(&connects) };
+            let link = FailsToConnect { fails, wrapped, connects: Arc::clone(&connects) };
             let client = RpcClient::new(link, Arc::new(ulo_runtime_tokio::Tokio::current())).expect("the link is usable");
             for call in 0..2 {
                 let failed = client.request::<_, u32>("failing.request", &()).await.expect_err("the link never connects");
-                assert_eq!((failed.kind(), failed.reason()), expected, "call {call}, {fails:?}: {failed:?}");
+                assert_eq!((failed.kind(), failed.reason()), expected, "call {call}, {fails:?}, wrapped: {wrapped}: {failed:?}");
                 assert!(failed.message().contains(cause), "call {call} does not name the link's cause: {failed:?}");
             }
             assert_eq!(connects.load(Ordering::SeqCst), 2, "each call asks the link to connect, {fails:?}");
@@ -2957,7 +3014,7 @@ mod tests {
     /// the link's error not kept as the call's source.
     #[tokio::test]
     async fn a_connect_that_panicked_fails_every_call_holding_the_panic() {
-        let client = RpcClient::new(FailsToConnect { fails: Fails::Panicked, connects: Arc::default() }, Arc::new(ulo_runtime_tokio::Tokio::current()))
+        let client = RpcClient::new(FailsToConnect { fails: Fails::Panicked, wrapped: false, connects: Arc::default() }, Arc::new(ulo_runtime_tokio::Tokio::current()))
             .expect("the link is usable");
         for call in 0..2 {
             let failed = client.request::<_, u32>("failing.request", &()).await.expect_err("the link never connects");
