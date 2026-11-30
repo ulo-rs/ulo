@@ -719,11 +719,12 @@ fn overflow_answer(passed: Overflow) -> ErrorBody {
     }
 }
 
-/// Sends one frame; `false` when it did not reach the caller. A frame over the link's limit, or
-/// one its codec cannot encode, is replaced by an `err` of kind `internal` under the same `id`;
-/// the second is the server's own code failing and is logged at `error`. Any other failure
-/// cancels the call, `Disconnected` when the link says the caller is gone ([`CallerGone`]) and
-/// `ReplyFailed` otherwise.
+/// Sends one frame; `false` when it did not reach the caller. A frame over the link's limit
+/// ([`FrameTooLarge`]), or one its codec cannot encode ([`FrameUnencodable`]), is replaced by an
+/// `err` of kind `internal` under the same `id`; the second is the server's own code failing and
+/// is logged at `error`. Any other failure cancels the call, `Disconnected` when the link says the
+/// caller is gone ([`CallerGone`]) and `ReplyFailed` otherwise. Each of the three is found anywhere
+/// on the failure's `source()` chain ([`on_chain`]).
 async fn send(reply: &ReplyPath, exec: &ExecutionRef, id: u64, frame: Frame) -> bool {
     // Every caller runs in the call's task, instrumented with the call's span, so the current span
     // is the call's. Every failure a caller is told of is an `err` frame sent here.
@@ -737,8 +738,8 @@ async fn send(reply: &ReplyPath, exec: &ExecutionRef, id: u64, frame: Frame) -> 
     }
     match reply.send(frame).await {
         Ok(()) => true,
-        Err(err) if err.is::<FrameTooLarge>() || err.is::<FrameUnencodable>() => {
-            let message = if err.is::<FrameUnencodable>() {
+        Err(err) if on_chain::<FrameTooLarge>(&err) || on_chain::<FrameUnencodable>(&err) => {
+            let message = if on_chain::<FrameUnencodable>(&err) {
                 tracing::error!(error = %err, "a reply frame could not be encoded; the call is answered `internal`");
                 "the reply could not be encoded"
             } else {
@@ -760,19 +761,25 @@ async fn send(reply: &ReplyPath, exec: &ExecutionRef, id: u64, frame: Frame) -> 
 }
 
 /// The reason a call whose reply frame failed to send is cancelled with: the caller leaving when
-/// the link says so, and otherwise the server's own failure, a broker publish among them. The
-/// link's word is a [`CallerGone`] anywhere on the error's `source()` chain, to 32 levels.
+/// the link says so, with a [`CallerGone`], and otherwise the server's own failure, a broker
+/// publish among them.
 fn unsent(err: &BoxError) -> CancelReason {
+    if on_chain::<CallerGone>(err) { CancelReason::Disconnected } else { CancelReason::ReplyFailed }
+}
+
+/// Whether an `E` is `err` itself or on its `source()` chain, to 32 levels, so a link that wraps
+/// its send errors keeps what they say.
+fn on_chain<E: Error + 'static>(err: &BoxError) -> bool {
     const MAX_DEPTH: usize = 32;
     let mut cause: Option<&(dyn Error + 'static)> = Some(&**err);
     for _ in 0..MAX_DEPTH {
         let Some(error) = cause else { break };
-        if error.is::<CallerGone>() {
-            return CancelReason::Disconnected;
+        if error.is::<E>() {
+            return true;
         }
         cause = error.source();
     }
-    CancelReason::ReplyFailed
+    false
 }
 
 /// A refusal written without an execution, over the in-flight limit or once the drain began,

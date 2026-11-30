@@ -22,7 +22,7 @@ use ulo::app::Bound as Listening;
 use ulo::{App, AppHandle, BoxError, CancelReason, Dep, ExecutionRef, Module, ModuleDef, ModuleIdentity, Runtime, Signal, StartupError, controller, handlers, injectable};
 use ulo_rpc::link::Inbound as Deliveries;
 use ulo_rpc::{
-    Ack, CallHeaders, CallerGone, Capabilities, Codec, Data, Delivery, DeliveryMode, Frame, Inbound, Link, Outbound, Subscription, Payload, ReplyPath, RpcClient,
+    Ack, CallHeaders, CallerGone, Capabilities, Codec, Data, Delivery, DeliveryMode, Frame, FrameTooLarge, FrameUnencodable, Inbound, Link, Outbound, Subscription, Payload, ReplyPath, RpcClient,
     RpcClientModule, RpcError, ZeroBytes, ZeroCount,
 };
 use ulo_rpc_tcp::Tcp;
@@ -1211,6 +1211,41 @@ async fn a_request_read_on_another_task_ends_call_ended_when_the_server_ends_its
     assert_eq!(error.kind, ErrorKind::Unavailable, "{error:?}");
     feeding.stop().await;
     let _ = tokio::time::timeout(PATIENCE, closing).await.expect("close finished in time");
+}
+
+/// A reply frame the link refuses as `FrameTooLarge` or `FrameUnencodable` is replaced by an `err`
+/// of kind `internal` under the call's id, whether the link answers the error bare or wrapped in an
+/// error of its own. Planted break: the two read at the top level of the failure alone.
+#[tokio::test]
+async fn a_reply_the_link_refuses_for_itself_is_replaced_by_an_internal_error() {
+    let too_large = "the reply is larger than the link carries";
+    let unencodable = "the reply could not be encoded";
+    for (failure, expected) in
+        [("large", too_large), ("wrapped large", too_large), ("unencodable", unencodable), ("wrapped unencodable", unencodable)]
+    {
+        let feeding = Feeding::start().await;
+        let sent = Arc::clone(&feeding.sent);
+        let refusing = ReplyPath::new(move |frame| {
+            let refused = !matches!(frame, Frame::Err { .. });
+            lock(&sent).push(frame);
+            Box::pin(async move {
+                if !refused {
+                    return Ok(());
+                }
+                let error = match failure {
+                    "large" | "wrapped large" => BoxError::from(FrameTooLarge::new(2, 1)),
+                    _ => BoxError::from(FrameUnencodable::new(Codec::Json, "not JSON")),
+                };
+                Err(if failure.starts_with("wrapped") { BoxError::from(WrappedSend(error)) } else { error })
+            })
+        });
+        feeding.deliveries.send(delivery(Frame::req(1, "queue.count", CallHeaders::new(), Data::new("1")), Some(refusing))).expect("the server reads its link");
+        eventually("the call's `err`", || feeding.answers().iter().any(|frame| matches!(frame, Frame::Err { .. }))).await;
+        let answers = feeding.answers();
+        let Some(Frame::Err { id, error, .. }) = answers.last() else { panic!("a reply failing as `{failure}`: {answers:?}") };
+        assert_eq!((*id, error.kind, error.message.as_str()), (1, ErrorKind::Internal, expected), "a reply failing as `{failure}`");
+        feeding.stop().await;
+    }
 }
 
 /// A link's own error around the one its transport raised.

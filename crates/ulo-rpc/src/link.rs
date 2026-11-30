@@ -867,7 +867,8 @@ impl fmt::Display for CallerGone {
 impl Error for CallerGone {}
 
 /// A frame over the link's limit, refused before it is sent. `RpcClient` answers it `BadRequest`
-/// with `reason: "payload_too_large"`.
+/// with `reason: "payload_too_large"`. A reply `send` failing with it, itself or anywhere on its
+/// `source()` chain to 32 levels, has the server answer an `err` of kind `internal` in its place.
 /// Built with [`FrameTooLarge::new`].
 #[non_exhaustive]
 #[derive(Debug)]
@@ -980,7 +981,8 @@ impl Error for NameInvalid {}
 /// A frame the link's codec cannot encode, from [`Codec::encode_frame`]: a payload that is not an
 /// item of that codec, such as a `Data` built from JSON bytes and answered on a CBOR link. On a
 /// reply lane it is the server's own failure, which the server answers with an `err` of kind
-/// `internal` and logs at `error`; `RpcClient` answers it `Internal` on a request.
+/// `internal` and logs at `error`, found itself or anywhere on the send failure's `source()` chain
+/// to 32 levels; `RpcClient` answers it `Internal` on a request.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct FrameUnencodable {
