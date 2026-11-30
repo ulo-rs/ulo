@@ -390,4 +390,36 @@ mod tests {
             assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address"), "the failure does not name the host: {failed:?}");
         }
     }
+
+    struct Empty;
+
+    impl ulo::Module for Empty {
+        fn identity(&self) -> ulo::ModuleIdentity {
+            ulo::ModuleIdentity::of_type::<Self>()
+        }
+
+        fn register(&self, _m: &mut ulo::ModuleDef<'_>) {}
+    }
+
+    /// A server whose name resolves to nothing fails `listen()` as `Configure`, naming it, before
+    /// any socket. The lookup is planted, as the client's above.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_on_a_name_resolving_to_nothing_is_refused_at_listen() {
+        let tcp = on("nosuch.invalid:0", Lookup::from_fn(|_| Err(io::Error::new(io::ErrorKind::NotFound, "no such host"))));
+        let refused = ulo::App::builder(Empty)
+            .runtime(Tokio::current())
+            .wire()
+            .expect("the server wires")
+            .connect()
+            .await
+            .expect("the server connects")
+            .bind(ulo_rpc::Server::new(tcp))
+            .listen()
+            .await
+            .err()
+            .expect("a server on a name resolving to nothing listened");
+        assert!(matches!(refused, ulo::StartupError::Configure(_)), "{refused:?}");
+        let text = refused.to_string();
+        assert!(text.contains("`nosuch.invalid:0` resolved to no address"), "the refusal does not name the host: {text}");
+    }
 }
