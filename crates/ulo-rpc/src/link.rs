@@ -163,11 +163,12 @@ pub type Inbound = BoxStream<'static, Delivery>;
 /// One frame arriving at the server, with where its replies go and how it is acknowledged.
 ///
 /// A link that loses the caller of calls in flight, a TCP connection closing, delivers `cancel`
-/// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`; a
-/// `cancel` the caller sent carries its reply path and is `CancelReason::ClientCancelled`. A
-/// `cancel` means the caller left and nothing else: a link refusing an `in` for its size delivers
-/// [`Frame::InTooLarge`] in its place, which the server answers as an item over its own byte
-/// bound, `bad_request` with `payload_too_large`.
+/// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`, and fails
+/// a reply sent for one after that with [`CallerGone`]. A `cancel` the caller sent carries its
+/// reply path and is `CancelReason::ClientCancelled`. A `cancel` means the caller left and
+/// nothing else: a link refusing an `in` for its size delivers [`Frame::InTooLarge`] in its place,
+/// which the server answers as an item over its own byte bound, `bad_request` with
+/// `payload_too_large`.
 pub struct Delivery {
     pub frame: Frame,
     /// `None` for an event. A link may attach one to an event to carry the caller's address
@@ -696,12 +697,20 @@ pub enum Ordering {
 /// A link's report that nothing listens on the pattern a request named: NATS no-responders, a
 /// Redis receiver count of zero, an AMQP `basic.return`, an MQTT PUBACK or PUBREC with reason
 /// 0x10. `RpcClient` answers it `Unavailable` with `reason: "no_destination"`.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct NoDestination {
     pub pattern: String,
 }
 
 const _: () = assert!(size_of::<NoDestination>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl NoDestination {
+    /// `pattern` is the one the request or event named.
+    pub fn new(pattern: impl Into<String>) -> Self {
+        NoDestination { pattern: pattern.into() }
+    }
+}
 
 impl fmt::Display for NoDestination {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -716,12 +725,20 @@ impl Error for NoDestination {}
 /// own to fall back on. `link` is the transport's
 /// name as it reads in prose (`TCP`, `UDP`, `NATS`, `MQTT`, `RabbitMQ`, `Kafka`). A caller finds it with
 /// `downcast_ref` on the `BoxError` `listen` returns.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct NoTimer {
     pub link: &'static str,
 }
 
 const _: () = assert!(size_of::<NoTimer>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl NoTimer {
+    /// `link` is the transport's name as it reads in prose.
+    pub const fn new(link: &'static str) -> Self {
+        NoTimer { link }
+    }
+}
 
 impl fmt::Display for NoTimer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -797,12 +814,20 @@ impl Error for ConnectTimedOut {}
 /// by a later call once the load has ended, the load running on past the bound. `RpcClient`
 /// answers it `Internal` with `reason: "misconfigured_link"`, not the `Unavailable` of a connect
 /// that failed, and asks again on the next call, which a link holding the cause answers at once.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct Misconfigured {
     pub source: BoxError,
 }
 
 const _: () = assert!(size_of::<Misconfigured>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl Misconfigured {
+    /// `source` says what is misconfigured, and is the text the error displays.
+    pub fn new(source: impl Into<BoxError>) -> Self {
+        Misconfigured { source: source.into() }
+    }
+}
 
 impl fmt::Display for Misconfigured {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -843,7 +868,10 @@ impl fmt::Display for CallerGone {
 impl Error for CallerGone {}
 
 /// A frame over the link's limit, refused before it is sent. `RpcClient` answers it `BadRequest`
-/// with `reason: "payload_too_large"`.
+/// with `reason: "payload_too_large"`. A reply `send` failing with it, itself or anywhere on its
+/// `source()` chain to 32 levels, has the server answer an `err` of kind `internal` in its place.
+/// Built with [`FrameTooLarge::new`].
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct FrameTooLarge {
     pub size: u64,
@@ -851,6 +879,13 @@ pub struct FrameTooLarge {
 }
 
 const _: () = assert!(size_of::<FrameTooLarge>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl FrameTooLarge {
+    /// A frame of `size` bytes over a limit of `limit` bytes.
+    pub const fn new(size: u64, limit: u64) -> Self {
+        FrameTooLarge { size, limit }
+    }
+}
 
 impl fmt::Display for FrameTooLarge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -870,11 +905,12 @@ impl Error for FrameTooLarge {}
 /// use ulo::BoxError;
 /// use ulo_rpc::NameTooLong;
 ///
-/// let refused: BoxError = NameTooLong { what: "header name", name: "h".repeat(256), limit: 255 }.into();
+/// let refused: BoxError = NameTooLong::new("header name", "h".repeat(256), 255).into();
 /// assert!(refused.is::<NameTooLong>());
 /// assert!(refused.to_string().starts_with("the header name `hhh"));
 /// assert!(refused.to_string().ends_with("` is 256 bytes, over the link's limit of 255 bytes on it"));
 /// ```
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct NameTooLong {
     /// What the name is, as it reads in prose: `"request pattern"` for a `req`, `"stream pattern"`
@@ -886,6 +922,13 @@ pub struct NameTooLong {
 }
 
 const _: () = assert!(size_of::<NameTooLong>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl NameTooLong {
+    /// The arguments are the fields, in order.
+    pub fn new(what: &'static str, name: impl Into<String>, limit: u64) -> Self {
+        NameTooLong { what, name: name.into(), limit }
+    }
+}
 
 impl fmt::Display for NameTooLong {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -905,10 +948,11 @@ impl Error for NameTooLong {}
 /// use ulo::BoxError;
 /// use ulo_rpc::NameInvalid;
 ///
-/// let refused: BoxError = NameInvalid { what: "request pattern", name: "orders/create".into(), allowed: "ASCII letters, digits, `.`, `_` and `-`" }.into();
+/// let refused: BoxError = NameInvalid::new("request pattern", "orders/create", "ASCII letters, digits, `.`, `_` and `-`").into();
 /// assert!(refused.is::<NameInvalid>());
 /// assert_eq!(refused.to_string(), "the request pattern `orders/create` is not a name the link carries: ASCII letters, digits, `.`, `_` and `-`");
 /// ```
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct NameInvalid {
     /// What the name is, as [`NameTooLong::what`] reads.
@@ -919,6 +963,13 @@ pub struct NameInvalid {
 }
 
 const _: () = assert!(size_of::<NameInvalid>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl NameInvalid {
+    /// The arguments are the fields, in order.
+    pub fn new(what: &'static str, name: impl Into<String>, allowed: &'static str) -> Self {
+        NameInvalid { what, name: name.into(), allowed }
+    }
+}
 
 impl fmt::Display for NameInvalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -931,7 +982,9 @@ impl Error for NameInvalid {}
 /// A frame the link's codec cannot encode, from [`Codec::encode_frame`]: a payload that is not an
 /// item of that codec, such as a `Data` built from JSON bytes and answered on a CBOR link. On a
 /// reply lane it is the server's own failure, which the server answers with an `err` of kind
-/// `internal` and logs at `error`; `RpcClient` answers it `Internal` on a request.
+/// `internal` and logs at `error`, found itself or anywhere on the send failure's `source()` chain
+/// to 32 levels; `RpcClient` answers it `Internal` on a request.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct FrameUnencodable {
     pub codec: Codec,
@@ -939,6 +992,13 @@ pub struct FrameUnencodable {
 }
 
 const _: () = assert!(size_of::<FrameUnencodable>() < 128, "clippy's `result_large_err` fires at 128 bytes");
+
+impl FrameUnencodable {
+    /// `source` is the encoder's complaint about a frame `codec` cannot encode.
+    pub fn new(codec: Codec, source: impl Into<BoxError>) -> Self {
+        FrameUnencodable { codec, source: source.into() }
+    }
+}
 
 impl fmt::Display for FrameUnencodable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

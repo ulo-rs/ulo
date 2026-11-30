@@ -41,6 +41,7 @@ impl Broker for Loopback {
 
 ulo_rpc_conformance::conformance_suite!(Loopback; not_applicable {
     recovery_after_disrupt: "UDP holds no connection to lose",
+    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "UDP holds no connection, so the server never learns that a caller left",
     cancel_before_opened: "UDP carries no streamed request, so there is no `open` to cancel; `client_stream`, `client_stream_in_order` and \
                            `bidi_stream` assert its startup refusal of a streamed handler",
     a_late_opened_releases_the_held_cancel: "UDP carries no streamed request, so no `cancel` is held for an `opened`; `client_stream`, \

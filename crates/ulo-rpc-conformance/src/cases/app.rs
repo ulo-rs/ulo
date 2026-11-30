@@ -69,6 +69,7 @@ pub(crate) const DEADLINE_SUM: &str = "conformance.deadline_sum";
 pub(crate) const IGNORE: &str = "conformance.ignore";
 pub(crate) const PARK: &str = "conformance.park";
 pub(crate) const PARK_AND_ANSWER: &str = "conformance.park_and_answer";
+pub(crate) const ANSWER_WHEN_RELEASED: &str = "conformance.answer_when_released";
 
 /// A payload no codec reads: not UTF-8, so no JSON text, and a lone CBOR break code, so no CBOR
 /// item. A reply carrying it fails the link's frame encoding.
@@ -149,6 +150,9 @@ pub(crate) struct ProbeState {
     seen: Mutex<Vec<Seen>>,
     /// The streamed request a parking handler left for the scenario to read on a task of its own.
     parked: Mutex<Option<Inbound<i64>>>,
+    /// The execution of the call the releasable handler holds, and whether it may answer.
+    answering: Mutex<Option<ExecutionRef>>,
+    released: AtomicBool,
 }
 
 /// A call one of the deadline handlers took: its [`MARK`], the deadline its server computed for
@@ -263,6 +267,16 @@ impl Probe {
     /// `None`.
     pub(crate) fn take_parked(&self) -> Option<Inbound<i64>> {
         lock(&self.0.parked).take()
+    }
+
+    /// The execution of the call the releasable handler holds, once it holds one.
+    pub(crate) fn answering(&self) -> Option<ExecutionRef> {
+        lock(&self.0.answering).clone()
+    }
+
+    /// Lets the releasable handler answer.
+    pub(crate) fn release(&self) {
+        self.0.released.store(true, Ordering::SeqCst);
     }
 
     fn park(&self, items: Inbound<i64>) {
@@ -456,6 +470,16 @@ impl CoreController {
     #[ulo_rpc::message("conformance.unencodable")]
     async fn unencodable(&self) -> Result<Data, Refusal> {
         Ok(Data::new(GARBLED))
+    }
+
+    /// Answers `0` once the scenario releases it.
+    #[ulo_rpc::message("conformance.answer_when_released")]
+    async fn answer_when_released(&self, exec: ExecutionRef, timer: Dep<dyn Timer>) -> Result<u64, Refusal> {
+        *lock(&self.probe.0.answering) = Some(exec);
+        while !self.probe.0.released.load(Ordering::SeqCst) {
+            timer.sleep(Duration::from_millis(10)).await;
+        }
+        Ok(0)
     }
 
     #[ulo_rpc::event("conformance.event")]

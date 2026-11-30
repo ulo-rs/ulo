@@ -1,18 +1,25 @@
-//! Scenarios: cancel, and how a streamed request read on a task of its own ends when its call
-//! ends before the caller's last item.
+//! Scenarios: cancel, how a streamed request read on a task of its own ends when its call ends
+//! before the caller's last item, and the reason a reply to a caller the link lost cancels its call
+//! with.
 
+use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::{Either, join, select};
 use futures_util::{StreamExt, stream};
 use serde::Serialize;
-use ulo::{Bound, CancelReason};
+use ulo::{AppHandle, Bound, BoundAddr, BoxError, CancelReason, Runtime};
+use ulo_rpc::link::Inbound;
+use ulo_rpc::{Capabilities, Frame, Link, Outbound, Subscription};
 use ulo_transport::{Classify, Count, ErrorKind, ExtractError};
 
 use crate::Broker;
-use crate::cases::app::{Fixture, Mounts, PARK, PARK_AND_ANSWER, TICKS, eventually, failed, refused_at_startup, streams, within};
+use crate::cases::app::{
+    ANSWER_WHEN_RELEASED, Fixture, Mounts, PARK, PARK_AND_ANSWER, TICKS, eventually, failed, refused_at_startup, streams, within,
+};
+use crate::rt::spawn;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -152,4 +159,113 @@ pub async fn parked_request_over_the_frame_bound<B: Broker>() {
     let error = failed(answer, ErrorKind::BadRequest);
     assert_eq!(error.reason(), Some("payload_too_large"), "{error:?}");
     fixture.stop().await;
+}
+
+/// A reply sent after the link reported its caller lost fails with `CallerGone`, so the call is
+/// cancelled `Disconnected`, not `ReplyFailed`. The server's link here withholds the `cancel` the
+/// link reports the loss with, the one with no reply path, leaving the failed send as the only way
+/// the server learns of it: `disrupt` severs the client, and once the link has reported the loss
+/// the handler answers.
+///
+/// A link whose server never learns that a caller left, a broker's or UDP's, reports no such
+/// `cancel` and declares this scenario not applicable.
+pub async fn reply_to_a_lost_caller<B: Broker>() {
+    let withheld = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&withheld);
+    let fixture = Fixture::<B>::start_over(Count::Default, |broker| WithholdsLoss { link: broker.link(), withheld: counted }).await;
+    let budget = fixture.broker.budget();
+    let probe = fixture.server.probe.clone();
+    let rpc = fixture.rpc().clone();
+    let call = spawn::<B, _, _>(async move { rpc.request::<_, u64>(ANSWER_WHEN_RELEASED, &()).timeout(WAIT).await });
+    assert!(eventually::<B>(WAIT, || probe.answering().is_some()).await, "the call did not reach its handler");
+    within::<B, _>(budget.recovery, "`Broker::disrupt`", fixture.broker.disrupt()).await;
+    assert!(
+        eventually::<B>(budget.recovery, || withheld.load(Ordering::SeqCst) > 0).await,
+        "the server's link delivered no `cancel` without a reply path for the severed caller; a link whose server cannot learn that a \
+         caller left declares this scenario not applicable"
+    );
+    let exec = probe.answering().expect("the handler holds the call");
+    assert_eq!(exec.cancel_reason(), None, "the call was cancelled before its handler answered");
+    probe.release();
+    assert!(
+        eventually::<B>(WAIT, || exec.cancel_reason().is_some()).await,
+        "the reply to the lost caller did not fail: a link that reported the caller lost fails its replies with `CallerGone`"
+    );
+    assert_eq!(
+        exec.cancel_reason(),
+        Some(CancelReason::Disconnected),
+        "the reply to a caller the link reported lost fails with `CallerGone`, itself or on its `source()` chain"
+    );
+    // How the caller's side of the severed call ends is `recovery_after_disrupt`'s.
+    let _ = within::<B, _>(WAIT + budget.recovery, "the severed call's end", call).await;
+    fixture.stop().await;
+}
+
+/// The broker's link, its server not handed the `cancel` the link reports a lost caller with,
+/// which is counted instead. A `cancel` the caller sent carries its reply path and passes.
+struct WithholdsLoss<L> {
+    link: L,
+    withheld: Arc<AtomicUsize>,
+}
+
+impl<L: Link> Link for WithholdsLoss<L> {
+    const NAME: &'static str = L::NAME;
+
+    fn capabilities(&self) -> Capabilities {
+        self.link.capabilities()
+    }
+
+    fn prepare(&mut self, app: &AppHandle) -> impl Future<Output = Result<(), BoxError>> + Send {
+        self.link.prepare(app)
+    }
+
+    fn usable(&self) -> Result<(), BoxError> {
+        self.link.usable()
+    }
+
+    fn max_inflight(&mut self, calls: Count) {
+        self.link.max_inflight(calls);
+    }
+
+    fn subscribable(&self, subscriptions: &[Subscription]) -> Result<(), BoxError> {
+        self.link.subscribable(subscriptions)
+    }
+
+    fn listen(&self, subscriptions: &[Subscription]) -> impl Future<Output = Result<Inbound, BoxError>> + Send {
+        let listening = self.link.listen(subscriptions);
+        let withheld = Arc::clone(&self.withheld);
+        async move {
+            let inbound = listening.await?;
+            let passed: Inbound = inbound
+                .filter(move |delivery| {
+                    let loss = matches!(delivery.frame, Frame::Cancel { .. }) && delivery.reply.is_none();
+                    if loss {
+                        withheld.fetch_add(1, Ordering::SeqCst);
+                    }
+                    std::future::ready(!loss)
+                })
+                .boxed();
+            Ok(passed)
+        }
+    }
+
+    fn connect(&self, runtime: &Arc<dyn Runtime>) -> impl Future<Output = Result<Outbound, BoxError>> + Send {
+        self.link.connect(runtime)
+    }
+
+    fn drain(&self) -> impl Future<Output = ()> + Send {
+        self.link.drain()
+    }
+
+    fn close(&self) -> impl Future<Output = Result<(), BoxError>> + Send {
+        self.link.close()
+    }
+
+    fn bound(&self) -> Vec<BoundAddr> {
+        self.link.bound()
+    }
+
+    fn endpoint(&self) -> Option<String> {
+        self.link.endpoint()
+    }
 }

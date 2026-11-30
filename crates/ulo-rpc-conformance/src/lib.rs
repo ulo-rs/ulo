@@ -266,6 +266,7 @@ macro_rules! conformance_suite {
             client_stream_in_order => streams::client_stream_in_order,
             bidi_stream => streams::bidi_stream,
             cancel_mid_stream => cancel::mid_stream,
+            a_reply_to_a_caller_its_link_lost_cancels_disconnected => cancel::reply_to_a_lost_caller,
             a_parked_request_ends_cancelled_when_its_caller_cancels => cancel::parked_request_after_cancel,
             a_parked_request_ends_unavailable_when_its_handler_answers_first => cancel::parked_request_after_the_answer,
             a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item => cancel::parked_request_over_the_frame_bound,

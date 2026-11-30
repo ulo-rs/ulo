@@ -1,16 +1,16 @@
 //! What a TCP link on `async-io`'s sockets takes as its endpoint: an IP address and port, or a host
 //! name and port, which it resolves through the system resolver as the runtime's blocking work
 //! (F416). Text that is neither is refused where the client takes the link, as `RpcClient::new`'s
-//! `UnusableLink`, not as every call's `Unavailable` (F415). A name resolving to no address fails a
-//! server's `listen()` as `Configure` and a client's call `Unavailable`, each naming it.
+//! `UnusableLink`, not as every call's `Unavailable` (F415). A name resolving to no address, failing
+//! a server's `listen()` as `Configure` and a client's call `Unavailable`, is tested against a
+//! planted lookup in `src/link.rs`, since a real lookup's time is the network's.
 //!
-//! `localhost` is the host name the tests resolve, through `/etc/hosts`, and `nosuch.invalid` the
-//! one that resolves to nothing: RFC 6761 reserves `.invalid` so that no resolver answers it.
+//! `localhost` is the host name the tests resolve, through `/etc/hosts`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ulo::{App, Module, ModuleDef, ModuleIdentity, Signal, StartupError, controller, handlers};
+use ulo::{App, Module, ModuleDef, ModuleIdentity, Signal, controller, handlers};
 use ulo_rpc::{Payload, RpcClient, Server};
 use ulo_rpc_conformance::{Harness, OnSmol};
 use ulo_rpc_tcp_smol::Tcp;
@@ -117,35 +117,3 @@ fn an_ipv4_and_an_ipv6_address_still_connect() {
     });
 }
 
-#[test]
-fn a_server_on_a_name_resolving_to_nothing_is_refused_at_listen() {
-    OnSmol::block_on(async {
-        let refused = App::builder(ServerRoot)
-            .runtime(OnSmol::runtime())
-            .wire()
-            .expect("the server wires")
-            .connect()
-            .await
-            .expect("the server connects")
-            .bind(Server::new(Tcp::new("nosuch.invalid:0")))
-            .listen()
-            .await
-            .err()
-            .expect("a server on a name resolving to nothing listened");
-        assert!(matches!(refused, StartupError::Configure(_)), "{refused:?}");
-        let text = refused.to_string();
-        assert!(text.contains("`nosuch.invalid:0` resolved to no address"), "the refusal does not name the host: {text}");
-    });
-}
-
-#[test]
-fn a_client_on_a_name_resolving_to_nothing_fails_each_call_unavailable() {
-    OnSmol::block_on(async {
-        let rpc = RpcClient::new(Tcp::new("nosuch.invalid:7000"), Arc::new(OnSmol::runtime())).expect("a client on a well-formed host name is built");
-        for _ in 0..2 {
-            let failed = rpc.request::<_, u32>("client_address.add", &1).timeout(PATIENCE).await.expect_err("a call to a name resolving to nothing");
-            assert_eq!(failed.kind(), ErrorKind::Unavailable, "{failed:?}");
-            assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address"), "the failure does not name the host: {failed:?}");
-        }
-    });
-}

@@ -196,7 +196,7 @@ impl Client {
         match frame {
             Frame::Req { id, .. } | Frame::Open { id, .. } => {
                 let Some(instance) = hub.pick(&pattern) else {
-                    return Box::pin(ready(Err(BoxError::from(NoDestination { pattern: pattern.as_str().to_owned() }))));
+                    return Box::pin(ready(Err(BoxError::from(NoDestination::new(pattern.as_str())))));
                 };
                 let server_id = instance.next_id.fetch_add(1, AtomicOrdering::Relaxed);
                 let reply = reply_path(Arc::downgrade(self), id, Arc::downgrade(&instance), server_id);
@@ -208,7 +208,7 @@ impl Client {
                 let mut reached = hub.live(&pattern, Instances::Every);
                 reached.extend(hub.pick(&pattern));
                 if reached.is_empty() {
-                    return Box::pin(ready(Err(BoxError::from(NoDestination { pattern: pattern.as_str().to_owned() }))));
+                    return Box::pin(ready(Err(BoxError::from(NoDestination::new(pattern.as_str())))));
                 }
                 let sent: Vec<_> = reached.iter().map(|instance| instance.deliver(Delivery { frame: frame.clone(), reply: None, ack: Ack::none() })).collect();
                 Box::pin(async move {

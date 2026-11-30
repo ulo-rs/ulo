@@ -113,6 +113,11 @@ held-`cancel` scenarios above on a link that holds no `cancel`. The test is stam
 server's `opened` declares the same three not applicable too: they read the link's client table
 through a probe outside the suite's public API, which the links `ulo` ships attach.
 
+`a_reply_to_a_caller_its_link_lost_cancels_disconnected` is for a link that learns a caller left
+and delivers `cancel` for its calls with no reply path: a reply the link is then asked to send for
+such a call has to fail with `CallerGone`. A link whose server learns of no lost caller, a
+broker's or UDP's, declares it not applicable.
+
 ## A link that wraps another
 
 The suite cannot tell that a link wraps another, a TLS or logging layer around a broker's link,

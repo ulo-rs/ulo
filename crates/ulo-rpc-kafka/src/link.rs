@@ -359,8 +359,8 @@ fn topic_of(what: &'static str, pattern: &Pattern) -> Result<(), BoxError> {
 fn named(what: &'static str, name: &str) -> Result<(), BoxError> {
     match unusable_topic(name) {
         None => Ok(()),
-        Some(Unusable::Character(_) | Unusable::Reserved) => Err(Box::new(NameInvalid { what, name: name.to_owned(), allowed: TOPIC_CHARACTERS })),
-        Some(Unusable::Length) => Err(Box::new(NameTooLong { what, name: name.to_owned(), limit: MAX_TOPIC as u64 })),
+        Some(Unusable::Character(_) | Unusable::Reserved) => Err(Box::new(NameInvalid::new(what, name, TOPIC_CHARACTERS))),
+        Some(Unusable::Length) => Err(Box::new(NameTooLong::new(what, name, MAX_TOPIC as u64))),
     }
 }
 
@@ -512,7 +512,7 @@ impl Link for Kafka {
         let runtime = self.runtime()?;
         let brokers = Brokers::parse(&self.brokers)?;
         let base = brokers.config();
-        let timer = self.timer.clone().ok_or(NoTimer { link: "Kafka" })?;
+        let timer = self.timer.clone().ok_or(NoTimer::new("Kafka"))?;
         let timed_out = self.connect_timed_out();
         let (every, shared): (Vec<&Subscription>, Vec<&Subscription>) =
             subscriptions.iter().partition(|subscription| subscription.instances == Instances::Every);
@@ -1587,7 +1587,7 @@ impl ClientSide {
             }
             Frame::In { id, data, .. } => {
                 if data.len() as u64 > MAX_MESSAGE {
-                    let _ = answer.send(Err(Box::new(FrameTooLarge { size: data.len() as u64, limit: MAX_MESSAGE })));
+                    let _ = answer.send(Err(Box::new(FrameTooLarge::new(data.len() as u64, MAX_MESSAGE))));
                     return;
                 }
                 self.control(id, Frame::input(id, data), delivering).await;
@@ -1864,7 +1864,7 @@ async fn produce(
 /// order; the report is waited on beside the records queued after it.
 async fn enqueue(producer: &FutureProducer, record: FutureRecord<'_, str, [u8]>, topic: &str, size: usize) -> Result<Report, BoxError> {
     if size as u64 > MAX_MESSAGE {
-        return Err(Box::new(FrameTooLarge { size: size as u64, limit: MAX_MESSAGE }));
+        return Err(Box::new(FrameTooLarge::new(size as u64, MAX_MESSAGE)));
     }
     let started = Instant::now();
     let mut record = record;
@@ -1893,9 +1893,9 @@ async fn enqueue(producer: &FutureProducer, record: FutureRecord<'_, str, [u8]>,
 fn refused(error: KafkaError, topic: &str, size: usize) -> BoxError {
     match error {
         KafkaError::MessageProduction(RDKafkaErrorCode::UnknownTopicOrPartition | RDKafkaErrorCode::UnknownTopic) => {
-            Box::new(NoDestination { pattern: topic.to_owned() })
+            Box::new(NoDestination::new(topic))
         }
-        KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge) => Box::new(FrameTooLarge { size: size as u64, limit: MAX_MESSAGE }),
+        KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge) => Box::new(FrameTooLarge::new(size as u64, MAX_MESSAGE)),
         error => Box::new(error),
     }
 }

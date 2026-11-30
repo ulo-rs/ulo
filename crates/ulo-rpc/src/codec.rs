@@ -52,7 +52,7 @@ impl Codec {
     /// `d` is not an item of this codec, JSON bytes on a CBOR link or bytes that are no JSON on a
     /// JSON link, fails with [`FrameUnencodable`].
     pub fn encode_frame(self, frame: &Frame) -> Result<Bytes, FrameUnencodable> {
-        self.write_frame(frame).map_err(|source| FrameUnencodable { codec: self, source })
+        self.write_frame(frame).map_err(|source| FrameUnencodable::new(self, source))
     }
 
     fn write_frame(self, frame: &Frame) -> Result<Bytes, BoxError> {

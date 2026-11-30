@@ -288,7 +288,7 @@ impl Link for Udp {
             return Err("the UDP link is already listening".into());
         }
         let Some(timer) = self.timer.clone() else {
-            return Err(NoTimer { link: "UDP" }.into());
+            return Err(NoTimer::new("UDP").into());
         };
         let runtime = self.runtime()?;
         let endpoint = self.target()?;
@@ -1180,7 +1180,7 @@ fn encode(codec: Codec, frame: &Frame) -> Result<Bytes, BoxError> {
     let bytes = codec.encode_frame(frame)?;
     let size = bytes.len() as u64;
     if size > MAX_DATAGRAM {
-        return Err(Box::new(FrameTooLarge { size, limit: MAX_DATAGRAM }));
+        return Err(Box::new(FrameTooLarge::new(size, MAX_DATAGRAM)));
     }
     Ok(bytes)
 }
@@ -2031,5 +2031,45 @@ mod host_names {
             });
         }
         assert_eq!(sent, vec![(0, "goaway"), (4, "res"), (5, "err")], "the connection closed, the reply delivered, then the call left waiting failed");
+    }
+
+    /// A lookup answering at once that the name has no address, so the tests below do not wait on
+    /// a resolver, which with the machine's network down can outlast any bound.
+    fn resolving_to_nothing() -> Lookup {
+        Lookup::from_fn(|_| Err(io::Error::new(io::ErrorKind::NotFound, "no such host")))
+    }
+
+    /// A server whose name resolves to nothing fails `listen()` as `Configure`, naming it, before
+    /// any socket.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_on_a_name_resolving_to_nothing_is_refused_at_listen() {
+        let refused = ulo::App::builder(Empty)
+            .runtime(Tokio::current())
+            .wire()
+            .expect("the server wires")
+            .connect()
+            .await
+            .expect("the server connects")
+            .bind(ulo_rpc::Server::new(on("nosuch.invalid:0", resolving_to_nothing())))
+            .listen()
+            .await
+            .err()
+            .expect("a server on a name resolving to nothing listened");
+        assert!(matches!(refused, ulo::StartupError::Configure(_)), "{refused:?}");
+        let text = refused.to_string();
+        assert!(text.contains("`nosuch.invalid:0` resolved to no address: no such host"), "the refusal does not name the host and the planted lookup's answer: {text}");
+    }
+
+    /// A client whose name resolves to nothing is built, the name being well formed, and each call
+    /// fails `Unavailable`, naming it, since a later call may find it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_on_a_name_resolving_to_nothing_fails_each_call_unavailable() {
+        let rpc = ulo_rpc::RpcClient::new(on("nosuch.invalid:7000", resolving_to_nothing()), Arc::new(Tokio::current()))
+            .expect("a client on a well-formed host name is built");
+        for _ in 0..2 {
+            let failed = rpc.request::<_, u32>("host_names", &1).timeout(PATIENCE).await.expect_err("a call to a name resolving to nothing");
+            assert_eq!(failed.kind(), ulo_transport::ErrorKind::Unavailable, "{failed:?}");
+            assert!(failed.message().contains("`nosuch.invalid:7000` resolved to no address: no such host"), "the failure does not name the host and the planted lookup's answer: {failed:?}");
+        }
     }
 }

@@ -1,12 +1,11 @@
 //! What a TCP link takes as its endpoint: an IP address and port, or a host name and port, which it
 //! resolves through the system resolver (F416). Text that is neither is refused where the client
 //! takes the link, as `RpcClient::new`'s `UnusableLink` or the client module's failed `connect`, not
-//! as every call's `Unavailable` (F415). A name resolving to no address fails a server's `listen()`
-//! as `Configure`; a client's call `Unavailable`, naming it, is tested against a planted lookup in
-//! `src/link.rs`, since a real lookup's time is the network's.
+//! as every call's `Unavailable` (F415). A name resolving to no address, failing a server's
+//! `listen()` as `Configure` and a client's call `Unavailable`, is tested against a planted lookup
+//! in `src/link.rs`, since a real lookup's time is the network's.
 //!
-//! `localhost` is the host name the tests resolve, through `/etc/hosts`, and `nosuch.invalid` the
-//! one that resolves to nothing: RFC 6761 reserves `.invalid` so that no resolver answers it.
+//! `localhost` is the host name the tests resolve, through `/etc/hosts`.
 
 use std::error::Error;
 use std::fmt;
@@ -155,27 +154,6 @@ async fn a_host_name_is_resolved_on_both_sides() {
 async fn an_ipv4_and_an_ipv6_address_still_connect() {
     answered("127.0.0.1:0", |port| format!("127.0.0.1:{port}")).await;
     answered("[::1]:0", |port| format!("[::1]:{port}")).await;
-}
-
-/// A server whose name resolves to nothing fails `listen()` as `Configure`, naming it, before any
-/// socket.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_on_a_name_resolving_to_nothing_is_refused_at_listen() {
-    let refused = App::builder(ServerRoot)
-        .runtime(Tokio::current())
-        .wire()
-        .expect("the server wires")
-        .connect()
-        .await
-        .expect("the server connects")
-        .bind(Server::new(Tcp::new("nosuch.invalid:0")))
-        .listen()
-        .await
-        .err()
-        .expect("a server on a name resolving to nothing listened");
-    assert!(matches!(refused, StartupError::Configure(_)), "{refused:?}");
-    let text = refused.to_string();
-    assert!(text.contains("`nosuch.invalid:0` resolved to no address"), "the refusal does not name the host: {text}");
 }
 
 /// A name with an empty label other than the one a trailing dot ends can never resolve, so it is
