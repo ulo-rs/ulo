@@ -83,6 +83,7 @@ impl Broker for RabbitMqBroker {
 }
 
 ulo_rpc_conformance::conformance_suite!(RabbitMqBroker; not_applicable {
+    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the RabbitMQ broker does not tell a server that its caller left",
     a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item: "the link declares no frame bound, so no item is refused for its size",
 });
 

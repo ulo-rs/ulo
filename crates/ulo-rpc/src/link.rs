@@ -165,6 +165,7 @@ pub type Inbound = BoxStream<'static, Delivery>;
 /// A link that loses the caller of calls in flight, a TCP connection closing, delivers `cancel`
 /// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`; a
 /// `cancel` the caller sent carries its reply path and is `CancelReason::ClientCancelled`. A
+/// reply sent on such a call after the loss fails with [`CallerGone`]. A
 /// `cancel` means the caller left and nothing else: a link refusing an `in` for its size delivers
 /// [`Frame::InTooLarge`] in its place, which the server answers as an item over its own byte
 /// bound, `bad_request` with `payload_too_large`.
