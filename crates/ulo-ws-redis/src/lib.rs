@@ -420,7 +420,7 @@ impl BroadcastAdapter for Redis {
                 Ok(Err(_)) => {
                     let refused = progress.lock().unwrap_or_else(PoisonError::into_inner).refused;
                     return Err(if refused {
-                        let ended = last().map_or_else(|| RuntimeShutDown::new(Refused), RuntimeShutDown::after);
+                        let ended = last().map_or_else(|| RuntimeShutDown::new(Refused::new()), RuntimeShutDown::after);
                         Permanent::new(ended).into()
                     } else {
                         "the Redis broadcast subscription ended before Redis confirmed it".into()

@@ -561,7 +561,7 @@ impl Timer for Refusing {
 
     fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), ulo::Refused>> {
         self.1.0.lock().unwrap_or_else(PoisonError::into_inner).push(d);
-        Box::pin(async { Err(ulo::Refused) })
+        Box::pin(async { Err(ulo::Refused::new()) })
     }
 }
 
@@ -651,7 +651,7 @@ impl<T: Transport> TestServer<T> {
 impl<T> TestServer<T> {
     fn refusal(&self, text: &str) -> BoxError {
         if self.shut_down {
-            return Box::new(ulo::Permanent::new(ulo::RuntimeShutDown::new(ulo::Refused)));
+            return Box::new(ulo::Permanent::new(ulo::RuntimeShutDown::new(ulo::Refused::new())));
         }
         if self.permanent { Box::new(ulo::Permanent::new(Boom::new(text))) } else { Box::new(Boom::new(text)) }
     }

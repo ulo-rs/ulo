@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Fails when a struct variant of a public error enum is not `#[non_exhaustive]` (DESIGN §10.2).
+"""Fails when a public error leaves a later field a breaking change (DESIGN §10.2): a struct
+variant of a public error enum, or a public error struct with no private field, that is not
+`#[non_exhaustive]`.
 
     python3 scripts/error_variants.py check nightly-2026-10-11
     python3 scripts/error_variants.py scan target/doc/ulo.json [more.json ..]
@@ -18,10 +20,18 @@ it. `FailureReason`, held by `ConnectError`, is covered; so are `WiringError`, h
 `WiringErrors::iter`, an enum held by a value struct an error's field names, an enum a reached
 type's method returns or takes, and an enum of one crate that an error of another holds.
 
+The rule for a struct: one implementing `std::error::Error` with no private field, a unit struct
+included, can be built and destructured field by field from outside its crate, so it carries
+`#[non_exhaustive]`. A private field closes a struct the same way. `ci/open-error-structs.txt`
+lists the structs accepted without it (`allow <path>  # reason`); an allowance no finding of a
+scanned crate matches fails the run, so the list holds no stale entry.
+
 `check` builds the rustdoc JSON of every publishable library crate of the workspace with the
 nightly toolchain given, into `CARGO_TARGET_DIR` or `target`, and scans it; `scan` reads JSON
 files already built. Both run the self-test first: a planted unmarked variant must be found on
-each path of the walk, and a marked one and one held only by a private field must not.
+each path of the walk, and a marked one and one held only by a private field must not; an unmarked
+error struct must be found in each shape without a private field, and a marked one, one with a
+private field and a struct that is no error must not.
 
 Exit status 1 on a finding, 0 on none, 2 on a usage error. Standard library only.
 """
@@ -36,6 +46,20 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from public_reach import body, hidden, kind_of, types_in  # noqa: E402
 
 ERROR_TRAIT = (["core", "error", "Error"], ["std", "error", "Error"])
+ALLOWED = "ci/open-error-structs.txt"
+
+
+def marked(item):
+    return any("non_exhaustive" in str(a) for a in item.get("attrs", []))
+
+
+def has_private_field(item):
+    shape = body(item)["kind"]
+    if not isinstance(shape, dict):
+        return False
+    if "plain" in shape:
+        return shape["plain"]["has_stripped_fields"]
+    return None in shape["tuple"]
 
 
 class Crate:
@@ -59,6 +83,17 @@ class Crate:
             if trait and (self.paths.get(str(trait["id"])) or {}).get("path") in ERROR_TRAIT:
                 return True
         return False
+
+    def path(self, ident):
+        place = self.paths.get(str(ident)) or {}
+        return "::".join(place.get("path") or [self.name, self.index[str(ident)]["name"]])
+
+    def open_structs(self):
+        """Every public error struct of the crate with no private field and no
+        `#[non_exhaustive]`."""
+        return [self.path(ident) for ident, item in self.index.items()
+                if item.get("crate_id") == 0 and item.get("visibility") == "public" and not hidden(item)
+                and kind_of(item) == "struct" and self.is_error(item) and not has_private_field(item) and not marked(item)]
 
     def held(self, item):
         """The ids of every type `item`'s public fields and variant payloads name, and its public
@@ -125,23 +160,24 @@ class Crate:
         out = []
         for ident in sorted(self.covered(seeds), key=int):
             item = self.index[ident]
-            path = "::".join((self.paths.get(ident) or {}).get("path") or [self.name, item["name"]])
+            path = self.path(ident)
             for variant in body(item)["variants"]:
                 v = self.index[str(variant)]
                 shape = body(v)["kind"]
-                if isinstance(shape, dict) and "struct" in shape and not any("non_exhaustive" in str(a) for a in v.get("attrs", [])):
+                if isinstance(shape, dict) and "struct" in shape and not marked(v):
                     out.append(f"{path}::{v['name']}")
         return out
 
 
 def scan(files):
-    return scan_docs([json.loads(pathlib.Path(file).read_text(encoding="utf-8")) for file in files])
+    """The crates read from the rustdoc JSON `files`."""
+    return [Crate(json.loads(pathlib.Path(file).read_text(encoding="utf-8"))) for file in files]
 
 
-def scan_docs(docs):
-    """The findings of every crate, each walk seeded with what the others' walks reach in it,
-    until no walk reaches anything new."""
-    crates, seeds = [Crate(doc) for doc in docs], set()
+def variants(crates):
+    """The unmarked variants of every crate, each walk seeded with what the others' walks reach in
+    it, until no walk reaches anything new."""
+    seeds = set()
     while True:
         for crate in crates:
             crate.covered(seeds)
@@ -164,6 +200,34 @@ def publishable_libraries(root):
     return sorted(out)
 
 
+def allowances(text):
+    """`{path: line number}` of the `allow <path>  # reason` lines of `text`."""
+    allowed = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if words[0] != "allow" or len(words) != 2 or "#" not in line or not line.split("#", 1)[1].strip():
+            sys.exit(f"{ALLOWED}:{number}: not `allow <path>  # reason`")
+        allowed[words[1]] = number
+    return allowed
+
+
+def judge(crates, allowed):
+    """A line for every unmarked variant, every open error struct `allowed` does not name, and
+    every allowance for a scanned crate that no struct needs."""
+    out = [f"{finding}: a struct variant of a public error enum without `#[non_exhaustive]`"
+           for finding in variants(crates)]
+    found = [path for crate in crates for path in crate.open_structs()]
+    out += [f"{path}: a public error struct with no private field and without `#[non_exhaustive]`"
+            for path in sorted(found) if path not in allowed]
+    scanned = {crate.name for crate in crates}
+    out += [f"{ALLOWED}:{number}: allows `{path}`, which the scan does not find; delete the line"
+            for path, number in sorted(allowed.items(), key=lambda entry: entry[1])
+            if path.split("::")[0] in scanned and path not in found]
+    return out
+
+
 def check(root, toolchain, skip):
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or root / "target")
     files = []
@@ -176,12 +240,13 @@ def check(root, toolchain, skip):
             cwd=root, check=True,
         )
         files.append(target / "doc" / f"{package.replace('-', '_')}.json")
-    return report(scan(files))
+    return report(root, scan(files))
 
 
-def report(findings):
+def report(root, crates):
+    findings = judge(crates, allowances((root / ALLOWED).read_text(encoding="utf-8")))
     for finding in findings:
-        print(f"{finding}: a struct variant of a public error enum without `#[non_exhaustive]`")
+        print(finding)
     return 1 if findings else 0
 
 
@@ -281,12 +346,52 @@ def sample_far():
             "paths": {"1": {"crate_id": 0, "path": ["far", "Far"], "kind": "enum"}}}
 
 
+def sample_structs():
+    """The crate `shapes`: the error structs `Named`, `Tuple` and `Unit` with no private field, the
+    error structs `Marked`, `Hidden` (a private named field) and `Wrapped` (a private tuple field),
+    and `Plain`, all fields public and no error."""
+    index = {"0": {"id": 0, "crate_id": 0, "name": "shapes", "attrs": [], "visibility": "public",
+                   "inner": {"module": {"items": []}}},
+             "1": {"id": 1, "crate_id": 0, "name": None, "attrs": [], "visibility": "default",
+                   "inner": {"impl": {"trait": {"path": "Error", "id": 99, "args": None}, "items": [], "blanket_impl": None}}}}
+
+    def struct(ident, name, kind, error=True, attrs=()):
+        index[str(ident)] = {"id": ident, "crate_id": 0, "name": name, "attrs": list(attrs), "visibility": "public",
+                             "inner": {"struct": {"kind": kind, "impls": [1] if error else []}}}
+
+    def plain(stripped):
+        return {"plain": {"fields": [], "has_stripped_fields": stripped}}
+
+    index["50"] = {"id": 50, "crate_id": 0, "name": "0", "attrs": [], "visibility": "public",
+                   "inner": {"struct_field": {"primitive": "u8"}}}
+    struct(10, "Named", plain(False))
+    struct(11, "Tuple", {"tuple": [50]})
+    struct(12, "Unit", "unit")
+    struct(13, "Marked", plain(False), attrs=["non_exhaustive"])
+    struct(14, "Hidden", plain(True))
+    struct(15, "Wrapped", {"tuple": [50, None]})
+    struct(16, "Plain", plain(False), error=False)
+    paths = {"99": {"crate_id": 1, "path": ["core", "error", "Error"], "kind": "trait"}}
+    return {"root": 0, "index": index, "paths": paths, "external_crates": {"1": {"name": "core"}}}
+
+
 def self_test():
-    found = scan_docs([sample(), sample_far()])
+    found = variants([Crate(sample()), Crate(sample_far())])
     want = ["far::Far::Spread", "top::Aliased::Bare", "top::Arg::Flag", "top::Boom::Open", "top::Other::Spare",
             "top::Value::Pair", "top::Why::Late"]
     if sorted(found) != want:
         print(f"self-test: expected {want}, found {sorted(found)}", file=sys.stderr)
+        return False
+    shapes = Crate(sample_structs())
+    found, want = sorted(shapes.open_structs()), ["shapes::Named", "shapes::Tuple", "shapes::Unit"]
+    if found != want:
+        print(f"self-test: expected the open structs {want}, found {found}", file=sys.stderr)
+        return False
+    allowed = allowances("# a comment\nallow shapes::Unit  # a marker\nallow shapes::Gone  # stale\nallow other::Gone  # not scanned\n")
+    judged = [line.split(": ")[0] for line in judge([shapes], allowed)]
+    want = ["shapes::Named", "shapes::Tuple", f"{ALLOWED}:3"]
+    if judged != want:
+        print(f"self-test: expected findings at {want}, found {judged}", file=sys.stderr)
         return False
     return True
 
@@ -297,11 +402,12 @@ def main(argv):
     if argv == ["--self-test"]:
         print("self-test passed")
         return 0
+    root = pathlib.Path(__file__).resolve().parent.parent
     if len(argv) >= 2 and argv[0] == "check":
         skip = set(argv[argv.index("--skip") + 1:]) if "--skip" in argv else set()
-        return check(pathlib.Path(__file__).resolve().parent.parent, argv[1], skip)
+        return check(root, argv[1], skip)
     if len(argv) >= 2 and argv[0] == "scan":
-        return report(scan(argv[1:]))
+        return report(root, scan(argv[1:]))
     print(__doc__, file=sys.stderr)
     return 2
 

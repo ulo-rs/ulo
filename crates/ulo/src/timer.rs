@@ -38,8 +38,17 @@ pub trait Timer: Send + Sync + 'static {
 
 /// What a runtime that has shut down answers [`Timer::try_sleep`] and
 /// [`Spawn::try_spawn`](crate::Spawn::try_spawn) with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Refused;
+
+impl Refused {
+    /// For a `Timer` or `Spawn` written outside the core, answering for a runtime that has shut
+    /// down.
+    pub const fn new() -> Self {
+        Refused
+    }
+}
 
 const _: () = assert!(size_of::<Refused>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 

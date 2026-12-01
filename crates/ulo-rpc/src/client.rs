@@ -2958,7 +2958,7 @@ mod tests {
             self.connects.fetch_add(1, Ordering::SeqCst);
             let failed: Result<Outbound, BoxError> = match self.fails {
                 Fails::Misconfigured => Err(Misconfigured::new("no root certificate loaded").into()),
-                Fails::ShutDown => Err(ulo::RuntimeShutDown::new(ulo::Refused).into()),
+                Fails::ShutDown => Err(ulo::RuntimeShutDown::new(ulo::Refused::new()).into()),
                 Fails::TimedOut => Err(ConnectTimedOut::new(Duration::from_secs(3), "127.0.0.1:4222", "NATS").into()),
                 Fails::Other => Err("connection refused".into()),
                 Fails::Panicked => match ulo::spawn_with(&ulo_runtime_tokio::Tokio::current(), async { panic!("connecting to amqp://ulo:hunter2@127.0.0.1:1") }).await {
@@ -3070,7 +3070,7 @@ mod tests {
 
         fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), ulo::Refused>> {
             *self.moved.lock().unwrap_or_else(PoisonError::into_inner) += d;
-            Box::pin(std::future::ready(Err(ulo::Refused)))
+            Box::pin(std::future::ready(Err(ulo::Refused::new())))
         }
     }
 

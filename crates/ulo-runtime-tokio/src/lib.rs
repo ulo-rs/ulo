@@ -69,8 +69,16 @@ pub struct Tokio {
 /// A tokio runtime built without its IO driver (`enable_io`), asked to register a socket, which
 /// panics. Answered by [`Tokio::require_io`] as a value so a link refuses the configuration
 /// instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NoIoDriver;
+
+impl NoIoDriver {
+    /// For a link that finds the driver missing itself and refuses with the same value.
+    pub const fn new() -> Self {
+        NoIoDriver
+    }
+}
 
 const _: () = assert!(size_of::<NoIoDriver>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
@@ -147,7 +155,7 @@ impl Tokio {
             match Aborting(handle.spawn(fut)).await {
                 Ok(output) => Ok(output),
                 Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                Err(_) => Err(RuntimeShutDown::new(Refused)),
+                Err(_) => Err(RuntimeShutDown::new(Refused::new())),
             }
         }
     }
@@ -238,7 +246,7 @@ fn try_sleep_on(handle: &Handle, d: Duration) -> BoxFuture<'static, Result<(), R
     let handle = handle.clone();
     Box::pin(async move {
         // The task's future cannot panic, so an error is the runtime dropping it.
-        Aborting(handle.spawn(async move { tokio::time::sleep_until(deadline).await })).await.map_err(|_| Refused)
+        Aborting(handle.spawn(async move { tokio::time::sleep_until(deadline).await })).await.map_err(|_| Refused::new())
     })
 }
 
@@ -267,7 +275,7 @@ impl ulo::Spawn for Tokio {
                 }
             }
         });
-        if refused { Err(Refused) } else { Ok(task) }
+        if refused { Err(Refused::new()) } else { Ok(task) }
     }
 
     /// On the held runtime's blocking pool, `Handle::spawn_blocking`, whose threads the runtime

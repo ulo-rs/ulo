@@ -354,6 +354,24 @@ jobs:
       - run: >-
           cargo test --manifest-path crates/ulo-codegen-tests/fixtures/community-link/Cargo.toml
           --target-dir target/community-link
+      # A conformance suite writes each startup failure, its full error chain included, to a file
+      # under conformance-failures/ in the target directory, here target/community-link, before the
+      # test panics with it. The files are printed here, so the cause is in the job log whatever
+      # else the log keeps, and kept as an artifact.
+      - name: print conformance startup failures
+        if: failure()
+        run: |
+          shopt -s nullglob
+          files=(target/community-link/conformance-failures/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "no startup failure was written"; fi
+          for file in "${files[@]}"; do echo "==> $file"; cat "$file"; echo; done
+      - name: upload conformance startup failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-failures-community-link
+          path: target/community-link/conformance-failures/
+          if-no-files-found: ignore
 
   community-host:
     name: community host
@@ -374,6 +392,24 @@ jobs:
       - run: >-
           cargo test --manifest-path crates/ulo-codegen-tests/fixtures/community-host/Cargo.toml
           --target-dir target/community-host
+      # A conformance suite writes each startup failure, its full error chain included, to a file
+      # under conformance-failures/ in the target directory, here target/community-host, before the
+      # test panics with it. The files are printed here, so the cause is in the job log whatever
+      # else the log keeps, and kept as an artifact.
+      - name: print conformance startup failures
+        if: failure()
+        run: |
+          shopt -s nullglob
+          files=(target/community-host/conformance-failures/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "no startup failure was written"; fi
+          for file in "${files[@]}"; do echo "==> $file"; cat "$file"; echo; done
+      - name: upload conformance startup failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-failures-community-host
+          path: target/community-host/conformance-failures/
+          if-no-files-found: ignore
 
   community-ws:
     name: community ws
@@ -395,6 +431,24 @@ jobs:
       - run: >-
           cargo test --manifest-path crates/ulo-codegen-tests/fixtures/community-ws/Cargo.toml
           --target-dir target/community-ws
+      # A conformance suite writes each startup failure, its full error chain included, to a file
+      # under conformance-failures/ in the target directory, here target/community-ws, before the
+      # test panics with it. The files are printed here, so the cause is in the job log whatever
+      # else the log keeps, and kept as an artifact.
+      - name: print conformance startup failures
+        if: failure()
+        run: |
+          shopt -s nullglob
+          files=(target/community-ws/conformance-failures/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "no startup failure was written"; fi
+          for file in "${files[@]}"; do echo "==> $file"; cat "$file"; echo; done
+      - name: upload conformance startup failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-failures-community-ws
+          path: target/community-ws/conformance-failures/
+          if-no-files-found: ignore
 
   community-db:
     name: community db
@@ -417,6 +471,24 @@ jobs:
       - run: >-
           cargo test --manifest-path crates/ulo-codegen-tests/fixtures/community-db/Cargo.toml
           --target-dir target/community-db
+      # A conformance suite writes each startup failure, its full error chain included, to a file
+      # under conformance-failures/ in the target directory, here target/community-db, before the
+      # test panics with it. The files are printed here, so the cause is in the job log whatever
+      # else the log keeps, and kept as an artifact.
+      - name: print conformance startup failures
+        if: failure()
+        run: |
+          shopt -s nullglob
+          files=(target/community-db/conformance-failures/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "no startup failure was written"; fi
+          for file in "${files[@]}"; do echo "==> $file"; cat "$file"; echo; done
+      - name: upload conformance startup failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-failures-community-db
+          path: target/community-db/conformance-failures/
+          if-no-files-found: ignore
 
   public-reach:
     name: public reach
@@ -435,8 +507,10 @@ jobs:
       # nothing matches.
       - run: python3 scripts/public_reach.py check nightly-2026-10-11
       # Every struct variant of a public error enum, and of an enum an error holds or hands out,
-      # is `#[non_exhaustive]` (DESIGN §10.2), in every publishable library crate, read from the
-      # same nightly's rustdoc JSON. The script self-tests on a planted unmarked variant first.
+      # is `#[non_exhaustive]` (DESIGN §10.2), and so is every public error struct with no private
+      # field but those `ci/open-error-structs.txt` allows, in every publishable library crate,
+      # read from the same nightly's rustdoc JSON. The script self-tests on planted unmarked ones
+      # first.
       - run: python3 scripts/error_variants.py check nightly-2026-10-11
 
   grpc-interop:

@@ -85,7 +85,7 @@ impl Timer for Late {
     fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), Refused>> {
         if d == self.late && self.armed.load(Ordering::SeqCst) {
             self.clock.advance(d);
-            return Box::pin(std::future::ready(Err(Refused)));
+            return Box::pin(std::future::ready(Err(Refused::new())));
         }
         self.clock.try_sleep(d)
     }
