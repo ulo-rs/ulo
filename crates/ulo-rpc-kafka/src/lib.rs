@@ -14,7 +14,8 @@
 //! topic for the client to reconnect (`durable_replies`); at the server's `max_inflight`, 1,024
 //! unset, the group consumer pauses its partitions until a request settles, so requests over the
 //! bound wait in their topics rather than being refused; the drain pauses and commits; an
-//! `ssl://` broker entry selects `security.protocol=SSL` under the `tls` feature.
+//! `ssl://` broker entry selects `security.protocol=SSL` under the `tls` feature. A broker entry
+//! holding `@` is refused: the broker list takes no credentials and the link sets no SASL option.
 //!
 //! Each pattern is its topic's name, so a pattern Kafka names no topic, over 249 bytes or holding a
 //! character other than an ASCII letter, a digit, `.`, `_` or `-`, or `.` or `..` alone, is refused:
