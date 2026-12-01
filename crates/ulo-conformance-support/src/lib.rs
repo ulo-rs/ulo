@@ -113,25 +113,30 @@ pub trait Harness: Send + Sync + 'static {
     fn block_on_one_thread<F: Future>(fut: F) -> F::Output;
 }
 
-/// How long a scenario waits on its environment.
+/// How long a scenario waits on its environment: the broker, server or database a suite's
+/// scenarios run against. A suite reads the fields its scenarios wait on, and the database suite
+/// reads no [`boot`](Self::boot).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     /// From `start` until the server answers its first call.
     pub boot: Duration,
-    /// For a one-way effect to show: an event handled, a subscription in place.
+    /// For an effect nothing answers for to show: in the RPC suite an event handled or a
+    /// subscription in place, in the database suite a health reading turned.
     pub settle: Duration,
-    /// From `disrupt` until calls succeed again.
+    /// From the end of an outage until the environment answers again: after `Broker::disrupt` in
+    /// the RPC suite, after `Host::restore` in the database suite.
     pub recovery: Duration,
-    /// The longest the scenario's thread may go without polling a task that is due, while a link
-    /// binds and connects on a harness's one thread: 50 ms unless [`with_stall`](Self::with_stall)
-    /// sets another. [`new`](Self::new) leaves it at 50 ms whatever the other three are: a broker
-    /// slow to answer is waited on, not blocked on, so it gives the link no reason to stall the
-    /// thread, and a librdkafka handle's drop, about 100 ms, has to fail it on the slowest broker.
+    /// The longest the scenario's thread may go without polling a task that is due, while the code
+    /// under test connects on a harness's one thread: 50 ms unless
+    /// [`with_stall`](Self::with_stall) sets another. [`new`](Self::new) leaves it at 50 ms
+    /// whatever the other three are: a server slow to answer is waited on, not blocked on, so it
+    /// is no reason to stall the thread, and a client handle whose drop blocks for 100 ms has to
+    /// fail on the slowest server too.
     pub stall: Duration,
 }
 
-/// [`Budget::stall`] unless a broker sets another.
+/// [`Budget::stall`] unless a host sets another.
 const STALL: Duration = Duration::from_millis(50);
 
 impl Budget {

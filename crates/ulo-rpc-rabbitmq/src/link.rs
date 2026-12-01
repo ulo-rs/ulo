@@ -349,7 +349,7 @@ impl Connecting {
                 Ok(Ok(Err(error))) => Outcome::Failed(Failure::Lapin(error)),
                 Ok(Err(TaskEnd::Panicked(message))) => Outcome::Failed(Failure::Panicked(message)),
                 // The runtime dropped the connect unfinished, having shut down.
-                Ok(Err(_)) => Outcome::Failed(Failure::Refused(Refused)),
+                Ok(Err(_)) => Outcome::Failed(Failure::Refused(Refused::new())),
                 Err(Cut::Expired) => Outcome::Failed(Failure::TimedOut),
                 Err(Cut::Refused(refused)) => Outcome::Failed(Failure::Refused(refused)),
             };
@@ -825,7 +825,7 @@ impl Link for RabbitMq {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => failure = Some(error),
                 // The task was dropped unfinished, its runtime having shut down.
-                Err(_) => failure = Some(RuntimeShutDown::new(Refused).into()),
+                Err(_) => failure = Some(RuntimeShutDown::new(Refused::new()).into()),
             }
         }
         // The probe's hooks hold a sender of the client writer's queue, which would keep the writer

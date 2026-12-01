@@ -81,22 +81,22 @@ pub async fn shut_down<R: Runtime>(rt: R, stoppable: Stoppable<R>) {
     assert!(!ran.load(Ordering::SeqCst), "blocking work handed to a runtime that has shut down ran");
 
     let slept = within(&rt, stopped.try_sleep(LONG)).await;
-    assert_eq!(slept, Some(Err(Refused)), "a runtime that has shut down answered an hour's `try_sleep` with {slept:?}");
+    assert_eq!(slept, Some(Err(Refused::new())), "a runtime that has shut down answered an hour's `try_sleep` with {slept:?}");
     let slept = within(&rt, stopped.sleep(LONG)).await;
     assert!(slept.is_some(), "an hour's `sleep` on a runtime that has shut down did not end at once");
     let slept = within(&rt, sleeping).await;
-    assert_eq!(slept, Some(Err(Refused)), "a `try_sleep` under way when its runtime shut down answered {slept:?}");
+    assert_eq!(slept, Some(Err(Refused::new())), "a `try_sleep` under way when its runtime shut down answered {slept:?}");
     let end = within(&rt, pending_task).await.expect("a task pending when its runtime shut down did not end");
     assert!(end.is_aborted(), "a task pending when its runtime shut down ended {end:?}");
     let _ = stopped.now();
 
     for ((name, clock), clock_sleeping) in clocks.iter().zip(under_way) {
         let slept = within(&rt, clock.try_sleep(LONG)).await;
-        assert_eq!(slept, Some(Err(Refused)), "`{name}` on a runtime that has shut down answered an hour's `try_sleep` with {slept:?}");
+        assert_eq!(slept, Some(Err(Refused::new())), "`{name}` on a runtime that has shut down answered an hour's `try_sleep` with {slept:?}");
         let slept = within(&rt, clock.sleep(LONG)).await;
         assert!(slept.is_some(), "an hour's `sleep` on `{name}` did not end at once after its runtime shut down");
         let slept = within(&rt, clock_sleeping).await;
-        assert_eq!(slept, Some(Err(Refused)), "a `try_sleep` on `{name}` under way when its runtime shut down answered {slept:?}");
+        assert_eq!(slept, Some(Err(Refused::new())), "a `try_sleep` on `{name}` under way when its runtime shut down answered {slept:?}");
         let _ = clock.now();
     }
 }

@@ -259,7 +259,7 @@ impl Timer for RefusesAfterTheBound {
         let clock = self.0.clone();
         Box::pin(async move {
             clock.advance(d);
-            Err(Refused)
+            Err(Refused::new())
         })
     }
 }

@@ -2247,7 +2247,7 @@ mod tests {
         fn sleep(&self, d: Duration) -> Ready<Result<(), Refused>> {
             self.slept.borrow_mut().push(d);
             if self.refusing {
-                return ready(Err(Refused));
+                return ready(Err(Refused::new()));
             }
             self.now.set(self.now.get() + d);
             ready(Ok(()))

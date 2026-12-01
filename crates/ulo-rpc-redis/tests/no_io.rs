@@ -56,7 +56,7 @@ async fn a_server_on_a_runtime_without_io_fails_listen_as_a_permanent_configure(
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0].subject(), Some(Redis::NAME), "the entry does not carry the link: {entries:?}");
     assert!(entry.to_string().contains("link `redis`: "), "the report does not name the link: {entry}");
-    assert!(entry.to_string().contains(&NoIoDriver.to_string()), "the report does not carry the `NoIoDriver` text: {entry}");
+    assert!(entry.to_string().contains(&NoIoDriver::new().to_string()), "the report does not carry the `NoIoDriver` text: {entry}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

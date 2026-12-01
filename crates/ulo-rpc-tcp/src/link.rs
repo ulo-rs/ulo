@@ -239,7 +239,7 @@ impl TokioListener {
         // Backstop for a probe that could not find out: registering on a runtime without its IO
         // driver panics.
         let tcp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| TcpListener::from_std(std)))
-            .map_err(|_| io::Error::other(NoIoDriver))??;
+            .map_err(|_| io::Error::other(NoIoDriver::new()))??;
         Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from) })
     }
 }

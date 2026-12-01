@@ -35,7 +35,7 @@ that drives tokio its own way writes its own `Harness`.
 scenarios to one at a time with `PARALLEL`; it stands in for a driver and a server, and yours takes
 its place:
 
-```rust
+```rust,test_harness
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -234,6 +234,15 @@ database with a lock and a version table, against the public API of `ulo-db` alo
   scenario starts is bounded: one that fails to wire or connect writes the cause to a file and
   panics. `Host::start`, `cut` and `restore` are the host's own and run unbounded, so one that
   never returns hangs its scenario.
+- **The budget:** `Budget::new(boot, settle, recovery)` sets it, and this suite reads no `boot`.
+  `settle`, 500 ms by default, is how long a health reading is given to turn, or watched not to,
+  and how long the querying execution is held into the drain; `recovery`, 10 s, is how long after
+  `restore` the store has to answer again; `stall`, 50 ms, set with `with_stall`, is the longest
+  `connecting_does_not_stall_the_thread` lets the thread go without polling a due task.
+- **The stall measured:** with `ULO_CONF_REPORT_STALL` set,
+  `connecting_does_not_stall_the_thread` writes
+  `ULO_STALL_MS <longest gap> during <step> ticks <count>` to standard error once its ticker has
+  stopped. libtest captures the line, so pass `-- --show-output` to see it.
 - **Startup failures** are written to a file before the test panics: under `$ULO_CONFORMANCE_FAILURES`
   when it is set, otherwise under `conformance-failures` in the target directory the test binary
   was built into.

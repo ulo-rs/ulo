@@ -18,17 +18,17 @@ fn a_runtime_without_io_is_refused_naming_enable_io_and_clones_share_the_answer(
     let tokio = Tokio::from_handle(runtime.handle().clone());
     let clone = tokio.clone();
     let refused = tokio.require_io().expect_err("a runtime without IO was accepted");
-    assert_eq!(refused, NoIoDriver);
+    assert_eq!(refused, NoIoDriver::new());
     assert!(refused.to_string().contains("enable_io"), "{refused}");
     // The answer is cached: the clone reads it without probing again.
-    assert_eq!(clone.require_io(), Err(NoIoDriver));
-    assert_eq!(tokio.require_io(), Err(NoIoDriver));
+    assert_eq!(clone.require_io(), Err(NoIoDriver::new()));
+    assert_eq!(tokio.require_io(), Err(NoIoDriver::new()));
 }
 
 #[test]
 fn a_current_thread_runtime_without_io_is_refused() {
     let runtime = Builder::new_current_thread().enable_time().build().expect("a runtime without IO");
-    assert_eq!(Tokio::from_handle(runtime.handle().clone()).require_io(), Err(NoIoDriver));
+    assert_eq!(Tokio::from_handle(runtime.handle().clone()).require_io(), Err(NoIoDriver::new()));
 }
 
 #[test]

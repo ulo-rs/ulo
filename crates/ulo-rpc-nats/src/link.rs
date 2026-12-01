@@ -1541,7 +1541,7 @@ impl Roots {
             Ok(Some(Err(Unloaded::Failed(cause)))) => Err(Misconfigured::new(format!("{}: {cause}", unloaded(tls))).into()),
             Ok(Some(Err(Unloaded::Panicked(message)))) => Err(RootsPanicked { tls, message }.into()),
             // The load's task never finished, its runtime having shut down: the runtime refused it.
-            Ok(None) => Err(RuntimeShutDown::new(Refused).into()),
+            Ok(None) => Err(RuntimeShutDown::new(Refused::new()).into()),
             Err(Cut::Refused(refused)) => Err(RuntimeShutDown::new(refused).into()),
             Err(Cut::Expired(after)) => Err(Misconfigured::new(format!(
                 "{}: the load did not end within `roots_timeout`'s {after:?}; raise it with `.roots_timeout(..)`, or write `Bound::Unbounded` to wait for as long as the load takes",
@@ -3432,7 +3432,7 @@ mod tests {
         fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), ulo::Refused>> {
             if d == self.late {
                 self.clock.advance(d);
-                return Box::pin(std::future::ready(Err(ulo::Refused)));
+                return Box::pin(std::future::ready(Err(ulo::Refused::new())));
             }
             self.clock.try_sleep(d)
         }

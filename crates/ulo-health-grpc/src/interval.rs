@@ -12,6 +12,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The bridge's interval was `Bound::After(Duration::ZERO)`, which would evaluate continuously.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ZeroInterval;
 
 const _: () = assert!(size_of::<ZeroInterval>() < 128, "clippy's `result_large_err` fires at 128 bytes");

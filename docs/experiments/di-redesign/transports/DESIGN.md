@@ -202,7 +202,7 @@ A handler with a type or const parameter of its own is refused at compile time, 
 
 - A handler returning `Err(e2)` reshapes the error, and the transport renders `e2` in its mid-stream form (§§3–6).
 - A handler returning `Ok(_)` is ignored and logged, and the original error renders canonically. An `Ok` written for the pre-stream case is a failure rendering, and ending the stream cleanly on it would tell the client "complete" when the stream failed.
-- A clean end is explicit: `Err(fw::EndStream.into())` ends the stream as if it had returned `None`. `EndStream` is a unit struct an error handler constructs, and the one public error type without `#[non_exhaustive]`: a unit marker has nothing to add later. It ends the stream when it is the error the walk ends with, an unclaimed `EndStream` item error included; one wrapped inside another error renders as that error.
+- A clean end is explicit: `Err(fw::EndStream.into())` ends the stream as if it had returned `None`. `EndStream` is a unit struct an error handler constructs, and the one public error type neither `#[non_exhaustive]` nor closed by a private field: a unit marker has nothing to add later. It ends the stream when it is the error the walk ends with, an unclaimed `EndStream` item error included; one wrapped inside another error renders as that error.
 
 ### 2.4 One error model [5]
 

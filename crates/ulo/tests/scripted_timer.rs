@@ -81,7 +81,7 @@ fn a_refused_length_ends_at_once_and_is_counted() {
     clock.refuse(SHORT);
     assert_eq!(poll(&mut clock.sleep(SHORT)), Poll::Ready(()));
     let refused = std::pin::Pin::new(&mut clock.try_sleep(SHORT)).poll(&mut Context::from_waker(Waker::noop()));
-    assert_eq!(refused, Poll::Ready(Err(ulo::Refused)));
+    assert_eq!(refused, Poll::Ready(Err(ulo::Refused::new())));
     assert_eq!(clock.refused(SHORT), 2);
     assert_eq!(clock.live(SHORT), 0, "a refused sleep is not live");
     assert!(poll(&mut clock.sleep(LONG)).is_pending(), "a length not refused ended");
