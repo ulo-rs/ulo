@@ -751,20 +751,25 @@ fn carries_none(status: StatusCode) -> bool {
 /// h2 server refuses `Transfer-Encoding` before the service sees the request. `ulo-ws-hyper`
 /// answers a handshake on its own port through it as well (`__private::ambiguous_head`).
 pub(crate) fn ambiguous(version: Version, headers: &HeaderMap, config: &HttpConfig) -> Option<Response> {
+    let why = ambiguity(version, headers)?;
+    tracing::debug!(reason = why, "a request was refused before routing: answered 400 and the connection closed");
+    Some(refused_and_closed(why, version, config))
+}
+
+/// Which of [`ambiguous`]'s rules a request breaks, as the refusal's detail.
+pub(crate) fn ambiguity(version: Version, headers: &HeaderMap) -> Option<&'static str> {
     if version > Version::HTTP_11 {
         return None;
     }
-    let why = if headers.get_all(HOST).iter().nth(1).is_some() {
-        "the request carries more than one `Host` line"
+    if headers.get_all(HOST).iter().nth(1).is_some() {
+        Some("the request carries more than one `Host` line")
     } else if headers.contains_key(CONTENT_LENGTH) && headers.contains_key(TRANSFER_ENCODING) {
-        "the request carries `Content-Length` beside `Transfer-Encoding`"
+        Some("the request carries `Content-Length` beside `Transfer-Encoding`")
     } else if headers.contains_key(TRANSFER_ENCODING) && lists_websocket(headers) {
-        "a WebSocket handshake carries `Transfer-Encoding`"
+        Some("a WebSocket handshake carries `Transfer-Encoding`")
     } else {
-        return None;
-    };
-    tracing::debug!(reason = why, "a request was refused before routing: answered 400 and the connection closed");
-    Some(refused_and_closed(why, version, config))
+        None
+    }
 }
 
 /// The 400 problem document with detail `why`, `Connection: close`, the request's `version` and
@@ -786,7 +791,7 @@ fn framed_by_transfer_encoding(version: Version, headers: &HeaderMap) -> bool {
 }
 
 /// Whether an `Upgrade` line lists `websocket`, ignoring case (RFC 9110 §7.8).
-fn lists_websocket(headers: &HeaderMap) -> bool {
+pub(crate) fn lists_websocket(headers: &HeaderMap) -> bool {
     headers
         .get_all(UPGRADE)
         .iter()

@@ -104,6 +104,17 @@ the script skips. A change to what an unchanged call does, a default that refuse
 or a status a request is answered with, is a break of the same kind and gets the same line. The pull request that cuts a release lists those lines in the release's notes
 beside the `break` entries; the first change after the tag replaces both.
 
+A conformance suite's new or tightened scenario is such a break for a transport written outside the
+workspace, and its line names the answer that now fails, so the release's notes carry it to that
+transport's author: an RPC link that delivered `cancel` with no reply path for a lost caller and
+answers a later reply send with a string error or `Ok` fails
+`a_reply_to_a_caller_its_link_lost_cancels_disconnected`, and a WebSocket server that switches a
+handshake with no `Host`, with two `Host` lines or with `Transfer-Encoding`, or that reads on after
+`GatewayTable::handshake`'s `Connection: close`, fails the
+scenario that names the case: `handshake_refuses_a_missing_host`,
+`handshake_refuses_two_host_lines`, `handshake_refuses_transfer_encoding` or
+`handshake_refuses_content_length_beside_transfer_encoding`.
+
 ## Reading a failure
 
 Each finding starts a line on stderr, prefixed with its step; a finding about a break lists the

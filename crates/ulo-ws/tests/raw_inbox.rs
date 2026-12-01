@@ -296,6 +296,7 @@ fn head(path: &str) -> Parts {
         .method(Method::GET)
         .uri(path)
         .version(Version::HTTP_11)
+        .header("host", "localhost")
         .header("connection", "Upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")

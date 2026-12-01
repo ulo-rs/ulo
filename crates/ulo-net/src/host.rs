@@ -234,6 +234,46 @@ mod tests {
         }
     }
 
+    /// A credential written where an address belongs is dropped from the refusal, whichever
+    /// parse refuses it, and from the `EndpointSpec`'s `Debug`, and text that cannot be read past
+    /// one is not quoted at all.
+    #[test]
+    fn a_refusal_holds_no_credential() {
+        for (text, shown) in [
+            ("user:planted-secret@billing", "billing"),
+            ("user:planted-secret@billing:7000", "billing:7000"),
+            ("tcp://user:planted-secret@billing:7000", "tcp://billing:7000"),
+            ("billing:7000?password=planted-secret", "billing:7000"),
+            ("billing:7000#planted-secret", "billing:7000"),
+            ("planted-secret/x@billing", "[unreadable]"),
+            ("user:planted-secret", "[unreadable]"),
+        ] {
+            let errors = [
+                HostPort::parse(text).expect_err("text naming no host and port"),
+                crate::Endpoint::parse(text).expect_err("text naming no socket address"),
+                crate::EndpointSpec::from(text).target().expect_err("text naming nothing a link takes"),
+            ];
+            let spec = format!("{:?} {:#?}", crate::EndpointSpec::from(text), crate::EndpointSpec::from(text.to_owned()));
+            assert!(!spec.contains("planted-secret"), "{text}: the spec's `Debug` holds the credential: {spec}");
+            for error in errors {
+                assert!(error.source().is_none(), "{text}: the refusal carries a source the check below does not read");
+                for printed in [error.to_string(), format!("{error:?}"), format!("{error:#?}")] {
+                    assert!(!printed.contains("planted-secret"), "{text}: the refusal holds the credential: {printed}");
+                }
+                assert!(error.to_string().starts_with(&format!("`{shown}` is ")), "{text}: {error}");
+            }
+        }
+    }
+
+    /// What the text was refused for stays visible: a space at either end is quoted with it.
+    #[test]
+    fn a_space_at_either_end_is_quoted_in_the_refusal() {
+        for text in [" billing:7000", "billing:7000 "] {
+            let message = HostPort::parse(text).expect_err("text with a space").to_string();
+            assert!(message.starts_with(&format!("`{text}` is ")), "{message}");
+        }
+    }
+
     /// A control character in the text is refused, and the refusal prints it escaped, so the
     /// message holds no raw NUL.
     #[test]

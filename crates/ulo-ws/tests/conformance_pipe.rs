@@ -241,10 +241,15 @@ async fn serve_connection(mut pipe: Pipe, table: GatewayTable, shared: Arc<Share
             let _ = pipe.write.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
             return;
         };
-        if length > 0 && skip(&mut pipe, length).await.is_err() {
+        // Bodies are framed by `Content-Length` alone: a request carrying `Transfer-Encoding` is
+        // answered with its body unread, `Content-Length` beside it ignored, and the connection
+        // closes after it.
+        let chunked = parts.headers.contains_key(http::header::TRANSFER_ENCODING);
+        if length > 0 && !chunked && skip(&mut pipe, length).await.is_err() {
             return;
         }
-        let closes = parts.version == http::Version::HTTP_10
+        let closes = chunked
+            || parts.version == http::Version::HTTP_10
             || parts.headers.get(http::header::CONNECTION).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"close"));
         match table.handshake(parts, None).await {
             Handshake::Switch(switch) => {
@@ -258,10 +263,15 @@ async fn serve_connection(mut pipe: Pipe, table: GatewayTable, shared: Arc<Share
             }
             Handshake::Refuse(refusal) => {
                 let response = refusal.into_response();
+                let refusal_closes = response.headers().contains_key(http::header::CONNECTION);
                 let body = response.body().as_bytes();
                 if write_head(&mut pipe, response.status(), response.headers(), body.len()).await.is_err()
                     || pipe.write.write_all(body).await.is_err()
                 {
+                    return;
+                }
+                // The one `Connection` header a refusal carries is `close`.
+                if refusal_closes {
                     return;
                 }
             }

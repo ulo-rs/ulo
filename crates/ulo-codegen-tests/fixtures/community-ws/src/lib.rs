@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use http::header::{CONNECTION, CONTENT_LENGTH, HOST, TRANSFER_ENCODING};
+use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING};
 use http::{HeaderMap, Method, StatusCode, Version};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -180,14 +180,16 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, running: Arc<Runnin
             let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
             return;
         };
-        if lacks_host(parts.version, &parts.headers) || ambiguous(&parts.headers) {
-            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        // This server frames a body by `Content-Length` alone. A request carrying
+        // `Transfer-Encoding` is answered with its body unread, `Content-Length` beside it
+        // ignored (RFC 9112 §6.3), and then the connection closes, since where the next request
+        // starts is unknown.
+        let chunked = parts.headers.contains_key(TRANSFER_ENCODING);
+        if length > 0 && !chunked && skip(&mut stream, length).await.is_err() {
             return;
         }
-        if length > 0 && skip(&mut stream, length).await.is_err() {
-            return;
-        }
-        let closes = parts.version == Version::HTTP_10
+        let closes = chunked
+            || parts.version == Version::HTTP_10
             || parts.headers.get(CONNECTION).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"close"));
         match running.table.handshake(parts, Some(peer)).await {
             Handshake::Switch(switch) => {
@@ -207,25 +209,17 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, running: Arc<Runnin
                 {
                     return;
                 }
+                // The one `Connection` header a refusal carries is `close`: the rest of what the
+                // client sent is not read as another request.
+                if response.headers().contains_key(CONNECTION) {
+                    return;
+                }
             }
         }
         if closes || *running.draining.borrow() {
             return;
         }
     }
-}
-
-/// An HTTP/1.1 request carries one `Host` (RFC 9112 §3.2); a WebSocket handshake needs it for the
-/// origin check (RFC 6455 §4.2.1).
-fn lacks_host(version: Version, headers: &HeaderMap) -> bool {
-    version == Version::HTTP_11 && !headers.contains_key(HOST)
-}
-
-/// A head two readers could frame differently, which `GatewayTable::handshake` admits: two `Host`
-/// lines (RFC 9112 §3.2), or any `Transfer-Encoding`, since this server frames a body by
-/// `Content-Length` alone and a 101 would hand a handshake's body to the connection unread.
-fn ambiguous(headers: &HeaderMap) -> bool {
-    headers.get_all(HOST).iter().nth(1).is_some() || headers.contains_key(TRANSFER_ENCODING)
 }
 
 /// The rest of a request head whose first byte is `first`, through its blank line, a byte at a
@@ -245,7 +239,8 @@ async fn read_head(stream: &mut TcpStream, first: u8) -> Option<Vec<u8>> {
     Some(head)
 }
 
-/// The head as `http`'s parts, and its `Content-Length`.
+/// The head as `http`'s parts, every header line as sent, which `GatewayTable::handshake` checks,
+/// and its `Content-Length`.
 fn parse(head: &[u8]) -> Option<(http::request::Parts, usize)> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut request = httparse::Request::new(&mut headers);

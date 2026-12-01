@@ -388,9 +388,10 @@ async fn connection<L: Listener>(accepted: Accepted<L>, table: GatewayTable, htt
 /// connection handed to the driver. An HTTP/1.1 request with no `Host`, and an HTTP/1.x request
 /// two readers could read differently, more than one `Host` line or a handshake carrying
 /// `Transfer-Encoding` among them, are answered first, each with the HTTP server's own refusal,
-/// and reach no gateway: the checks belong to the server reading the wire, as on the HTTP server's
-/// port, and `GatewayTable::handshake` admits such a head, so a server of a host's own keeps its
-/// host's rule. HTTP/1.0 with no `Host` reaches the handshake, which refuses it for its version.
+/// and reach no gateway. `GatewayTable::handshake` refuses such a handshake itself, in plain text.
+/// These two calls answer it first with the HTTP port's problem document, and cover a request
+/// that is no handshake, which this server checks as the one reading it off the wire. HTTP/1.0
+/// with no `Host` reaches the handshake, which refuses it for its version.
 async fn respond(table: &GatewayTable, mut req: http::Request<Incoming>, peer: Option<SocketAddr>) -> http::Response<HttpBody> {
     if let Some(refused) = ulo_http::__private::missing_host(req.version(), req.headers()) {
         return refused;

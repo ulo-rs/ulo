@@ -1,7 +1,9 @@
 //! The upgrade handshake: the 101 and its `Sec-WebSocket-Accept`, the refusals RFC 6455 §4.2.1
 //! names and the drain's 503, the default `Origin` check, the subprotocol the 101 echoes, and the
 //! connection phase refusing before the upgrade under `refuse = handshake`, with the status and
-//! headers HTTP answers the refusal's error with, and an extension offer declined.
+//! headers HTTP answers the refusal's error with, and an extension offer declined. A handshake
+//! two readers could read differently, or one with no `Host`, is refused 400 and its connection
+//! closed.
 //!
 //! A request that carries no `Upgrade` header at all is no upgrade request: on the HTTP server's
 //! port the HTTP application answers it, so no refusal scenario sends one. Each refusal here keeps
@@ -113,6 +115,94 @@ pub async fn no_gateway<H: Host>() {
     assert_eq!(answer.status, 404, "an upgrade to a path no gateway serves: {}", answer.body);
     assert!(answer.socket.is_none());
     app.stop().await;
+}
+
+/// RFC 6455 §4.2.1 requires `Host` in a handshake: an HTTP/1.1 one without it is refused, an
+/// absolute-form target included, the field being required whatever the target (RFC 9112 §3.2).
+pub async fn missing_host<H: Host>() {
+    let app = Served::<H>::start().await;
+    let host = app.host();
+    let upgrade = Request::upgrade("/echo");
+    refused_and_closed(&app, "a handshake with no `Host`", &upgrade.head_with_hosts(&[])).await;
+    let absolute = Request::upgrade(&format!("http://{host}/echo"));
+    refused_and_closed(&app, "an absolute-form target with no `Host`", &absolute.head_with_hosts(&[])).await;
+    app.stop().await;
+}
+
+/// More than one `Host` line is refused, the values equal or differing (RFC 9112 §3.2).
+pub async fn two_host_lines<H: Host>() {
+    let app = Served::<H>::start().await;
+    let host = app.host();
+    let upgrade = Request::upgrade("/echo");
+    for (what, second) in [("two equal `Host` lines", host.as_str()), ("two differing `Host` lines", "other.example")] {
+        refused_and_closed(&app, what, &upgrade.head_with_hosts(&[&host, second])).await;
+    }
+    app.stop().await;
+}
+
+/// A handshake has no body, and a 101 hands the connection over unread, so one carrying
+/// `Transfer-Encoding` is refused (RFC 9112 §6.1). It is sent twice: with its empty chunked body,
+/// which a server reading on by `Transfer-Encoding` passes before answering the handshake behind
+/// it, and with no body, the handshake behind it where a server reading on by `Content-Length`
+/// alone looks for the next request. Either answers that handshake with a 101 and keeps the
+/// connection, so its reading on is seen whatever a reset discards.
+pub async fn transfer_encoding<H: Host>() {
+    let app = Served::<H>::start().await;
+    let head = Request::upgrade("/echo").header("Transfer-Encoding", "chunked").head(&app.host());
+    refused_and_closed(&app, "a handshake with `Transfer-Encoding` and its body", &format!("{head}{EMPTY_CHUNKED}")).await;
+    refused_and_closed(&app, "a handshake with `Transfer-Encoding` and no body", &head).await;
+    app.stop().await;
+}
+
+/// `Content-Length` beside `Transfer-Encoding`, in either order, is refused (RFC 9112 §6.3). A
+/// stack may drop the `Content-Length` as it parses the head, hyper among them, and the
+/// `Transfer-Encoding` left is refused all the same. The `Content-Length` claims more than the
+/// client sends, so a server that reads the body it frames before refusing waits for bytes that
+/// never come, and the pipelined handshake is read as that body.
+pub async fn content_length_beside_transfer_encoding<H: Host>() {
+    let app = Served::<H>::start().await;
+    let length = "65536";
+    let (coding, sized) = (("Transfer-Encoding", "chunked"), ("Content-Length", length));
+    for (what, first, second) in [("`Content-Length` first", sized, coding), ("`Transfer-Encoding` first", coding, sized)] {
+        let request = Request::upgrade("/echo").header(first.0, first.1).header(second.0, second.1);
+        refused_and_closed(&app, what, &(request.head(&app.host()) + EMPTY_CHUNKED)).await;
+    }
+    app.stop().await;
+}
+
+/// The chunked body that holds nothing.
+const EMPTY_CHUNKED: &str = "0\r\n\r\n";
+
+/// Writes `request` on a connection of its own with a valid handshake pipelined behind it, and
+/// reads until the server ends the connection: one answer, a 400, and the handshake behind it
+/// never answered. A reset ends the connection as a close does, since a server closing with the
+/// rest of the request unread may send one.
+async fn refused_and_closed<H: Host>(app: &Served<H>, what: &str, request: &str) {
+    let mut stream = app.stream().await;
+    let pipelined = Request::upgrade("/echo").head(&app.host());
+    write(&mut stream, &format!("{request}{pipelined}")).await;
+    let mut answer = Vec::new();
+    crate::app::within(app.timer(), &format!("{what}: the server's close after its refusal"), async {
+        let mut chunk = [0u8; 1024];
+        while let Ok(read @ 1..) = stream.read(&mut chunk).await {
+            answer.extend_from_slice(&chunk[..read]);
+            // A switch keeps the connection open: its status line is answer enough, the refused
+            // request's or the one pipelined behind it.
+            if answer.windows(13).any(|line| line == b"HTTP/1.1 101 ") {
+                break;
+            }
+        }
+    })
+    .await;
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{what}: expected a 400, read {answer:?}");
+    // `HTTP/1.x`, a space and a status code, which a refusal's body naming `HTTP/1.1` does not
+    // hold.
+    let status_lines = answer
+        .match_indices("HTTP/1.")
+        .filter(|(at, _)| answer.as_bytes().get(at + 9..at + 12).is_some_and(|code| code.iter().all(u8::is_ascii_digit)))
+        .count();
+    assert_eq!(status_lines, 1, "{what}: the handshake pipelined behind the refused one was answered: {answer:?}");
 }
 
 pub async fn method<H: Host>() {

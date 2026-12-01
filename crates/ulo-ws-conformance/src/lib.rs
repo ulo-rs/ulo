@@ -179,6 +179,18 @@ pub struct Serving {
 /// });
 /// ```
 ///
+/// The four scenarios of a handshake's head hold every server and cannot be declared:
+/// `handshake_refuses_a_missing_host`, `handshake_refuses_two_host_lines`,
+/// `handshake_refuses_transfer_encoding` and
+/// `handshake_refuses_content_length_beside_transfer_encoding`. Naming one fails to compile:
+///
+/// ```compile_fail
+/// # struct SmolServer;
+/// ulo_ws_conformance::ws_conformance_suite!(SmolServer; not_applicable {
+///     handshake_refuses_two_host_lines: "the server admits two `Host` lines",
+/// });
+/// ```
+///
 /// A scenario run on a host it does not apply to fails rather than passing, so a host leaving out
 /// a declaration it needs fails too; `cargo test -- --ignored` runs the declared ones, which then
 /// fail the same way.
@@ -195,7 +207,27 @@ macro_rules! ws_conformance_suite {
     ($host:ty; not_applicable { $($skip:ident : $why:literal),* $(,)? } $(,)?) => {
         $crate::ws_conformance_suite!(@stamper [$] $host; $($skip : $why),*);
     };
+    (@declarable handshake_refuses_a_missing_host) => {
+        $crate::ws_conformance_suite!(@holds_every_server handshake_refuses_a_missing_host);
+    };
+    (@declarable handshake_refuses_two_host_lines) => {
+        $crate::ws_conformance_suite!(@holds_every_server handshake_refuses_two_host_lines);
+    };
+    (@declarable handshake_refuses_transfer_encoding) => {
+        $crate::ws_conformance_suite!(@holds_every_server handshake_refuses_transfer_encoding);
+    };
+    (@declarable handshake_refuses_content_length_beside_transfer_encoding) => {
+        $crate::ws_conformance_suite!(@holds_every_server handshake_refuses_content_length_beside_transfer_encoding);
+    };
+    (@declarable $scenario:ident) => {};
+    (@holds_every_server $scenario:ident) => {
+        ::std::compile_error!(::std::concat!(
+            "`", ::std::stringify!($scenario), "` holds every server and cannot be declared not applicable: ",
+            "`GatewayTable::handshake` refuses the head, and the server closes the connection after writing the refusal"
+        ));
+    };
     (@stamper [$d:tt] $host:ty; $($skip:ident : $why:literal),*) => {
+        $($crate::ws_conformance_suite!(@declarable $skip);)*
         macro_rules! __ulo_ws_conformance_stamp {
             $(
                 ($skip, $d($d test:tt)*) => {
@@ -228,6 +260,10 @@ macro_rules! ws_conformance_suite {
             handshake_upgrades_as_the_host_declares => handshake::as_declared,
             handshake_switches_with_the_accept_key => handshake::switches,
             handshake_refuses_a_path_without_a_gateway => handshake::no_gateway,
+            handshake_refuses_a_missing_host => handshake::missing_host,
+            handshake_refuses_two_host_lines => handshake::two_host_lines,
+            handshake_refuses_transfer_encoding => handshake::transfer_encoding,
+            handshake_refuses_content_length_beside_transfer_encoding => handshake::content_length_beside_transfer_encoding,
             handshake_checks_origin => handshake::origin,
             handshake_refuses_a_method_other_than_get => handshake::method,
             handshake_refuses_http_1_0 => handshake::http_1_0,
