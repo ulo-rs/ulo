@@ -17,9 +17,9 @@ fn env_from_map_prints_names_not_values() {
 fn values_print_paths_not_values() {
     let values = Values::new().set("db.password", PLANTED).set("http.port", 8080);
     let shown = format!("{values:?} {values:#?}");
-    assert!(shown.contains("db.password"), "{shown}");
     assert!(!shown.contains(PLANTED), "{shown}");
     assert!(!shown.contains("8080"), "{shown}");
+    assert_eq!(format!("{values:?}"), r#"Values { paths: ["db.password", "http.port"] }"#);
 }
 
 #[test]

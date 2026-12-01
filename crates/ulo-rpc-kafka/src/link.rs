@@ -175,7 +175,8 @@ impl Drop for State {
 impl Kafka {
     /// The link on `brokers`, a comma-separated `host:port` list, connected lazily. An entry
     /// written `ssl://host:port` selects `security.protocol=SSL`, which the crate's `tls` feature
-    /// compiles in.
+    /// compiles in. An entry holding `@` is refused where a client takes the link and by a
+    /// server's `prepare`: a broker carries no credentials, and the link sets no SASL option.
     pub fn brokers(brokers: impl Into<String>) -> Self {
         Kafka {
             brokers: brokers.into(),
@@ -202,8 +203,8 @@ impl Kafka {
         }
     }
 
-    /// Names the brokers as the setting is reported: the error is shown whole, and an entry may
-    /// carry credentials.
+    /// Names the brokers as the setting is reported, each entry keeping its scheme, which the
+    /// list librdkafka takes drops.
     fn connect_timed_out(&self) -> ConnectTimedOut {
         ConnectTimedOut::new(self.connect_within, ulo::secrets::setting_url_list(&self.brokers), "Kafka")
     }
@@ -434,13 +435,15 @@ impl Link for Kafka {
             .without_ordered_control(CONTROL_LANE)
     }
 
-    /// Refuses, besides a link with no runtime, a `reply_topic(..)` Kafka names no topic, by the
-    /// rule a pattern follows, as `NameInvalid` or `NameTooLong`: `RpcClient::new` refuses the
-    /// client as `UnusableLink` and `RpcClientModule`'s init hook fails the app's `connect`, so a
-    /// client that could never create its reply topic fails at startup. A server's `prepare`
-    /// reports it too.
+    /// Refuses, besides a link with no runtime, brokers naming no broker, an entry that is not
+    /// `host:port` or holds `@`, or `ssl://` entries mixed with plaintext ones or without the
+    /// `tls` feature; and a `reply_topic(..)` Kafka names no topic, by the rule a pattern follows,
+    /// as `NameInvalid` or `NameTooLong`. `RpcClient::new` refuses the client as `UnusableLink`
+    /// and `RpcClientModule`'s init hook fails the app's `connect`, so a client that could never
+    /// connect or create its reply topic fails at startup. A server's `prepare` reports it too.
     fn usable(&self) -> Result<(), BoxError> {
         self.runtime()?;
+        Brokers::parse(&self.brokers)?;
         match &self.reply_topic {
             Some(topic) => reply_topic_of(topic),
             None => Ok(()),
@@ -449,7 +452,6 @@ impl Link for Kafka {
 
     async fn prepare(&mut self, app: &AppHandle) -> Result<(), BoxError> {
         self.usable()?;
-        Brokers::parse(&self.brokers)?;
         if self.partitions < 1 || self.replication < 1 {
             return Err(format!(
                 "the Kafka link's `topic_partitions` ({}) and `replication_factor` ({}) must each be at least 1",
@@ -756,9 +758,25 @@ struct Brokers {
 
 impl Brokers {
     fn parse(text: &str) -> Result<Brokers, BoxError> {
+        // librdkafka logs `bootstrap.servers`. Checked ahead of the split into entries, and quoting
+        // none of the setting: a userinfo may hold a comma, `//` or `://`, and `setting_url_list`
+        // reads the part before it as a URL of its own, `ssl://user:1234,ssl://..@broker:9092`
+        // as `ssl://user:1234`.
+        if text.contains('@') {
+            return Err("the Kafka link's brokers hold an `@`: a broker is `host:port` and carries no credentials".into());
+        }
+        // An entry is quoted as the list reports it: a `?` or `#` in an earlier entry may open a
+        // value the entry continues.
+        let reported = ulo::secrets::setting_url_list(text);
+        let mut reported = reported.split(',');
         let mut entries = Vec::new();
         let mut ssl = None;
-        for entry in text.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+        for entry in text.split(',') {
+            let shown = reported.next().unwrap_or("[unreadable]");
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
             let lower = entry.to_ascii_lowercase();
             let (secure, address) = if lower.starts_with("ssl://") {
                 (true, &entry["ssl://".len()..])
@@ -772,7 +790,7 @@ impl Brokers {
             }
             let port = address.rsplit_once(':').map(|(_, port)| port);
             if port.is_none_or(|port| port.parse::<u16>().is_err()) {
-                return Err(format!("the Kafka link's broker `{}` is not `host:port`", ulo::secrets::setting_url(entry)).into());
+                return Err(format!("the Kafka link's broker `{shown}` is not `host:port`").into());
             }
             entries.push(address.to_owned());
         }
@@ -2099,6 +2117,28 @@ mod tests {
         });
     }
 
+    /// Brokers a server's `prepare` would refuse are refused where the client takes the link,
+    /// `RpcClient::new` answering `UnusableLink` with the link's refusal as its source, where each
+    /// call failed `Unavailable`. Planted break: the brokers parsed in `prepare` and `connect`
+    /// alone.
+    #[test]
+    fn brokers_that_can_never_connect_are_refused_where_the_client_takes_the_link() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        runtime.block_on(async {
+            let handed: Arc<dyn Runtime> = Arc::new(Tokio::current());
+            for (brokers, refusal) in
+                [("user:pw@127.0.0.1:9", "hold an `@`"), ("127.0.0.1", "`127.0.0.1` is not `host:port`"), (" , ", "names no broker")]
+            {
+                let refused = match ulo_rpc::RpcClient::new(Kafka::brokers(brokers), Arc::clone(&handed)) {
+                    Ok(_) => panic!("a client on the brokers `{brokers}` was built"),
+                    Err(refused) => refused,
+                };
+                let source = std::error::Error::source(&refused).expect("the refusal carries the link's").to_string();
+                assert!(source.contains(refusal), "`{brokers}`: {source}");
+            }
+        });
+    }
+
     /// The client refuses a frame on a pattern Kafka names no topic before it is produced, as
     /// `NameTooLong` past 249 bytes and `NameInvalid` for its characters, which `RpcClient`
     /// answers `BadRequest`, so no retry sends it; a frame on a control lane is not refused.
@@ -2130,8 +2170,9 @@ mod tests {
     }
 
     /// The connect timeout and the malformed-broker refusal are shown whole, and neither carries
-    /// an entry's credentials. Planted breaks: the timeout naming the parsed list, the refusal
-    /// quoting the entry as written.
+    /// a credential, written as userinfo or as a query, one an earlier entry's `?` opens included.
+    /// Planted breaks: the timeout naming the setting as written; the refusal quoting the entry as
+    /// written, or as `setting_url` reports it alone.
     #[test]
     fn the_broker_errors_carry_no_credentials() {
         let link = Kafka::brokers("user:hunter2-sentinel@broker1:9092");
@@ -2139,8 +2180,37 @@ mod tests {
         let shown = format!("{timed_out} {timed_out:?} {}", timed_out.address());
         assert!(shown.contains("broker1:9092"), "{shown}");
         assert!(!shown.contains("hunter2-sentinel"), "{shown}");
-        let refusal = Brokers::parse("user:hunter2-sentinel@broker1").err().expect("a broker with no port is refused").to_string();
+        let refusal = Brokers::parse("broker1?password=hunter2-sentinel").err().expect("a broker with no port is refused").to_string();
+        assert!(refusal.contains("`broker1` is not `host:port`"), "{refusal}");
         assert!(!refusal.contains("hunter2-sentinel"), "{refusal}");
+        let continued = Brokers::parse("broker1?password=abc:9092,hunter2-sentinel").err().expect("an entry with no port is refused").to_string();
+        assert!(continued.contains("`[unreadable]` is not `host:port`"), "{continued}");
+        assert!(!continued.contains("hunter2-sentinel"), "{continued}");
+    }
+
+    /// An entry holding `@` is refused, `host:port` after it or not, and the refusal quotes none
+    /// of the setting, a userinfo holding a comma, `//` or `://` included. Planted breaks: no
+    /// refusal; the refusal quoting the setting as written, or as `setting_url_list` reports it,
+    /// which keeps `user:1234` of the sixth list and `user` of the last; the check made entry by
+    /// entry, which quotes the part before the comma as a malformed broker.
+    #[test]
+    fn a_broker_entry_holding_an_at_is_refused_quoting_none_of_the_setting() {
+        for brokers in [
+            "sentinel@broker1:9092",
+            "user:hunter2-sentinel@broker1:9092",
+            "ssl://user:hunter2-sentinel@broker1:9092",
+            "broker0:9092,user:hunter2-sentinel@broker1:9092",
+            "hunter2,sentinel@broker1:9092",
+            "ssl://user:1234,ssl://sentinel@broker1:9092",
+            "user:1234,//sentinel@broker1:9092",
+            "user://hunter2-sentinel@broker1:9092",
+        ] {
+            let refusal = Brokers::parse(brokers).err().unwrap_or_else(|| panic!("`{brokers}` was accepted")).to_string();
+            assert!(refusal.contains("hold an `@`"), "`{brokers}`: {refusal}");
+            for planted in ["user", "1234", "hunter2", "sentinel", "broker0", "broker1"] {
+                assert!(!refusal.contains(planted), "`{brokers}` quoted `{planted}`: {refusal}");
+            }
+        }
     }
 
     /// The partition watcher compares each topic's count on its own: a failed read beside them
@@ -2310,13 +2380,18 @@ mod tests {
 
         use testcontainers::core::{IntoContainerPort, WaitFor};
         use testcontainers::runners::AsyncRunner;
-        use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+        use testcontainers::{ContainerAsync, ContainerRequest, GenericImage, ImageExt};
         use ulo_rpc_conformance::relay::{Relay, reachable, unshadowed};
         use ulo_rpc_conformance::{Budget, Harness, OnTokio, report, startup_failed};
 
         use super::*;
 
         const PORT: u16 = 9092;
+
+        /// Container starts tried before the test fails. On a loaded host the container can exit
+        /// before the broker prints its ready line.
+        const START_ATTEMPTS: u32 = 3;
+        const START_PAUSE: Duration = Duration::from_secs(2);
 
         /// How many connects the test fails, each with a reply consumer of its own to drop.
         const CONNECTS: usize = 3;
@@ -2330,6 +2405,45 @@ mod tests {
             Err("a producer the test refuses".into())
         }
 
+        fn image(advertised: &str) -> ContainerRequest<GenericImage> {
+            GenericImage::new("apache/kafka-native", "3.8.0")
+                .with_exposed_port(PORT.tcp())
+                .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
+                .with_env_var("CLUSTER_ID", "ulo-rpc-kafka-failed-connect")
+                .with_env_var("KAFKA_NODE_ID", "1")
+                .with_env_var("KAFKA_PROCESS_ROLES", "broker,controller")
+                .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
+                .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
+                .with_env_var("KAFKA_LISTENERS", "CLIENT://:9092,CONTROLLER://:9093,BROKER://:9094")
+                .with_env_var("KAFKA_ADVERTISED_LISTENERS", advertised)
+                .with_env_var("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT,BROKER:PLAINTEXT")
+                .with_env_var("KAFKA_INTER_BROKER_LISTENER_NAME", "BROKER")
+                .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+                .with_env_var("KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS", "1")
+                .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
+                .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+                .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
+        }
+
+        /// Starts the broker container, waiting for its ready line, and tries again after a short
+        /// pause when a start fails.
+        async fn started(advertised: &str) -> ContainerAsync<GenericImage> {
+            let mut last = String::new();
+            for attempt in 1..=START_ATTEMPTS {
+                match image(advertised).start().await {
+                    Ok(container) => return container,
+                    Err(error) => {
+                        last = report(&error);
+                        eprintln!("the Kafka container did not start (attempt {attempt} of {START_ATTEMPTS}): {last}");
+                    }
+                }
+                if attempt < START_ATTEMPTS {
+                    tokio::time::sleep(START_PAUSE).await;
+                }
+            }
+            startup_failed!("the Kafka container did not start in any of {START_ATTEMPTS} attempts; last error: {last}")
+        }
+
         /// A single-node KRaft broker whose one client listener advertises a relay bound before the
         /// container starts, since a Kafka client connects wherever the metadata says.
         pub(super) async fn kraft() -> (Relay, ContainerAsync<GenericImage>) {
@@ -2341,26 +2455,7 @@ mod tests {
             let (container, addrs) = unshadowed("the Kafka container", || {
                 let advertised = advertised.clone();
                 async move {
-                    let container = GenericImage::new("apache/kafka-native", "3.8.0")
-                        .with_exposed_port(PORT.tcp())
-                        .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
-                        .with_env_var("CLUSTER_ID", "ulo-rpc-kafka-failed-connect")
-                        .with_env_var("KAFKA_NODE_ID", "1")
-                        .with_env_var("KAFKA_PROCESS_ROLES", "broker,controller")
-                        .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
-                        .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
-                        .with_env_var("KAFKA_LISTENERS", "CLIENT://:9092,CONTROLLER://:9093,BROKER://:9094")
-                        .with_env_var("KAFKA_ADVERTISED_LISTENERS", advertised)
-                        .with_env_var("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT,BROKER:PLAINTEXT")
-                        .with_env_var("KAFKA_INTER_BROKER_LISTENER_NAME", "BROKER")
-                        .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
-                        .with_env_var("KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS", "1")
-                        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
-                        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
-                        .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
-                        .start()
-                        .await
-                        .unwrap_or_else(|error| startup_failed!("the Kafka container did not start: {}", report(&error)));
+                    let container = started(&advertised).await;
                     let port = container
                         .get_host_port_ipv4(PORT)
                         .await
