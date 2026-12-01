@@ -28,8 +28,8 @@ fn the_probe_runs_once_per_value_and_a_healthy_runtime_prints_nothing() {
     let without_io = Builder::new_multi_thread().worker_threads(1).enable_time().build().expect("a runtime without IO");
     let tokio = Tokio::from_handle(without_io.handle().clone());
     for _ in 0..3 {
-        assert_eq!(tokio.require_io(), Err(NoIoDriver));
-        assert_eq!(tokio.clone().require_io(), Err(NoIoDriver));
+        assert_eq!(tokio.require_io(), Err(NoIoDriver::new()));
+        assert_eq!(tokio.clone().require_io(), Err(NoIoDriver::new()));
     }
     let after_refusal = hooked.load(Ordering::SeqCst);
 

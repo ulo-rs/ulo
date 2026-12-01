@@ -134,22 +134,32 @@ ulo_db_conformance::conformance_suite!(Host<true>; not_applicable {
     malformed_url_is_refused: "the options are no URL",
     health_goes_down_in_an_outage_and_recovers: "covered by the stores; this host exists for the loop around `create`",
     pool_closes_after_the_drain: "covered by the stores",
-    a_closed_pool_refuses_queries: "covered by the stores",
     connecting_does_not_stall_the_thread: "covered by the stores",
     unsupported_runtime_is_refused: "covered by the stores",
     two_keyed_instances_stay_separate: "covered by the stores",
+}; pending {
+    a_closed_pool_refuses_queries: "the client is `()`, which `close` leaves answering",
 });
 
-/// libtest prints an `ignore` reason only when the attribute carries a string literal, so the
-/// stamper must not build it with a macro. This binary runs again on one declared scenario and
-/// reads the line libtest writes for it.
-#[test]
-fn a_declared_scenario_is_reported_ignored_with_its_reason() {
+/// libtest prints an `ignore` reason only when the attribute carries a string literal, so neither
+/// arm of the stamper may build it with a macro. This binary runs again on one declared scenario
+/// and reads the line libtest writes for it.
+fn assert_reported_ignored(scenario: &str, reason: &str) {
     let output = std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
-        .args(["--exact", "malformed_url_is_refused", "--test-threads=1"])
+        .args(["--exact", scenario, "--test-threads=1"])
         .output()
         .expect("the test binary runs again");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = "test malformed_url_is_refused ... ignored, the options are no URL";
+    let line = format!("test {scenario} ... ignored, {reason}");
     assert!(stdout.lines().any(|found| found == line), "libtest's report lacks `{line}`:\n{stdout}");
+}
+
+#[test]
+fn a_declared_scenario_is_reported_ignored_with_its_reason() {
+    assert_reported_ignored("malformed_url_is_refused", "the options are no URL");
+}
+
+#[test]
+fn a_pending_scenario_is_reported_ignored_with_its_reason() {
+    assert_reported_ignored("a_closed_pool_refuses_queries", "the client is `()`, which `close` leaves answering");
 }

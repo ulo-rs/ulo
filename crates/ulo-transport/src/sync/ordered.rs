@@ -64,6 +64,7 @@ impl<T> Inner<T> {
 
 /// The receiver has gone; the item was dropped with the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Closed;
 
 const _: () = assert!(size_of::<Closed>() < 128, "clippy's `result_large_err` fires at 128 bytes");

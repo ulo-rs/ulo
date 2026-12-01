@@ -30,7 +30,7 @@ ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1
 futures-util.workspace = true
 
 [dev-dependencies]
-# Itself with `tokio`, so the README's first run compiles as a doctest of this crate. Cargo strips
+# Itself with `tokio`, so the README's first run runs as a doctest of this crate. Cargo strips
 # a dev-dependency that names no version from the published manifest.
 ulo-db-conformance = { path = ".", features = ["tokio"] }
 # `OnTokio` for `tests/create_loop.rs`.

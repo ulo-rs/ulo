@@ -106,7 +106,7 @@ impl Timer for Held {
             gate.waiting.lock().unwrap_or_else(PoisonError::into_inner).push(cx.waker().clone());
             if gate.released.load(Ordering::SeqCst) {
                 gate.refused.store(true, Ordering::SeqCst);
-                return Poll::Ready(Err(ulo::Refused));
+                return Poll::Ready(Err(ulo::Refused::new()));
             }
             Poll::Pending
         }))
@@ -144,7 +144,7 @@ impl Timer for Late {
     fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), ulo::Refused>> {
         if d == INIT {
             self.0.clock.advance(INIT);
-            return Box::pin(std::future::ready(Err(ulo::Refused)));
+            return Box::pin(std::future::ready(Err(ulo::Refused::new())));
         }
         self.0.try_sleep(d)
     }

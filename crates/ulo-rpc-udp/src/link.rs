@@ -231,7 +231,7 @@ impl Udp {
 /// A runtime that has shut down is reported as one, as every other refusal of the runtime is.
 fn resolve_failure(error: ResolveError) -> BoxError {
     match error.cause() {
-        ResolveCause::Refused => RuntimeShutDown::new(Refused).into(),
+        ResolveCause::Refused => RuntimeShutDown::new(Refused::new()).into(),
         _ => error.into(),
     }
 }

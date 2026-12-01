@@ -85,7 +85,7 @@ impl Timer for Late {
     fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), ulo::Refused>> {
         if d == PONG {
             self.0.clock.advance(PONG);
-            return Box::pin(std::future::ready(Err(ulo::Refused)));
+            return Box::pin(std::future::ready(Err(ulo::Refused::new())));
         }
         self.0.try_sleep(d)
     }
@@ -263,7 +263,7 @@ impl Gate {
                     return Poll::Pending;
                 }
             }
-            Poll::Ready(Err(ulo::Refused))
+            Poll::Ready(Err(ulo::Refused::new()))
         }))
     }
 
@@ -446,7 +446,7 @@ impl Timer for Closer {
         match opened {
             Some(conn) if d == PING => Box::pin(async move {
                 conn.close(ulo_ws::CloseCode::new(4000).expect("an application's code"), "bye").await.expect("the reason fits a Close frame");
-                Err(ulo::Refused)
+                Err(ulo::Refused::new())
             }),
             _ => self.0.try_sleep(d),
         }

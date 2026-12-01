@@ -895,9 +895,9 @@ impl Roots {
                     Ok(configured) => Ok(configured.map_err(Unloaded::Failed)),
                     Err(ended) if ended.is_panic() => match panic_redacted(runtime, ended.into_panic()).await {
                         Some(message) => Ok(Err(Unloaded::Panicked(message))),
-                        None => Err(Refused),
+                        None => Err(Refused::new()),
                     },
-                    Err(_) => Err(Refused),
+                    Err(_) => Err(Refused::new()),
                 }
             })
             .await;
@@ -908,7 +908,7 @@ impl Roots {
             }
             Ok(Err(Unloaded::Panicked(message))) => Err(RootsPanicked(Arc::clone(message)).into()),
             // Not kept: the next connect, on a runtime still running, loads them again.
-            Err(_) => Err(RuntimeShutDown::new(Refused).into()),
+            Err(_) => Err(RuntimeShutDown::new(Refused::new()).into()),
         }
     }
 }
