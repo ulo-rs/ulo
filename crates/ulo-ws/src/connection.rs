@@ -530,11 +530,22 @@ pub struct Refusal {
     status: StatusCode,
     reason: String,
     headers: Vec<(HeaderName, HeaderValue)>,
+    /// The request's version, on a refusal carrying `Connection: close`: hyper keeps the
+    /// connection of an HTTP/1.0 request asking `keep-alive` that is answered as HTTP/1.1,
+    /// writing `keep-alive` in place of the `close`.
+    version: Option<Version>,
 }
 
 impl Refusal {
     pub(crate) fn new(status: StatusCode, reason: impl Into<String>) -> Refusal {
-        Refusal { status, reason: reason.into(), headers: Vec::new() }
+        Refusal { status, reason: reason.into(), headers: Vec::new(), version: None }
+    }
+
+    /// A 400 carrying `Connection: close`, after which the connection is not read again, so
+    /// whatever of the request the server left unread is not taken for the next one.
+    pub(crate) fn closing(reason: &'static str, version: Version) -> Refusal {
+        let headers = vec![(CONNECTION, HeaderValue::from_static("close"))];
+        Refusal { status: StatusCode::BAD_REQUEST, reason: reason.to_owned(), headers, version: Some(version) }
     }
 
     pub fn status(&self) -> StatusCode {
@@ -546,10 +557,14 @@ impl Refusal {
     }
 
     /// The response to write: the status, the reason as a `text/plain; charset=utf-8` body, and
-    /// the refusal's headers.
+    /// the refusal's headers. A refusal carrying `Connection: close` carries the request's
+    /// version, and any other HTTP/1.1.
     pub fn into_response(self) -> http::Response<String> {
         let mut response = http::Response::new(self.reason);
         *response.status_mut() = self.status;
+        if let Some(version) = self.version {
+            *response.version_mut() = version;
+        }
         response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
         for (name, value) in self.headers {
             response.headers_mut().insert(name, value);
@@ -630,9 +645,9 @@ impl Drop for Switch {
     }
 }
 
-/// Decides one upgrade request on `accept`'s gateway: the RFC 6455 handshake checks, the
-/// subprotocol negotiation, the `Origin` check, and the connection phase before the 101 under
-/// `refuse = handshake`.
+/// Decides one upgrade request on `accept`'s gateway, its head already past the table's head
+/// rules: the RFC 6455 handshake checks, the subprotocol negotiation, the `Origin` check, and the
+/// connection phase before the 101 under `refuse = handshake`.
 ///
 /// The connection phase runs as a task the table's drain and close reach, and the decision waits
 /// for its answer. A server that drops the decision while `OnConnect` runs, as hyper drops a
@@ -700,7 +715,7 @@ fn refusal(refused: ConnectRefused, answers: &HandshakeAnswers) -> Refusal {
     if refused.shed && !refused.headers.contains_key(RETRY_AFTER) {
         headers.push((RETRY_AFTER, answers.retry_after()));
     }
-    Refusal { status: refused.status, reason: refused.reason().to_owned(), headers }
+    Refusal { status: refused.status, reason: refused.reason().to_owned(), headers, version: None }
 }
 
 /// The connection after its 101: the connection phase unless the handshake ran it, the read
@@ -795,6 +810,7 @@ fn check_handshake(head: &Parts, settings: &GatewaySettings) -> Result<Checked, 
             status: StatusCode::METHOD_NOT_ALLOWED,
             reason: "a WebSocket handshake is a GET".to_owned(),
             headers: vec![(http::header::ALLOW, HeaderValue::from_static("GET"))],
+            version: None,
         });
     }
     if head.version < Version::HTTP_11 {
@@ -808,6 +824,7 @@ fn check_handshake(head: &Parts, settings: &GatewaySettings) -> Result<Checked, 
             status: StatusCode::UPGRADE_REQUIRED,
             reason: "the WebSocket version is 13".to_owned(),
             headers: vec![(SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13"))],
+            version: None,
         });
     }
     let Some(key) = head.headers.get(SEC_WEBSOCKET_KEY).filter(|key| !key.is_empty()) else {

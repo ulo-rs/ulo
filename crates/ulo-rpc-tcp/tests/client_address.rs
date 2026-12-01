@@ -37,6 +37,45 @@ async fn a_client_given_text_naming_no_address_is_refused_where_it_is_built() {
     }
 }
 
+/// `error`'s `Display` and `Debug`, and those of each source under it.
+fn printed(error: &(dyn Error + 'static)) -> String {
+    let mut printed = String::new();
+    let mut next = Some(error);
+    while let Some(error) = next {
+        printed.push_str(&format!("{error}\n{error:?}\n"));
+        next = error.source();
+    }
+    printed
+}
+
+/// A credential written where an address belongs reaches no refusal: not the client's where the
+/// link is taken, nor the server's at `listen()`.
+#[tokio::test]
+async fn a_credential_in_the_endpoint_reaches_no_refusal() {
+    for written in ["user:planted-secret@billing", "user:planted-secret@billing:7000"] {
+        let refused = RpcClient::new(Tcp::new(written), Arc::new(Tokio::current())).map(drop).expect_err("a client on text with a userinfo");
+        let text = printed(&refused);
+        assert!(!text.contains("planted-secret"), "the client's refusal holds the credential: {text}");
+        names_neither_form(&refused.to_string(), "billing");
+
+        let refused = App::builder(ServerRoot)
+            .runtime(Tokio::current())
+            .wire()
+            .expect("the server wires")
+            .connect()
+            .await
+            .expect("the server connects")
+            .bind(Server::new(Tcp::new(written)))
+            .listen()
+            .await
+            .err()
+            .expect("a server on text with a userinfo listened");
+        let text = printed(&refused);
+        assert!(!text.contains("planted-secret"), "the server's refusal holds the credential: {text}");
+        assert!(text.contains("billing"), "the server's refusal does not name the address: {text}");
+    }
+}
+
 #[tokio::test]
 async fn a_client_given_an_address_or_a_host_name_and_port_is_built() {
     for written in ["10.0.0.5:7000", "[::1]:7000", "billing:7000", "billing.default.svc.cluster.local.:7000"] {

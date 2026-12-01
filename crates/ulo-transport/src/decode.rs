@@ -221,7 +221,8 @@ enum Node {
 impl ParsedValue {
     /// The longest input a codec parses a second time to describe why it does not fit. The tree
     /// costs about ten times the input in memory and a full parse in time, where the failed decode
-    /// may have stopped at its first byte, so a longer input's failure is located alone.
+    /// may have stopped at its first byte, so a longer JSON input's failure is located by line and
+    /// column alone, and a longer CBOR or MessagePack one names its category alone.
     pub const DESCRIBED_UP_TO: usize = 256 * 1024;
 
     /// Why `T` does not decode from this value, or `None` when it does: deserialized through a

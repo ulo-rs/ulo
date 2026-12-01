@@ -50,6 +50,15 @@ pub use crate::held::ClientProbe;
 pub use crate::held::{CANCEL_HOLD, HoldUntil};
 
 /// One RPC transport's frame carriage.
+///
+/// **A lost caller.** A link that learns a caller left with calls in flight delivers `cancel` for
+/// each with no reply path ([`Delivery::reply`] `None`), and from then on must fail each reply send
+/// for those calls with [`CallerGone`], itself or on the error's `source()` chain. A send may
+/// begin before the server takes the `cancel`: answering it `Ok` reads as delivered, and answering
+/// it with another error, a string error among them, cancels the call `ReplyFailed` where its
+/// caller left. `ulo-rpc-conformance`'s `a_reply_to_a_caller_its_link_lost_cancels_disconnected`
+/// holds a link to it. A link that learns of no lost caller delivers no such `cancel`, and declares
+/// that scenario not applicable.
 pub trait Link: Send + Sync + 'static {
     /// The link's name, `LinkInfo::name` and a `Configure` error's: `tcp`, `nats`, ...
     const NAME: &'static str;
@@ -163,8 +172,8 @@ pub type Inbound = BoxStream<'static, Delivery>;
 /// One frame arriving at the server, with where its replies go and how it is acknowledged.
 ///
 /// A link that loses the caller of calls in flight, a TCP connection closing, delivers `cancel`
-/// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`, and fails
-/// a reply sent for one after that with [`CallerGone`]. A `cancel` the caller sent carries its
+/// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`, and must
+/// fail every reply sent for one after that with [`CallerGone`] ([`Link`], "A lost caller"). A `cancel` the caller sent carries its
 /// reply path and is `CancelReason::ClientCancelled`. A `cancel` means the caller left and
 /// nothing else: a link refusing an `in` for its size delivers [`Frame::InTooLarge`] in its place,
 /// which the server answers as an item over its own byte bound, `bad_request` with

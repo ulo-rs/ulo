@@ -38,6 +38,9 @@ pub fn internal_error() -> crate::Response {
     render::problem(&CallError::new(ulo_transport::ErrorKind::Internal, "internal error"), &HttpConfig::default())
 }
 
+/// The detail of the refusal of an HTTP/1.1 request carrying no `Host` field.
+const NO_HOST: &str = "an HTTP/1.1 request carries no `Host`";
+
 /// The 400 problem document a server reading requests off the wire answers an HTTP/1.1 request
 /// carrying no `Host` field with (RFC 9112 §3.2, RFC 6455 §4.2.1 for a WebSocket handshake), with
 /// `Connection: close`, `Routing::Unrouted` and the request's version, so the connection closes
@@ -48,7 +51,7 @@ pub fn missing_host(version: http::Version, headers: &HeaderMap) -> Option<crate
     if version != http::Version::HTTP_11 || headers.contains_key(http::header::HOST) {
         return None;
     }
-    let mut refused = render::problem(&CallError::new(ulo_transport::ErrorKind::BadRequest, "an HTTP/1.1 request carries no `Host`"), &HttpConfig::default());
+    let mut refused = render::problem(&CallError::new(ulo_transport::ErrorKind::BadRequest, NO_HOST), &HttpConfig::default());
     refused.headers_mut().insert(http::header::CONNECTION, HeaderValue::from_static("close"));
     *refused.version_mut() = version;
     refused.extensions_mut().insert(crate::Routing::Unrouted);
@@ -63,6 +66,22 @@ pub fn missing_host(version: http::Version, headers: &HeaderMap) -> Option<crate
 /// its own port exactly as the HTTP server's port does.
 pub fn ambiguous_head(version: http::Version, headers: &HeaderMap) -> Option<crate::Response> {
     crate::service::ambiguous(version, headers, &HttpConfig::default())
+}
+
+/// Why `ulo_ws::GatewayTable::handshake` refuses a WebSocket handshake, a request whose `Upgrade`
+/// lists `websocket`, for its head alone: an HTTP/1.1 one with no `Host` (RFC 6455 §4.2.1), an
+/// HTTP/1.x one carrying more than one `Host` line or `Content-Length` beside `Transfer-Encoding`
+/// (RFC 9112 §3.2, §6.3), or `Transfer-Encoding` at all, a handshake having no body. The reasons
+/// are the details [`missing_host`] and [`ambiguous_head`] answer with, in the order a server
+/// calling both finds them. `None` for any other head, one that is no handshake among them.
+pub fn handshake_head_refusal(version: http::Version, headers: &HeaderMap) -> Option<&'static str> {
+    if !crate::service::lists_websocket(headers) {
+        return None;
+    }
+    if version == http::Version::HTTP_11 && !headers.contains_key(http::header::HOST) {
+        return Some(NO_HOST);
+    }
+    crate::service::ambiguity(version, headers)
 }
 
 /// What the server answering a WebSocket handshake adds to its refusals, as it adds them to its

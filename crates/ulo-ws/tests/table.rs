@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, Stream, StreamExt, stream};
-use http::header::{ALLOW, CONTENT_TYPE, HeaderValue, RETRY_AFTER, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_VERSION, UPGRADE};
+use http::header::{ALLOW, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, RETRY_AFTER, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_VERSION, TRANSFER_ENCODING, UPGRADE};
 use http::request::Parts;
 use http::{Method, StatusCode, Version};
 use serde_json::{Value, json};
@@ -393,14 +393,13 @@ async fn within<F: Future>(what: &str, fut: F) -> F::Output {
     tokio::time::timeout(WAIT, fut).await.unwrap_or_else(|_| panic!("{what} did not happen within {WAIT:?}"))
 }
 
-/// A valid upgrade request's head for `path`, which `edit` may spoil. It carries no `Host`: the
-/// table leaves that field to the server reading the wire, so every switch here also shows a head
-/// without one admitted.
+/// A valid upgrade request's head for `path`, which `edit` may spoil.
 fn head(path: &str, edit: impl FnOnce(&mut Parts)) -> Parts {
     let mut head = http::Request::builder()
         .method(Method::GET)
         .uri(path)
         .version(Version::HTTP_11)
+        .header("host", "localhost")
         .header("connection", "Upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
@@ -477,6 +476,88 @@ async fn the_handshake_refuses_a_head_with_the_status_and_headers_rfc_6455_names
             assert_eq!(response.headers().get(&name).map(|got| got.as_bytes()), Some(value.as_bytes()), "{what}: `{name}`");
         }
     }
+    app.stop().await;
+}
+
+/// The head rules refuse a handshake before its path is looked up, each with its own reason, and
+/// the refusal says the connection closes. `Content-Length` beside `Transfer-Encoding` is told
+/// from `Transfer-Encoding` alone by that reason only, the status being the same.
+#[tokio::test]
+async fn the_handshake_refuses_a_head_two_readers_could_read_differently_and_closes() {
+    let app = start().await;
+    let host = |head: &mut Parts| {
+        head.headers.append(HOST, HeaderValue::from_static("other.example"));
+    };
+    let coding = |head: &mut Parts| drop(head.headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked")));
+    let cases = [
+        ("no `Host`", head("/plain", |head| drop(head.headers.remove(HOST))), "an HTTP/1.1 request carries no `Host`"),
+        ("no `Host`, no gateway at the path", head("/nowhere", |head| drop(head.headers.remove(HOST))), "an HTTP/1.1 request carries no `Host`"),
+        ("two `Host` lines", head("/plain", host), "the request carries more than one `Host` line"),
+        (
+            "two `Host` lines on HTTP/1.0",
+            head("/plain", |head| {
+                head.version = Version::HTTP_10;
+                host(head);
+            }),
+            "the request carries more than one `Host` line",
+        ),
+        ("`Transfer-Encoding`", head("/plain", coding), "a WebSocket handshake carries `Transfer-Encoding`"),
+        (
+            "`Content-Length` beside `Transfer-Encoding`",
+            head("/plain", |head| {
+                coding(head);
+                head.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("5"));
+            }),
+            "the request carries `Content-Length` beside `Transfer-Encoding`",
+        ),
+    ];
+    for (what, head, reason) in cases {
+        let Handshake::Refuse(refusal) = app.table.handshake(head, None).await else {
+            panic!("{what} was accepted");
+        };
+        assert_eq!((refusal.status(), refusal.reason()), (StatusCode::BAD_REQUEST, reason), "{what}");
+        let response = refusal.into_response();
+        assert_eq!(response.headers().get(CONNECTION).map(|value| value.as_bytes()), Some(b"close".as_slice()), "{what}");
+        // hyper writes `keep-alive` in place of the `close` of an HTTP/1.1 answer to an HTTP/1.0
+        // request asking for it.
+        let version = if what.ends_with("on HTTP/1.0") { Version::HTTP_10 } else { Version::HTTP_11 };
+        assert_eq!(response.version(), version, "{what}");
+    }
+    app.stop().await;
+}
+
+/// What the head rules leave alone: an empty `Host`, a lone `Content-Length`, a head over HTTP/2,
+/// which carries its authority outside `Host`, and a request that is no handshake, which is the
+/// server's to check.
+#[tokio::test]
+async fn the_handshake_s_head_rules_pass_what_they_do_not_name() {
+    let app = start().await;
+    for (what, head) in [
+        ("an empty `Host`", head("/plain", |head| drop(head.headers.insert(HOST, HeaderValue::from_static(""))))),
+        ("a lone `Content-Length`", head("/plain", |head| drop(head.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("0"))))),
+        (
+            "HTTP/2 with no `Host`",
+            head("/plain", |head| {
+                head.version = Version::HTTP_2;
+                head.headers.remove(HOST);
+            }),
+        ),
+    ] {
+        let Handshake::Switch(switch) = app.table.handshake(head, None).await else {
+            panic!("{what} was refused");
+        };
+        drop(switch);
+    }
+    let no_handshake = head("/plain", |head| {
+        head.headers.remove(UPGRADE);
+        head.headers.remove(HOST);
+        head.headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+    });
+    let Handshake::Refuse(refusal) = app.table.handshake(no_handshake, None).await else {
+        panic!("a request that is no handshake was switched");
+    };
+    assert_eq!(refusal.reason(), "a WebSocket handshake carries `Connection: Upgrade` and `Upgrade: websocket`");
+    assert_eq!(refusal.into_response().headers().get(CONNECTION), None);
     app.stop().await;
 }
 

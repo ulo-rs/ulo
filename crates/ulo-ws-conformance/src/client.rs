@@ -72,7 +72,15 @@ impl Request {
 
     /// The request head as written on the wire, `host` its `Host` header.
     pub(crate) fn head(&self, host: &str) -> String {
-        let mut head = format!("{} {} {}\r\nHost: {host}\r\n", self.method, self.path, self.version);
+        self.head_with_hosts(&[host])
+    }
+
+    /// The request head with a `Host` line for each of `hosts`, none for an empty slice.
+    pub(crate) fn head_with_hosts(&self, hosts: &[&str]) -> String {
+        let mut head = format!("{} {} {}\r\n", self.method, self.path, self.version);
+        for host in hosts {
+            head.push_str(&format!("Host: {host}\r\n"));
+        }
         for (name, value) in &self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }

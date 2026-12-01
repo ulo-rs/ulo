@@ -387,9 +387,14 @@ impl GatewayTable {
     /// answers its error with, as [`ConnectRefused`](crate::ConnectRefused) states, a connection
     /// over `max_connections` 503 with `Retry-After`.
     ///
-    /// A head with no `Host` is not refused here: the field is checked by the server reading the
-    /// request off the wire, `ulo_ws_hyper::Server` answering an HTTP/1.1 request without one 400
-    /// before calling this, so a server of a host's own applies its host's rule.
+    /// A handshake, a request whose `Upgrade` lists `websocket`, is refused 400 for its head
+    /// before any of that, whatever its path: over HTTP/1.1 with no `Host` (RFC 6455 §4.2.1; an
+    /// empty one passes), and over HTTP/1.x with two `Host` lines, with `Content-Length` beside
+    /// `Transfer-Encoding` (RFC 9112 §3.2, §6.3), or with `Transfer-Encoding` at all, since a
+    /// handshake has no body and a 101 would hand one to the connection unread. The refusal carries
+    /// `Connection: close`: the server closes the connection once it is written and reads no
+    /// further request from it. `head` carries the header lines as the client sent them. A request
+    /// that is no handshake is the server's own to check.
     ///
     /// The challenge of a 401 whose error names none and the `Retry-After` of a 503 the server
     /// gives for its own state are the table's [`GatewayDefaults::challenge`] and
@@ -426,6 +431,10 @@ impl GatewayTable {
     /// `answers` are the table's own on its own port; `None` on the HTTP server's port, where the
     /// server that handed the request over answers.
     async fn handshake_logged(&self, head: Parts, peer: Option<SocketAddr>, shed: ShedLog, answers: Option<HandshakeAnswers>) -> Handshake {
+        if let Some(why) = ulo_http::__private::handshake_head_refusal(head.version, &head.headers) {
+            tracing::debug!(reason = why, "a WebSocket handshake was refused for its head: answered 400 and the connection closed");
+            return Handshake::Refuse(Refusal::closing(why, head.version));
+        }
         let Some(gateway) = self.gateway_for(head.uri.path()) else {
             return Handshake::Refuse(Refusal::new(StatusCode::NOT_FOUND, "no gateway at this path"));
         };

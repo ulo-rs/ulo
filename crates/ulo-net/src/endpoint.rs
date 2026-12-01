@@ -29,7 +29,7 @@ impl Endpoint {
     pub fn parse(text: &str) -> Result<Endpoint, EndpointError> {
         text.parse::<SocketAddr>()
             .map(Endpoint::Addr)
-            .map_err(|_| EndpointError { text: text.to_owned(), expected: Expected::Address })
+            .map_err(|_| EndpointError::new(text, Expected::Address))
     }
 
     /// The inherited socket `LISTEN_FDNAMES` names `name`.
@@ -86,8 +86,14 @@ impl fmt::Display for Target {
 
 /// Text that is not a socket address, or, where a host name is accepted, not a host name and port
 /// either.
+///
+/// The refusal quotes the text as [`ulo::secrets::setting_url`] reports a setting: never a
+/// userinfo, a query or a fragment, and `[unreadable]` for text that does not read as a host with
+/// or without a port, or whose reading could hold part of a userinfo, so a credential written where an address
+/// belongs reaches neither `Display` nor `Debug`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointError {
+    /// Already redacted and escaped: the refused text itself is not kept.
     text: String,
     expected: Expected,
 }
@@ -103,18 +109,34 @@ enum Expected {
 }
 
 impl EndpointError {
+    fn new(text: &str, expected: Expected) -> EndpointError {
+        EndpointError { text: quoted(text), expected }
+    }
+
     pub(crate) fn address_or_host(text: &str) -> EndpointError {
-        EndpointError { text: text.to_owned(), expected: Expected::AddressOrHost }
+        EndpointError::new(text, Expected::AddressOrHost)
     }
 
     pub(crate) fn empty_label(text: &str) -> EndpointError {
-        EndpointError { text: text.to_owned(), expected: Expected::EmptyLabel }
+        EndpointError::new(text, Expected::EmptyLabel)
     }
+}
+
+/// Refused text as its refusal quotes it. The escaping comes first, since `setting_url` drops tabs,
+/// newlines and the controls at either end, any of which may be why the text was refused; the
+/// spaces at either end, which it trims too, are put back for the same reason.
+fn quoted(text: &str) -> String {
+    let escaped = Escaped(text).to_string();
+    let inner = escaped.trim_start_matches(' ');
+    let leading = &escaped[..escaped.len() - inner.len()];
+    let inner = inner.trim_end_matches(' ');
+    let trailing = &escaped[leading.len() + inner.len()..];
+    format!("{leading}{}{trailing}", ulo::secrets::setting_url(inner))
 }
 
 impl fmt::Display for EndpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = Escaped(&self.text);
+        let text = &self.text;
         match self.expected {
             Expected::Address => write!(f, "`{text}` is not a socket address such as `0.0.0.0:8080`"),
             Expected::AddressOrHost => {
@@ -183,13 +205,25 @@ impl Error for EndpointError {}
 /// What a server builder takes: an [`Endpoint`], a `SocketAddr`, or text, which the server parses
 /// in `prepare` so a bad address is a `StartupError::Configure` beside every other configuration
 /// error rather than a failure in `main`.
-#[derive(Clone, Debug)]
+///
+/// `Debug` prints text as [`EndpointError`] quotes it, so a credential written where an address
+/// belongs is not printed.
+#[derive(Clone)]
 pub struct EndpointSpec(Spec);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum Spec {
     Parsed(Endpoint),
     Text(String),
+}
+
+impl fmt::Debug for EndpointSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Spec::Parsed(endpoint) => f.debug_tuple("EndpointSpec").field(endpoint).finish(),
+            Spec::Text(text) => f.debug_tuple("EndpointSpec").field(&quoted(text)).finish(),
+        }
+    }
 }
 
 impl EndpointSpec {

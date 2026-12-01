@@ -3,7 +3,7 @@
 The conformance suite every `ulo-ws` server runs. A server is what accepts the WebSocket
 connections of an app's gateways: `ulo-ws-hyper`'s standalone server, the HTTP server whose port
 the gateways share, a web framework an `Embed` adapter hosts the app in, or one written outside the
-`ulo` repository. One macro stamps the suite's 42 scenarios as `#[test]`s against the server: the
+`ulo` repository. One macro stamps the suite's 46 scenarios as `#[test]`s against the server: the
 upgrade handshake and each way it is refused, the Origin check, subprotocol and extension
 negotiation, the message envelope, the protocol's own rules (masking, reserved opcodes, control
 frames, fragments, the close echo), close codes by the kind of refusal, keep-alive pings and the lost
@@ -147,13 +147,17 @@ client writes the upgrade request and reads the answer as the server wrote it, t
 `async-tungstenite` over the same stream, so no server library's client sits between the suite and
 the wire.
 
-No scenario sends a head without `Host` or one two HTTP readers could read differently, so the
-suite holds none of the four rules a server reading the wire applies before
-`GatewayTable::handshake` sees the head: an HTTP/1.1 request with no `Host` and one with two
-`Host` lines (RFC 9112 §3.2), one carrying `Content-Length` beside `Transfer-Encoding` (§6.3), and
-a handshake carrying `Transfer-Encoding`, whose body a 101 would hand to the connection unread.
-`ulo-ws-hyper` answers each with 400 and `Connection: close`. `GatewayTable::handshake` refuses
-none of them, so a server written over it refuses them itself.
+Four scenarios hold a server to refusing a handshake for its head: one with no `Host`
+(RFC 6455 §4.2.1), with two `Host` lines (RFC 9112 §3.2), with `Transfer-Encoding`, whose body a
+101 would hand to the connection unread, and with `Content-Length` beside `Transfer-Encoding`
+(§6.3). Each wants one 400 and then the end of the connection, with a handshake pipelined behind it
+left unanswered. `GatewayTable::handshake` refuses all four itself, with `Connection: close` on the
+refusal. A server written over it hands it the header lines as the client sent them and closes the
+connection once that refusal is written. These four hold every server: naming one in
+`not_applicable` fails to compile. A request that is no handshake is the server's own to frame:
+the table refuses it without `Connection: close`, so a server that frames a body by
+`Content-Length` alone, as `community-ws` does, closes the connection after any request carrying
+`Transfer-Encoding` rather than read what follows as the next request.
 
 [`community-ws`](https://github.com/ulo-rs/ulo/tree/master/crates/ulo-codegen-tests/fixtures/community-ws)
 is a complete server written as a crate outside the workspace would write it, with its own accept
