@@ -7,7 +7,7 @@ use std::ops::Deref;
 use ulo::{Dependencies, Transport};
 
 use crate::details::FieldViolation;
-use crate::extract::{ExtractError, FromCall};
+use crate::extract::{ExtractError, FromCall, ParamNotes};
 
 /// A value checked against its declared rules after it is extracted. `#[derive(Validate)]` writes
 /// it from `#[validate(length(min = 1, max = 64))]`, `#[validate(email)]`,
@@ -21,8 +21,8 @@ pub trait Validate {
 }
 
 /// `P`, extracted, then validated: violations fail the call as [`ExtractError::Invalid`], which
-/// classifies as `Unprocessable`. Forwards `P`'s `CONSUMES_BODY` and dependencies, as
-/// `Option<P>` does.
+/// classifies as `Unprocessable`. Forwards `P`'s `CONSUMES_BODY`, dependencies and notes, as
+/// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is.
 ///
 /// `Invalid`'s `param` is `P`'s type name without its path or generic arguments, `"Json"` for
 /// `Valid<Json<NewUser>>`; each violation names the field that failed.
@@ -47,6 +47,10 @@ impl<T: Transport, P: FromCall<T> + Validate> FromCall<T> for Valid<P> {
 
     fn dependencies(d: &mut Dependencies) {
         P::dependencies(d);
+    }
+
+    fn notes(notes: &mut ParamNotes) {
+        P::notes(notes);
     }
 
     // `+ Send` in the signature rather than an `async fn`, for the reason `Param::extract` gives

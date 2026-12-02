@@ -4,7 +4,7 @@ use std::ops::Deref;
 
 use serde::de::{self, DeserializeOwned, Deserializer, Visitor};
 use ulo::TypeName;
-use ulo_transport::{ExtractError, FieldViolation, FromCall, Validate};
+use ulo_transport::{ExtractError, FieldViolation, FromCall, ParamNotes, Validate};
 
 use crate::cx::HttpCx;
 use crate::extract::de::{Source, from_pairs};
@@ -59,7 +59,12 @@ impl<T> Deref for Path<T> {
     }
 }
 
+/// Notes the check of `T` against the route, which the server runs when it prepares.
 impl<T: DeserializeOwned + Send + 'static> FromCall<Http> for Path<T> {
+    fn notes(notes: &mut ParamNotes) {
+        notes.note(PathCheck::of::<T>());
+    }
+
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         let Some(route) = cx.matched() else {
             return Err(ExtractError::missing("path"));
@@ -75,8 +80,8 @@ impl<T: Validate> Validate for Path<T> {
     }
 }
 
-/// The startup check of one `Path<T>` parameter against its route, which
-/// [`HttpHandler::reads_path`](crate::HttpHandler::reads_path) records on the handler value.
+/// The startup check of one `Path<T>` parameter against its route, which `Path<T>`'s notes and
+/// [`HttpHandler::reads_path`](crate::HttpHandler::reads_path) record on the handler value.
 #[derive(Clone, Copy)]
 pub(crate) struct PathCheck {
     pub(crate) check: fn(&[&str]) -> Result<(), String>,

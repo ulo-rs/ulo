@@ -50,7 +50,7 @@ pub use count::Count;
 pub use decode::{DecodeFailure, Misfit, ParsedValue, decode_json};
 pub use details::{Detail, Details, FieldViolation, Link};
 pub use error::{CallError, Classify, ErrorBounds, ErrorKind, SHUTDOWN_MESSAGE};
-pub use extract::{ExtractError, FromCall, Injected};
+pub use extract::{ExtractError, FromCall, Injected, ParamNotes};
 pub use reply::{IntoReply, IntoReplyError};
 pub use task_set::TaskSet;
 pub use tracked::Tracked;

@@ -2,9 +2,11 @@ use std::any::type_name;
 use std::future::Future;
 use std::ops::Deref;
 
-use ulo_transport::{ExtractError, FromCall};
+use ulo::TypeName;
+use ulo_transport::{ExtractError, FromCall, ParamNotes};
 
 use crate::cx::HttpCx;
+use crate::handler::HostRead;
 use crate::transport::Http;
 
 const HOST: &str = "host";
@@ -31,7 +33,12 @@ impl<T> Deref for Host<T> {
     }
 }
 
+/// Notes the read of `T`, which an embedding's `prepare` checks against what its host supplies.
 impl<T: Clone + Send + Sync + 'static> FromCall<Http> for Host<T> {
+    fn notes(notes: &mut ParamNotes) {
+        notes.note(HostRead { ty: TypeName::of::<T>() });
+    }
+
     fn from_call(cx: &HttpCx) -> impl Future<Output = Result<Self, ExtractError>> + Send {
         let value = cx.head().parts().extensions.get::<T>().cloned();
         async move { value.map(Host).ok_or(ExtractError::host_missing(HOST, type_name::<T>())) }

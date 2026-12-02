@@ -2,7 +2,6 @@
 //! part of the public API: names and shapes here change with their users.
 
 use std::borrow::Cow;
-use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +11,11 @@ use serde::de::DeserializeOwned;
 pub use ulo_transport as transport;
 
 use http::{Extensions, HeaderMap, HeaderValue, StatusCode};
-use ulo_transport::CallError;
+use ulo_transport::{CallError, ParamNotes};
 
 use crate::backend::HttpConfig;
-use crate::extract::{Host, Path};
-use crate::handler::HttpHandler;
+use crate::extract::PathCheck;
+use crate::handler::{HostRead, HttpHandler};
 use crate::render;
 use crate::upgrade::ServingConfig;
 
@@ -144,85 +143,13 @@ pub fn handshake_answers(extensions: &Extensions) -> HandshakeAnswers {
 /// `ulo_grpc::Grpc` in `ulo-grpc`, and by no other transport.
 pub trait Carried {}
 
-/// `(&&PathProbe::<P>::new()).__ulo_path(handler)`: `handler.reads_path::<T>()` for a `Path<T>`
-/// parameter, `handler` unchanged for any other, ranked by autoref at the concrete parameter type,
-/// so an alias of `Path` is checked as one. Every probe method here is named `__ulo_*`, so it does
-/// not meet a user trait's method of a common name at the call (`ulo::__private`).
-pub struct PathProbe<P>(PhantomData<fn() -> P>);
-
-impl<P> PathProbe<P> {
-    pub fn new() -> Self {
-        PathProbe(PhantomData)
-    }
-}
-
-impl<P> Default for PathProbe<P> {
-    fn default() -> Self {
-        PathProbe::new()
-    }
-}
-
-pub trait ViaPath {
-    fn __ulo_path(&self, handler: HttpHandler) -> HttpHandler;
-}
-
-impl<T: DeserializeOwned + 'static> ViaPath for &PathProbe<Path<T>> {
-    fn __ulo_path(&self, handler: HttpHandler) -> HttpHandler {
-        handler.reads_path::<T>()
-    }
-}
-
-pub trait NotPath {
-    fn __ulo_path(&self, handler: HttpHandler) -> HttpHandler;
-}
-
-impl<P> NotPath for PathProbe<P> {
-    fn __ulo_path(&self, handler: HttpHandler) -> HttpHandler {
-        handler
-    }
-}
-
-/// `(&&HostProbe::<P>::new()).__ulo_host(handler)`: `handler.reads_host::<T>()` for a `Host<T>`
-/// or `Option<Host<T>>` parameter, `handler` unchanged for any other, ranked by autoref as
-/// `PathProbe` is.
-pub struct HostProbe<P>(PhantomData<fn() -> P>);
-
-impl<P> HostProbe<P> {
-    pub fn new() -> Self {
-        HostProbe(PhantomData)
-    }
-}
-
-impl<P> Default for HostProbe<P> {
-    fn default() -> Self {
-        HostProbe::new()
-    }
-}
-
-pub trait ViaHost {
-    fn __ulo_host(&self, handler: HttpHandler) -> HttpHandler;
-}
-
-impl<T: 'static> ViaHost for &HostProbe<Host<T>> {
-    fn __ulo_host(&self, handler: HttpHandler) -> HttpHandler {
-        handler.reads_host::<T>()
-    }
-}
-
-impl<T: 'static> ViaHost for &HostProbe<Option<Host<T>>> {
-    fn __ulo_host(&self, handler: HttpHandler) -> HttpHandler {
-        handler.reads_host::<T>()
-    }
-}
-
-pub trait NotHost {
-    fn __ulo_host(&self, handler: HttpHandler) -> HttpHandler;
-}
-
-impl<P> NotHost for HostProbe<P> {
-    fn __ulo_host(&self, handler: HttpHandler) -> HttpHandler {
-        handler
-    }
+/// `handler` with every `Path<T>` check and `Host<T>` read its parameters noted, in their order:
+/// what the attributes write around the handler value, `notes` collected by
+/// `ulo_handler_codegen::emit::notes`.
+pub fn noted(mut handler: HttpHandler, notes: &ParamNotes) -> HttpHandler {
+    handler.path_checks.extend(notes.of::<PathCheck>().copied());
+    handler.host_reads.extend(notes.of::<HostRead>().copied());
+    handler
 }
 
 /// `query`, an absent one read as empty, as `T` by `Query<T>`'s rules, a failure redacted through

@@ -237,6 +237,43 @@ pub fn gated_args(sig: &HandlerSig, args: &[Ident]) -> Vec<TokenStream> {
         .collect()
 }
 
+/// A block evaluating to every parameter's notes for its transport, in the signature's order,
+/// each under its parameter's gates and spanned at it:
+///
+/// ```text
+/// {
+///     let mut __ulo_notes = <transport>::__private::ParamNotes::default();
+///     <Path<u64> as <transport>::__private::Param<Http, _>>::notes(&mut __ulo_notes); /* one per parameter */
+///     __ulo_notes
+/// }
+/// ```
+///
+/// A transport's handler value reads it: HTTP's `Path<T>` checks and `Host<T>` reads, RPC's
+/// payload kind and, in its shape, the streamed request. A transport whose handler value reads no
+/// notes does not call it. The type is named through [`Paths::transport`], whose `__private`
+/// re-exports `ParamNotes` beside `Param`.
+pub fn notes(sig: &HandlerSig, paths: &Paths) -> TokenStream {
+    let transport = &paths.transport;
+    let marker = &paths.marker;
+    let notes = Ident::new("__ulo_notes", Span::mixed_site());
+    let calls = sig.params.iter().map(|param| {
+        let ty = &param.ty;
+        let gates = &param.gates;
+        quote_spanned! {param.span=>
+            #(#gates)*
+            <#ty as #transport::__private::Param<#marker, _>>::notes(&mut #notes);
+        }
+    });
+    quote! {
+        {
+            #[allow(unused_mut)]
+            let mut #notes = <#transport::__private::ParamNotes as ::core::default::Default>::default();
+            #(#calls)*
+            #notes
+        }
+    }
+}
+
 /// `let mut dependencies = ::ulo::Dependencies::default();` followed by each parameter's
 /// `::ulo::Dependencies::handler_param(&mut dependencies, "svc", |d| <Ty as Param<Marker, _>>::dependencies(d));`,
 /// evaluating to `dependencies`. The name is [`Param::ident`](crate::params::Param::ident), so a

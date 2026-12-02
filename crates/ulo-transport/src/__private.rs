@@ -9,6 +9,7 @@ use ulo::{BoxError, Dep, Dependencies, ExecutionRef, FromContainer, Transport};
 
 use crate::error::{CallError, ErrorKind};
 use crate::extract::{ExtractError, FromCall, Injected};
+pub use crate::extract::ParamNotes;
 use crate::reply::IntoReply;
 
 /// The marker of a parameter read from the call.
@@ -39,6 +40,11 @@ pub trait Param<T: Transport, M>: Sized + Send + 'static {
     /// position in the signature.
     fn dependencies(d: &mut Dependencies);
 
+    /// What the parameter notes for its transport: [`FromCall::notes`] for a `FromCall` type,
+    /// nothing for a `FromContainer` one. The generated code collects every parameter's notes
+    /// into one `ParamNotes` through `ulo_handler_codegen::emit::notes`.
+    fn notes(notes: &mut ParamNotes);
+
     /// The parameter, or the failure for the error handlers: a `CallError` of the
     /// `ExtractError`'s kind, holding it as its source (transports DESIGN §2.2).
     fn extract(cx: &T::Cx) -> impl Future<Output = Result<Self, BoxError>> + Send;
@@ -59,6 +65,10 @@ impl<T: Transport, P: FromCall<T>> Param<T, ViaCall> for P {
         P::dependencies(d);
     }
 
+    fn notes(notes: &mut ParamNotes) {
+        P::notes(notes);
+    }
+
     // `manual_async_fn` asks for the `async fn` the comment above rules out.
     #[allow(clippy::manual_async_fn)]
     fn extract(cx: &T::Cx) -> impl Future<Output = Result<Self, BoxError>> + Send {
@@ -77,6 +87,8 @@ where
     fn dependencies(d: &mut Dependencies) {
         d.add::<S>();
     }
+
+    fn notes(_notes: &mut ParamNotes) {}
 
     // `manual_async_fn` asks for the `async fn` the comment above rules out.
     #[allow(clippy::manual_async_fn)]

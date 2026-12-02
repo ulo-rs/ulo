@@ -6,15 +6,17 @@
 //! public `ulo_rpc::RpcHandler` a hand-written controller builds:
 //!
 //! ```text
-//! let __ulo_h = ::ulo_rpc::RpcHandler::message(__ulo_call);
-//! let __ulo_h = (&&&::ulo_rpc::__private::PayloadKindProbe::<P0>::new()).__ulo_payload(__ulo_h);
-//! /* one per parameter */
+//! ::ulo_rpc::__private::noted(::ulo_rpc::RpcHandler::message(__ulo_call), &<notes>)
 //! ```
 //!
-//! the pattern `"invoices.create"` as `HandlerSpec::route`, which the server reads, and the shape `::ulo_rpc::__private::shape(false || (&&InboundProbe::<P0>::new()).__ulo_streams() || .., (&&&__ulo_reply).__ulo_streams())`,
-//! the request side probed at each parameter's type and the reply side at the type the handler
+//! with `<notes>` every parameter's notes (`ulo_handler_codegen::emit::notes`), from which
+//! `noted` sets the payload kind; the pattern `"invoices.create"` as `HandlerSpec::route`, which
+//! the server reads; and the shape
+//! `::ulo_rpc::__private::shape(::ulo_rpc::__private::streams_request(&<notes>), (&&&__ulo_reply).__ulo_streams())`,
+//! the request side read from the parameters' notes and the reply side at the type the handler
 //! returns, through `ReplyShapeProbe` over a closure that names the handler's call and is never
-//! run, so an alias or an opaque type reads as the type it stands for. The generated call names
+//! run, so an alias or an opaque type reads as the type it stands for. The handler value and the
+//! shape each collect the notes when the handler mounts. The generated call names
 //! `::ulo_rpc::__private` for `Param`, `controller` and the reply probe, `ulo-rpc`'s own (see that
 //! module).
 
@@ -152,53 +154,29 @@ fn check_pattern(pattern: &str) -> Result<(), &'static str> {
 }
 
 /// The `RpcHandler` the mount function hands `HandlerSpec::new`: the kind's constructor over the
-/// call closure, `.every_instance()` where the attribute says so, then one payload-kind probe per
-/// parameter, spanned at its type.
+/// call closure, `.every_instance()` where the attribute says so, with the payload kind the
+/// parameters note.
 fn handler_value(kind: Kind, every_instance: bool, sig: &HandlerSig, paths: &Paths) -> TokenStream {
     let this = &paths.this;
     let call = emit::call_ident();
-    let handler = Ident::new("__ulo_h", Span::mixed_site());
     let constructor = match kind {
         Kind::Message => quote!(#this::RpcHandler::message),
         Kind::Event => quote!(#this::RpcHandler::event),
     };
     let reach = every_instance.then(|| quote!(.every_instance()));
-    let probes = sig.params.iter().map(|param| {
-        let ty = &param.ty;
-        let gates = &param.gates;
-        quote_spanned! {param.span=>
-            #(#gates)*
-            let #handler = (&&&#this::__private::PayloadKindProbe::<#ty>::new()).__ulo_payload(#handler);
-        }
-    });
+    let notes = emit::notes(sig, paths);
     quote! {
-        {
-            #[allow(unused_imports)]
-            use #this::__private::{NotPayload as _, ViaBinary as _, ViaSerde as _};
-            let #handler = #constructor(#call)#reach;
-            #(#probes)*
-            #handler
-        }
+        #this::__private::noted(#constructor(#call)#reach, &#notes)
     }
 }
 
-/// `.shape(..)`'s argument: the request side from one `Inbound<T>` probe per parameter, the reply
-/// side from `ReplyShapeProbe` over the handler's output type. For `#[event]` the block first
-/// asserts the output is no stream, spanned at the return type: the stream arms of
-/// `__ulo_event_reply` answer `StreamedReplyOnEvent`, which `let (): ()` refuses.
+/// `.shape(..)`'s argument: the request side from the parameters' notes, the reply side from
+/// `ReplyShapeProbe` over the handler's output type. For `#[event]` the block first asserts the
+/// output is no stream, spanned at the return type: the stream arms of `__ulo_event_reply` answer
+/// `StreamedReplyOnEvent`, which `let (): ()` refuses.
 fn shape(kind: Kind, sig: &HandlerSig, output_span: Span, paths: &Paths) -> TokenStream {
     let this = &paths.this;
-    let streams_request = Ident::new("__ulo_streams_request", Span::mixed_site());
-    let probes = sig.params.iter().map(|param| {
-        let ty = &param.ty;
-        let gates = &param.gates;
-        quote_spanned! {param.span=>
-            #(#gates)*
-            {
-                #streams_request |= (&&#this::__private::InboundProbe::<#ty>::new()).__ulo_streams();
-            }
-        }
-    });
+    let notes = emit::notes(sig, paths);
     let reply = Ident::new("__ulo_reply", Span::mixed_site());
     let probe = reply_probe(sig, &reply, paths);
     let event_check = (kind == Kind::Event).then(|| {
@@ -210,13 +188,10 @@ fn shape(kind: Kind, sig: &HandlerSig, output_span: Span, paths: &Paths) -> Toke
     quote! {
         {
             #[allow(unused_imports)]
-            use #this::__private::{NotInbound as _, StreamsBare as _, StreamsInResult as _, StreamsNot as _, ViaInbound as _};
+            use #this::__private::{StreamsBare as _, StreamsInResult as _, StreamsNot as _};
             #probe
             #event_check
-            #[allow(unused_mut)]
-            let mut #streams_request = false;
-            #(#probes)*
-            #this::__private::shape(#streams_request, #streams)
+            #this::__private::shape(#this::__private::streams_request(&#notes), #streams)
         }
     }
 }

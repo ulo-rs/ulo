@@ -5,18 +5,16 @@
 //! public `ulo_http::HttpHandler` a hand-written controller builds:
 //!
 //! ```text
-//! let __ulo_h = ::ulo_http::HttpHandler::new(::ulo_http::Method::GET, __ulo_call);
-//! let __ulo_h = (&&::ulo_http::__private::PathProbe::<P0>::new()).__ulo_path(__ulo_h);
-//! let __ulo_h = (&&::ulo_http::__private::HostProbe::<P0>::new()).__ulo_host(__ulo_h);
-//! /* one pair per parameter */
+//! ::ulo_http::__private::noted(::ulo_http::HttpHandler::new(::ulo_http::Method::GET, __ulo_call), &<notes>)
 //! ```
 //!
-//! with `ViaPath`, `NotPath`, `ViaHost` and `NotHost` imported anonymously, each probe calling
-//! `reads_path::<T>()` or `reads_host::<T>()` for the parameter types that read one, and the route
-//! `"/users/{id}"` as `HandlerSpec::route`, which the router reads.
+//! with `<notes>` every parameter's notes (`ulo_handler_codegen::emit::notes`), from which
+//! `noted` records each `Path<T>` check and `Host<T>` read as `reads_path::<T>()` and
+//! `reads_host::<T>()` record them, and the route `"/users/{id}"` as `HandlerSpec::route`, which
+//! the router reads.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::quote;
 use syn::{Ident, ImplItemFn, LitStr};
 use ulo_handler_codegen::emit::{self, MountFn};
 use ulo_handler_codegen::params::{self, HandlerSig};
@@ -67,31 +65,15 @@ pub(crate) fn expand(method: &'static str, attr: TokenStream, item: TokenStream)
     })
 }
 
-/// The `HttpHandler` the mount function hands `HandlerSpec::new`: the method, the call closure,
-/// and one `Path<T>` probe and one `Host<T>` probe per parameter, spanned at its type. A generic
-/// handler never reaches this value: `MountFn::emit` refuses it.
+/// The `HttpHandler` the mount function hands `HandlerSpec::new`: the method and the call
+/// closure, with what the parameters note. A generic handler never reaches this value:
+/// `MountFn::emit` refuses it.
 fn handler_value(method: &str, sig: &HandlerSig, paths: &Paths) -> TokenStream {
     let this = &paths.this;
     let method = Ident::new(method, Span::call_site());
     let call = emit::call_ident();
-    let handler = Ident::new("__ulo_h", Span::mixed_site());
-    let checks = sig.params.iter().map(|param| {
-        let ty = &param.ty;
-        let gates = &param.gates;
-        quote_spanned! {param.span=>
-            #(#gates)*
-            let #handler = (&&#this::__private::PathProbe::<#ty>::new()).__ulo_path(#handler);
-            #(#gates)*
-            let #handler = (&&#this::__private::HostProbe::<#ty>::new()).__ulo_host(#handler);
-        }
-    });
+    let notes = emit::notes(sig, paths);
     quote! {
-        {
-            #[allow(unused_imports)]
-            use #this::__private::{NotHost as _, NotPath as _, ViaHost as _, ViaPath as _};
-            let #handler = #this::HttpHandler::new(#this::Method::#method, #call);
-            #(#checks)*
-            #handler
-        }
+        #this::__private::noted(#this::HttpHandler::new(#this::Method::#method, #call), &#notes)
     }
 }
