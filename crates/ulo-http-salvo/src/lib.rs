@@ -38,7 +38,9 @@
 //! the app's response carries, so hyper answers every HTTP/1.0 request as HTTP/1.1: an HTTP/1.0
 //! request asking `Connection: keep-alive` that the app refuses 400 with `Connection: close`, for
 //! two `Host` lines, keeps its connection, hyper writing `keep-alive` in place of the `close`, and
-//! the next request on it is answered.
+//! the next request on it is answered. The adapter has no way to close it: `Response::version_mut`
+//! sets a field `Response::into_hyper` does not read, and hyper replaces the `close` a response
+//! with no version carries. `tests/http10_refusal.rs` pins the limit.
 //!
 //! Built-in forwards: `OriginalPath`, from `req.uri().path()`. The app's response, `Routing`
 //! included, goes into salvo's response extensions, where a hoop after the handler reads it.
