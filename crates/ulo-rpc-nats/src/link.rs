@@ -1918,9 +1918,12 @@ mod tests {
     /// The server's shed log names the link by it as answered.
     #[test]
     fn the_endpoint_is_each_server_without_its_credentials() {
-        let url = "nats://user:pw-one@a:4222?token=pw-two, tls://u:pw-three@b:4222#pw-four,nats://pw-five@c:4222";
+        let url = "nats://user:pw-one@a:4222, tls://u:pw-three@b:4222,nats://pw-five@c:4222";
         let endpoint = Link::endpoint(&Nats::url(url)).expect("an endpoint");
         assert_eq!(endpoint, "nats://a:4222,tls://b:4222,nats://c:4222");
+        let url = "nats://user:pw-one@a:4222?token=pw-two, tls://u:pw-three@b:4222#pw-four,nats://pw-five@c:4222";
+        let endpoint = Link::endpoint(&Nats::url(url)).expect("an endpoint");
+        assert_eq!(endpoint, "nats://a:4222,[unreadable],[unreadable]", "an element after a query or fragment could continue its value");
         assert!(!endpoint.contains("pw"), "a credential reached the endpoint: {endpoint}");
     }
 
@@ -1930,6 +1933,18 @@ mod tests {
     fn the_endpoint_reports_no_server_whose_text_could_precede_a_later_userinfo() {
         let endpoint = Link::endpoint(&Nats::url("nats://u:12,34@h:4222")).expect("an endpoint");
         assert_eq!(endpoint, "nats://[unreadable],h:4222");
+    }
+
+    /// A password holding `,nats://` is split by the client into two servers, and the text before
+    /// it is the password's start, so a server before one holding an `@` is not reported. The cost
+    /// is the first server of a list where only a later one carries credentials. Planted break: the
+    /// list rule without the element-before-an-`@` clause.
+    #[test]
+    fn the_endpoint_reports_no_server_before_one_holding_an_at_sign() {
+        let endpoint = Link::endpoint(&Nats::url("nats://u:1234,nats://x@h:4222")).expect("an endpoint");
+        assert_eq!(endpoint, "nats://[unreadable],nats://h:4222");
+        let endpoint = Link::endpoint(&Nats::url("nats://a:4222,nats://u:p@b:4222")).expect("an endpoint");
+        assert_eq!(endpoint, "nats://[unreadable],nats://b:4222");
     }
 
     /// A connect bound's message names an IPv6 server as `[host]:port`, as the url wrote it

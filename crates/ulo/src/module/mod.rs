@@ -148,8 +148,8 @@ impl Hash for ModuleIdentity {
 /// and a URL that does not read as a scheme and an authority is its scheme and `[unreadable]`.
 /// A credential written as RFC 3986 requires, its `/`, `?` and `#` percent-encoded, therefore
 /// never reaches the values, a secret only a refused registration declares, which the graph never
-/// registers, included. An unencoded `?` or `#` inside the userinfo can leave the part before it
-/// reading as a host and port, and that part is reported.
+/// registers, included. An unencoded `?` or `#` inside the userinfo leaves an `@` after the text
+/// the URL would keep, and such a URL is its scheme and `[unreadable]`.
 ///
 /// ```
 /// # use std::time::Duration;
