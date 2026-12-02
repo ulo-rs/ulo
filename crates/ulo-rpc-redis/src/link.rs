@@ -14,7 +14,7 @@ use ulo::{AppHandle, BoxError, BoxFuture, Cut, Permanent, Runtime, RuntimeShutDo
 use ulo_runtime_tokio::Tokio;
 use ulo_rpc::link::{Inbound, TaskPanics};
 use ulo_rpc::{
-    Ack, CallHeaders, Capabilities, Codec, ConnectTimedOut, Delivery, DeliveryMode, ErrorBody, Frame, Link, NoDestination, Ordering as Order,
+    Ack, CallHeaders, CallerGone, Capabilities, Codec, ConnectTimedOut, Delivery, DeliveryMode, ErrorBody, Frame, Link, NoDestination, Ordering as Order,
     Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
 };
 use ulo_transport::sync::ordered;
@@ -75,6 +75,21 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 /// A server's `listen` and a client's connect wait for Redis at most
 /// [`connect_within`](Self::connect_within), 30 s unset, and a wait that runs out fails with
 /// [`ConnectTimedOut`](ulo_rpc::ConnectTimedOut).
+///
+/// The link reads two things off the receiver count a `PUBLISH` answers. A request or streamed
+/// request that no subscriber receives fails the call `Unavailable` with
+/// `reason: "no_destination"`. A reply that no subscriber receives means its caller is gone: a
+/// client subscribes a reply channel of its own on each connection, never subscribes it again once
+/// that connection's Pub/Sub lane ends, and fails the calls waiting there `Unavailable`. The
+/// reply's send fails with [`CallerGone`], which the server reads as `Disconnected`, and the server
+/// is delivered a `cancel` with no reply path for every call it still holds of that caller, the
+/// failed reply's own call among them when that reply was not its last, whose replies fail the
+/// same way (`ulo_rpc::Link`, "A lost caller").
+///
+/// Both readings hold where the server and the client reach one Redis node. In a Redis Cluster the
+/// count covers the clients connected to the publishing node alone while the message reaches
+/// subscribers on every node: a server and client reaching different nodes would see a delivered
+/// request answered `no_destination` and a waiting caller's calls cancelled.
 pub struct Redis {
     pub(crate) url: String,
     pub(crate) codec: Codec,
@@ -492,24 +507,25 @@ async fn client_writer(side: Arc<ClientSide>, mut queued: ordered::Receiver<Outg
     }
 }
 
-/// One message for the server's writer: the channel, the encoded frame, and where the outcome goes.
+/// One message for the server's writer: the channel, the encoded frame, and where the outcome goes,
+/// the number of subscribers that received it.
 struct Publish {
     channel: String,
     bytes: Bytes,
-    answer: oneshot::Sender<Result<(), BoxError>>,
+    answer: oneshot::Sender<Result<usize, BoxError>>,
 }
 
 /// Publishes the server's replies and refusals one after another, in the order they were queued,
 /// until every sender is gone.
 async fn server_writer(mut publisher: ConnectionManager, mut queued: ordered::Receiver<Publish>) {
     while let Some(Publish { channel, bytes, answer }) = queued.recv().await {
-        let _ = answer.send(publish(&mut publisher, &channel, &bytes).await.map(drop));
+        let _ = answer.send(publish(&mut publisher, &channel, &bytes).await);
     }
 }
 
 /// Queues one message on the server's writer at the call and answers a wait for it to be
-/// published.
-fn write(writes: &ordered::Sender<Publish>, channel: String, bytes: Bytes) -> impl Future<Output = Result<(), BoxError>> + Send + 'static {
+/// published, with the number of subscribers that received it.
+fn write(writes: &ordered::Sender<Publish>, channel: String, bytes: Bytes) -> impl Future<Output = Result<usize, BoxError>> + Send + 'static {
     let (answer, answered) = oneshot::channel();
     let room = writes.send(Publish { channel, bytes, answer });
     async move {
@@ -558,7 +574,7 @@ impl ServerSide {
         true
     }
 
-    async fn on_message(&self, channel: &str, payload: &[u8]) {
+    async fn on_message(self: &Arc<Self>, channel: &str, payload: &[u8]) {
         let frame = match self.codec.decode_frame(payload) {
             Ok(frame) => frame,
             Err(error) => {
@@ -573,7 +589,7 @@ impl ServerSide {
 
     /// Hands `frame` to the server while the inbound stream takes it. A request or streamed
     /// request it no longer takes comes back as its wire id and reply channel, to be refused.
-    fn accept(&self, channel: &str, frame: Frame) -> Option<(u64, String)> {
+    fn accept(self: &Arc<Self>, channel: &str, frame: Frame) -> Option<(u64, String)> {
         let deliveries = lock(&self.deliveries);
         if channel == CONTROL {
             let sender = deliveries.as_ref()?;
@@ -640,7 +656,7 @@ impl ServerSide {
     async fn refuse(&self, wire: u64, reply: &str, channel: &str) {
         let error = ErrorBody::new(ErrorKind::Unavailable, ulo_transport::SHUTDOWN_MESSAGE, Details::new());
         let refused = match self.codec.encode_frame(&Frame::err(wire, error)) {
-            Ok(bytes) => write(&self.writes, reply.to_owned(), bytes).await,
+            Ok(bytes) => write(&self.writes, reply.to_owned(), bytes).await.map(drop),
             Err(error) => Err(BoxError::from(error)),
         };
         if let Err(error) = refused {
@@ -650,31 +666,70 @@ impl ServerSide {
 
     /// Holds a call under its wire id, the key its control frames carry. Each reply goes out
     /// under that id, from which the caller recovers its own.
-    fn hold(&self, wire: u64, reply: String) -> (u64, ReplyPath) {
+    ///
+    /// A reply that reaches no subscriber fails with [`CallerGone`]: the caller's reply channel is
+    /// unique to one client connection and subscribed only while that connection's Pub/Sub lane
+    /// reads, so no subscriber means the caller left, and the link delivers `cancel` for every
+    /// call it still holds naming that channel ([`lost`](Self::lost)), this one among them when
+    /// the failed reply was not its last. A later reply to one of them reaches no subscriber either
+    /// and fails the same way.
+    fn hold(self: &Arc<Self>, wire: u64, reply: String) -> (u64, ReplyPath) {
         let writes = self.writes.clone();
         let codec = self.codec;
         let calls = Arc::clone(&self.calls);
+        // Weak: the side holds this path through its table.
+        let side = Arc::downgrade(self);
         let key = wire.to_string();
         let released = key.clone();
+        let channel = reply.clone();
         // Queued at the call, so replies are published in the order their sends were called.
         let path = ReplyPath::new(move |frame: Frame| -> BoxFuture<'static, Result<(), BoxError>> {
             if is_terminal(&frame) {
                 calls.release(&released);
             }
-            let written = codec.encode_frame(&with_id(frame, wire)).map(|bytes| write(&writes, reply.clone(), bytes));
-            Box::pin(async move { written?.await })
+            let written = codec.encode_frame(&with_id(frame, wire)).map(|bytes| write(&writes, channel.clone(), bytes));
+            let (side, channel) = (side.clone(), channel.clone());
+            Box::pin(async move {
+                if written?.await? > 0 {
+                    return Ok(());
+                }
+                if let Some(side) = side.upgrade() {
+                    side.lost(&channel);
+                }
+                Err(CallerGone::new("no connection subscribes to the caller's Redis reply channel").into())
+            })
         });
-        let local = self.calls.hold(key, path.clone());
+        let local = self.calls.hold(key, path.clone(), reply);
         (local, path)
+    }
+
+    /// The caller whose reply channel is `channel` is gone: every call held naming it is let go,
+    /// and the server is delivered a `cancel` with no reply path for each, which it reads as
+    /// `Disconnected`. Under the lock that ends the inbound stream, so the drain cannot end it
+    /// between the two.
+    fn lost(&self, channel: &str) {
+        let deliveries = lock(&self.deliveries);
+        for local in self.calls.release_replying_to(channel) {
+            if let Some(sender) = deliveries.as_ref() {
+                let _ = sender.send(Delivery { frame: Frame::cancel(local), reply: None, ack: Ack::none() });
+            }
+        }
     }
 }
 
-/// The calls a server holds, by the wire id their control frames carry, each with its local id
-/// and its reply path. The local id is this link's own, unique across every caller.
+/// The calls a server holds, by the wire id their control frames carry, each with its local id,
+/// its reply path and its caller's reply channel. The local id is this link's own, unique across
+/// every caller.
 struct Calls {
     next: AtomicU64,
-    held: Mutex<HashMap<String, (u64, ReplyPath)>>,
+    held: Mutex<HashMap<String, Held>>,
     count: watch::Sender<usize>,
+}
+
+struct Held {
+    local: u64,
+    path: ReplyPath,
+    reply: String,
 }
 
 impl Calls {
@@ -682,16 +737,16 @@ impl Calls {
         Calls { next: AtomicU64::new(1), held: Mutex::new(HashMap::new()), count: watch::channel(0).0 }
     }
 
-    fn hold(&self, key: String, path: ReplyPath) -> u64 {
+    fn hold(&self, key: String, path: ReplyPath, reply: String) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut held = lock(&self.held);
-        held.insert(key, (id, path));
+        held.insert(key, Held { local: id, path, reply });
         self.count.send_replace(held.len());
         id
     }
 
     fn get(&self, key: &str) -> Option<(u64, ReplyPath)> {
-        lock(&self.held).get(key).cloned()
+        lock(&self.held).get(key).map(|call| (call.local, call.path.clone()))
     }
 
     fn is_empty(&self) -> bool {
@@ -702,7 +757,22 @@ impl Calls {
         let mut held = lock(&self.held);
         let call = held.remove(key);
         self.count.send_replace(held.len());
-        call
+        call.map(|call| (call.local, call.path))
+    }
+
+    /// Lets go of every call whose caller's reply channel is `channel`, answering their local ids.
+    fn release_replying_to(&self, channel: &str) -> Vec<u64> {
+        let mut held = lock(&self.held);
+        let mut released = Vec::new();
+        held.retain(|_, call| {
+            let gone = call.reply == channel;
+            if gone {
+                released.push(call.local);
+            }
+            !gone
+        });
+        self.count.send_replace(held.len());
+        released
     }
 
     /// Drops every held path, each of which holds this table through its closure.

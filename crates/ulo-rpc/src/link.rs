@@ -56,9 +56,11 @@ pub use crate::held::{CANCEL_HOLD, HoldUntil};
 /// for those calls with [`CallerGone`], itself or on the error's `source()` chain. A send may
 /// begin before the server takes the `cancel`: answering it `Ok` reads as delivered, and answering
 /// it with another error, a string error among them, cancels the call `ReplyFailed` where its
-/// caller left. `ulo-rpc-conformance`'s `a_reply_to_a_caller_its_link_lost_cancels_disconnected`
-/// holds a link to it. A link that learns of no lost caller delivers no such `cancel`, and declares
-/// that scenario not applicable.
+/// caller left. A link may learn of the loss at a reply's send, as the Redis link does from a
+/// `PUBLISH` no subscriber received: that send fails with [`CallerGone`] too, and the `cancel`
+/// goes to every call of that caller the link still holds. `ulo-rpc-conformance`'s
+/// `a_reply_to_a_caller_its_link_lost_cancels_disconnected` holds a link to it. A link that learns
+/// of no lost caller delivers no such `cancel`, and declares that scenario not applicable.
 pub trait Link: Send + Sync + 'static {
     /// The link's name, `LinkInfo::name` and a `Configure` error's: `tcp`, `nats`, ...
     const NAME: &'static str;
@@ -171,9 +173,10 @@ pub type Inbound = BoxStream<'static, Delivery>;
 
 /// One frame arriving at the server, with where its replies go and how it is acknowledged.
 ///
-/// A link that loses the caller of calls in flight, a TCP connection closing, delivers `cancel`
-/// for each with `reply: None`, which the server reads as `CancelReason::Disconnected`, and must
-/// fail every reply sent for one after that with [`CallerGone`] ([`Link`], "A lost caller"). A `cancel` the caller sent carries its
+/// A link that loses the caller of calls in flight, a TCP connection closing or a Redis reply
+/// channel left with no subscriber, delivers `cancel` for each with `reply: None`, which the
+/// server reads as `CancelReason::Disconnected`, and must fail every reply sent for one after that
+/// with [`CallerGone`] ([`Link`], "A lost caller"). A `cancel` the caller sent carries its
 /// reply path and is `CancelReason::ClientCancelled`. A `cancel` means the caller left and
 /// nothing else: a link refusing an `in` for its size delivers [`Frame::InTooLarge`] in its place,
 /// which the server answers as an item over its own byte bound, `bad_request` with
@@ -851,8 +854,9 @@ impl Error for Misconfigured {
 }
 
 /// A [`ReplyPath`] send's failure saying the caller is gone, the connection its call arrived on
-/// closed: the server cancels the call `CancelReason::Disconnected`. A link answers it only where
-/// it knows the caller left; any other failure reads as the server's own, `ReplyFailed`. Found
+/// closed or, on Redis, its reply channel left with no subscriber: the server cancels the call
+/// `CancelReason::Disconnected`. A link answers it only where it knows the caller left; any other
+/// failure reads as the server's own, `ReplyFailed`. Found
 /// anywhere on the failure's `source()` chain, so a link wrapping its send errors keeps the
 /// meaning. Built with [`CallerGone::new`].
 #[non_exhaustive]

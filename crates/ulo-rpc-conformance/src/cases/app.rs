@@ -150,10 +150,14 @@ pub(crate) struct ProbeState {
     seen: Mutex<Vec<Seen>>,
     /// The streamed request a parking handler left for the scenario to read on a task of its own.
     parked: Mutex<Option<Inbound<i64>>>,
-    /// The execution of the call the releasable handler holds, and whether it may answer.
-    answering: Mutex<Option<ExecutionRef>>,
-    released: AtomicBool,
+    /// The executions of the calls the releasable handler holds, by the slot each call named, and
+    /// whether each slot's call may answer.
+    answering: Mutex<[Option<ExecutionRef>; RELEASE_SLOTS]>,
+    released: [AtomicBool; RELEASE_SLOTS],
 }
+
+/// How many calls the releasable handler holds at once, each under the slot its payload names.
+pub(crate) const RELEASE_SLOTS: usize = 2;
 
 /// A call one of the deadline handlers took: its [`MARK`], the deadline its server computed for
 /// it, and the `deadline-ms` the server computed that from, `None` for none.
@@ -269,14 +273,14 @@ impl Probe {
         lock(&self.0.parked).take()
     }
 
-    /// The execution of the call the releasable handler holds, once it holds one.
-    pub(crate) fn answering(&self) -> Option<ExecutionRef> {
-        lock(&self.0.answering).clone()
+    /// The execution of the call the releasable handler holds under `slot`, once it holds one.
+    pub(crate) fn answering(&self, slot: usize) -> Option<ExecutionRef> {
+        lock(&self.0.answering)[slot].clone()
     }
 
-    /// Lets the releasable handler answer.
-    pub(crate) fn release(&self) {
-        self.0.released.store(true, Ordering::SeqCst);
+    /// Lets the releasable handler answer the call it holds under `slot`.
+    pub(crate) fn release(&self, slot: usize) {
+        self.0.released[slot].store(true, Ordering::SeqCst);
     }
 
     fn park(&self, items: Inbound<i64>) {
@@ -472,11 +476,12 @@ impl CoreController {
         Ok(Data::new(GARBLED))
     }
 
-    /// Answers `0` once the scenario releases it.
+    /// Answers `0` once the scenario releases the slot the call names, `0` or `1`.
     #[ulo_rpc::message("conformance.answer_when_released")]
-    async fn answer_when_released(&self, exec: ExecutionRef, timer: Dep<dyn Timer>) -> Result<u64, Refusal> {
-        *lock(&self.probe.0.answering) = Some(exec);
-        while !self.probe.0.released.load(Ordering::SeqCst) {
+    async fn answer_when_released(&self, slot: Payload<usize>, exec: ExecutionRef, timer: Dep<dyn Timer>) -> Result<u64, Refusal> {
+        let slot = slot.0.min(RELEASE_SLOTS - 1);
+        lock(&self.probe.0.answering)[slot] = Some(exec);
+        while !self.probe.0.released[slot].load(Ordering::SeqCst) {
             timer.sleep(Duration::from_millis(10)).await;
         }
         Ok(0)

@@ -3,8 +3,8 @@
 //! with.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::{Either, join, select};
@@ -17,7 +17,8 @@ use ulo_transport::{Classify, Count, ErrorKind, ExtractError};
 
 use crate::Broker;
 use crate::cases::app::{
-    ANSWER_WHEN_RELEASED, Fixture, Mounts, PARK, PARK_AND_ANSWER, TICKS, eventually, failed, refused_at_startup, streams, within,
+    ANSWER_WHEN_RELEASED, Fixture, Mounts, PARK, PARK_AND_ANSWER, RELEASE_SLOTS, TICKS, eventually, failed, refused_at_startup, streams,
+    within,
 };
 use crate::rt::spawn;
 
@@ -161,51 +162,89 @@ pub async fn parked_request_over_the_frame_bound<B: Broker>() {
     fixture.stop().await;
 }
 
-/// A reply sent after the link reported its caller lost fails with `CallerGone`, so the call is
-/// cancelled `Disconnected`, not `ReplyFailed`. The server's link here withholds the `cancel` the
-/// link reports the loss with, the one with no reply path, leaving the failed send as the only way
-/// the server learns of it: `disrupt` severs the client, and once the link has reported the loss
-/// the handler answers.
+/// The calls of a caller the link lost are cancelled `Disconnected`, not `ReplyFailed`: the link
+/// delivers `cancel` with no reply path for each call it holds of that caller, and fails every
+/// reply send for them with `CallerGone`. A link learns of the loss where its transport tells it:
+/// TCP as the connection closes, before any reply, and Redis at a reply's `PUBLISH` reaching no
+/// subscriber, which fails that send with `CallerGone` and delivers the `cancel` for the caller's
+/// other calls. The server's link here withholds each such `cancel`, counting it, so a reply send
+/// is the only way the server learns of the loss.
 ///
-/// A link whose server never learns that a caller left, a broker's or UDP's, reports no such
-/// `cancel` and declares this scenario not applicable.
+/// The client holds two calls in flight and `disrupt` severs it. The first call's handler answers,
+/// which is where a link learning of the loss at a reply's send learns it, and that reply either
+/// reads as delivered or fails with `CallerGone`. Once the link has delivered a `cancel` for the
+/// second call, its handler answers, and its reply has to fail with `CallerGone`.
+///
+/// A link whose server never learns that a caller left, UDP's or that of a broker that does not
+/// tell, reports no such `cancel` and declares this scenario not applicable.
 pub async fn reply_to_a_lost_caller<B: Broker>() {
-    let withheld = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&withheld);
-    let fixture = Fixture::<B>::start_over(Count::Default, |broker| WithholdsLoss { link: broker.link(), withheld: counted }).await;
+    let seen = Arc::new(LossSeen::default());
+    let watched = Arc::clone(&seen);
+    let fixture = Fixture::<B>::start_over(Count::Default, |broker| WithholdsLoss { link: broker.link(), seen: watched }).await;
     let budget = fixture.broker.budget();
     let probe = fixture.server.probe.clone();
-    let rpc = fixture.rpc().clone();
-    let call = spawn::<B, _, _>(async move { rpc.request::<_, u64>(ANSWER_WHEN_RELEASED, &()).timeout(WAIT).await });
-    assert!(eventually::<B>(WAIT, || probe.answering().is_some()).await, "the call did not reach its handler");
+    // Sent one after the other, so the server's link delivers the first call's request first.
+    let mut calls = Vec::new();
+    for slot in 0..RELEASE_SLOTS {
+        let rpc = fixture.rpc().clone();
+        calls.push(spawn::<B, _, _>(async move { rpc.request::<_, u64>(ANSWER_WHEN_RELEASED, &slot).timeout(WAIT).await }));
+        assert!(eventually::<B>(WAIT, || probe.answering(slot).is_some()).await, "call {slot} did not reach its handler");
+    }
+    let second_id = lock(&seen.requests)[1];
     within::<B, _>(budget.recovery, "`Broker::disrupt`", fixture.broker.disrupt()).await;
+    let [first, second] = [0, 1].map(|slot| probe.answering(slot).expect("the handler holds the call"));
+    assert_eq!((first.cancel_reason(), second.cancel_reason()), (None, None), "a call was cancelled before its handler answered");
+
+    probe.release(0);
     assert!(
-        eventually::<B>(budget.recovery, || withheld.load(Ordering::SeqCst) > 0).await,
-        "the server's link delivered no `cancel` without a reply path for the severed caller; a link whose server cannot learn that a \
-         caller left declares this scenario not applicable"
+        eventually::<B>(budget.recovery, || lock(&seen.withheld).contains(&second_id)).await,
+        "the server's link delivered no `cancel` without a reply path for the severed caller's second call, withholding {:?}; a link \
+         whose server cannot learn that a caller left declares this scenario not applicable",
+        lock(&seen.withheld)
     );
-    let exec = probe.answering().expect("the handler holds the call");
-    assert_eq!(exec.cancel_reason(), None, "the call was cancelled before its handler answered");
-    probe.release();
+    assert_eq!(second.cancel_reason(), None, "the second call was cancelled before its handler answered");
+
+    probe.release(1);
     assert!(
-        eventually::<B>(WAIT, || exec.cancel_reason().is_some()).await,
-        "the reply to the lost caller did not fail: a link that reported the caller lost fails its replies with `CallerGone`"
+        eventually::<B>(WAIT, || second.cancel_reason().is_some()).await,
+        "the reply to a call the link reported lost did not fail: a link that delivered its `cancel` fails its replies with `CallerGone`"
     );
     assert_eq!(
-        exec.cancel_reason(),
+        second.cancel_reason(),
         Some(CancelReason::Disconnected),
-        "the reply to a caller the link reported lost fails with `CallerGone`, itself or on its `source()` chain"
+        "the reply to a call the link reported lost fails with `CallerGone`, itself or on its `source()` chain"
     );
-    // How the caller's side of the severed call ends is `recovery_after_disrupt`'s.
-    let _ = within::<B, _>(WAIT + budget.recovery, "the severed call's end", call).await;
+    // A link that learns of the loss as the connection closes may not have learned it when the
+    // first reply is written, which then reads as delivered.
+    assert!(
+        matches!(first.cancel_reason(), None | Some(CancelReason::Disconnected)),
+        "the first reply to the severed caller reads as delivered or fails with `CallerGone`, got {:?}",
+        first.cancel_reason()
+    );
+    // How the caller's side of the severed calls ends is `recovery_after_disrupt`'s.
+    for call in calls {
+        let _ = within::<B, _>(WAIT + budget.recovery, "the severed call's end", call).await;
+    }
     fixture.stop().await;
 }
 
 /// The broker's link, its server not handed the `cancel` the link reports a lost caller with,
-/// which is counted instead. A `cancel` the caller sent carries its reply path and passes.
+/// which is recorded instead. A `cancel` the caller sent carries its reply path and passes.
 struct WithholdsLoss<L> {
     link: L,
-    withheld: Arc<AtomicUsize>,
+    seen: Arc<LossSeen>,
+}
+
+/// The ids of the releasable handler's requests in the order the link delivered them, and of the
+/// `cancel`s withheld.
+#[derive(Default)]
+struct LossSeen {
+    requests: Mutex<Vec<u64>>,
+    withheld: Mutex<Vec<u64>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<L: Link> Link for WithholdsLoss<L> {
@@ -233,15 +272,22 @@ impl<L: Link> Link for WithholdsLoss<L> {
 
     fn listen(&self, subscriptions: &[Subscription]) -> impl Future<Output = Result<Inbound, BoxError>> + Send {
         let listening = self.link.listen(subscriptions);
-        let withheld = Arc::clone(&self.withheld);
+        let seen = Arc::clone(&self.seen);
         async move {
             let inbound = listening.await?;
             let passed: Inbound = inbound
                 .filter(move |delivery| {
-                    let loss = matches!(delivery.frame, Frame::Cancel { .. }) && delivery.reply.is_none();
-                    if loss {
-                        withheld.fetch_add(1, Ordering::SeqCst);
-                    }
+                    let loss = match &delivery.frame {
+                        Frame::Cancel { id, .. } if delivery.reply.is_none() => {
+                            lock(&seen.withheld).push(*id);
+                            true
+                        }
+                        Frame::Req { id, pattern, .. } if pattern == ANSWER_WHEN_RELEASED => {
+                            lock(&seen.requests).push(*id);
+                            false
+                        }
+                        _ => false,
+                    };
                     std::future::ready(!loss)
                 })
                 .boxed();

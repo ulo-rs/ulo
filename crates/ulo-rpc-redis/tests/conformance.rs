@@ -2,8 +2,9 @@
 //! container of its own, since Pub/Sub channels span every database of a server. The client
 //! reaches it through a relay that `disrupt` cuts.
 //!
-//! Beside the suite, a test drives the link through `Link` directly, for an ordering no scenario
-//! reaches on its own: a request read after the drain ended the inbound stream. Three more drop
+//! Beside the suite, two tests drive the link through `Link` directly: one for an ordering no
+//! scenario reaches on its own, a request read after the drain ended the inbound stream, and one for
+//! a reply reaching no subscriber, which cancels the calls of that caller alone. Three more drop
 //! the link without `close` and count, through a relay, the connections Redis still holds: each
 //! side's link, and a server's link holding a call nobody answers. Two more run two and three
 //! server apps on one Redis and count what one request and one event do across them.
@@ -17,14 +18,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
 use ulo::{App, AppHandle, BoundAddr, Dep, Module, ModuleDef, ModuleIdentity, Runtime, Signal, controller, handlers};
 use ulo_rpc_conformance::{Broker, report, startup_failed};
 use ulo_rpc_conformance::relay::{Relay, reachable, unshadowed};
-use ulo_rpc::{CallHeaders, Data, Frame, Link, Pattern, Payload, RpcClient, Server};
+use ulo_rpc::{CallHeaders, CallerGone, Data, Delivery, Frame, Link, Pattern, Payload, RpcClient, Server};
 use ulo_rpc_redis::Redis;
 use ulo_transport::{Classify, ErrorKind};
 
@@ -71,8 +72,16 @@ impl Broker for RedisServer {
         Redis::url(format!("redis://{}", self.relay.addr()))
     }
 
+    /// Redis drops a closed connection's subscriptions once it reads the close, after the relay
+    /// has cut it, and a reply published before then still counts the caller: the cut is done once
+    /// no reply channel subscribed before it remains.
     async fn disrupt(&self) {
+        let mut redis = direct(self.server).await;
+        let held = reply_channels(&mut redis).await;
         self.relay.cut().await;
+        while reply_channels(&mut redis).await.iter().any(|channel| held.contains(channel)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn client_connections(&self) -> Option<usize> {
@@ -80,8 +89,18 @@ impl Broker for RedisServer {
     }
 }
 
+/// A connection to Redis of the test's own, outside the relay.
+async fn direct(server: SocketAddr) -> redis::aio::MultiplexedConnection {
+    let client = redis::Client::open(format!("redis://{server}")).expect("the Redis url parses");
+    client.get_multiplexed_async_connection().await.expect("the test connects to Redis")
+}
+
+/// Every client reply channel Redis holds subscribed.
+async fn reply_channels(redis: &mut redis::aio::MultiplexedConnection) -> Vec<String> {
+    redis::cmd("PUBSUB").arg("CHANNELS").arg("ulo:rpc:reply:*").query_async(redis).await.expect("Redis answers `PUBSUB CHANNELS`")
+}
+
 ulo_rpc_conformance::conformance_suite!(RedisServer; not_applicable {
-    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: a reply published to a channel nobody subscribes succeeds",
     a_late_opened_releases_the_held_cancel: "U17: a request and its control frames share one ordered lane, so the link holds no `cancel` for an `opened`",
     a_held_cancel_is_dropped_when_its_hold_runs_out: "U17: a request and its control frames share one ordered lane, so the link holds no `cancel` for an `opened`",
     a_held_cancel_lasts_until_its_call_s_deadline: "U17: a request and its control frames share one ordered lane, so the link holds no `cancel` for an `opened`",
@@ -132,6 +151,77 @@ async fn a_request_read_after_the_drain_ended_the_inbound_stream_is_refused() {
     }
     client.close().await.expect("the client's link closes");
     server.close().await.expect("the server's link closes");
+}
+
+/// A reply that no subscriber receives fails with `CallerGone`, and the server is delivered a
+/// `cancel` with no reply path for the other call it holds of that caller, and for no call of
+/// another. One caller reaches Redis through the relay, which is cut, and the other directly; the
+/// test waits until Redis has dropped the cut caller's reply channel before the first reply.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_no_subscriber_receives_cancels_its_caller_s_calls_alone() {
+    const LOST: &str = "link.lost";
+    let broker = RedisServer::start().await;
+    let server = broker.link();
+    let mut inbound = server.listen(&[Pattern::from(LOST).into()]).await.expect("the server's link listens");
+    let (severed, kept) = (broker.client_link(&[]), broker.link());
+    let severed_out = severed.connect(&client_runtime()).await.expect("the severed client's link connects");
+    let kept_out = kept.connect(&client_runtime()).await.expect("the kept client's link connects");
+    let mut kept_replies = kept_out.replies;
+    for (send, id, mark) in [(&severed_out.send, 1, "severed-1"), (&severed_out.send, 2, "severed-2"), (&kept_out.send, 1, "kept")] {
+        let request = Frame::req(id, LOST, CallHeaders::new(), Data::new(format!("\"{mark}\"").into_bytes()));
+        send(Pattern::from(LOST), request, None).await.expect("the request is published");
+    }
+    let mut held = std::collections::HashMap::new();
+    while held.len() < 3 {
+        let delivery = tokio::time::timeout(PATIENCE, inbound.next()).await.ok().flatten().expect("the server receives each request");
+        let Frame::Req { id, data, .. } = delivery.frame else { panic!("the server received something other than a request: {:?}", delivery.frame) };
+        let mark = std::str::from_utf8(data.as_bytes()).expect("the request's mark is text").trim_matches('"').to_owned();
+        held.insert(mark, (id, delivery.reply.expect("a request carries its reply path")));
+    }
+
+    let mut redis = direct(broker.server).await;
+    let subscribed = reply_channels(&mut redis).await.len();
+    broker.relay.cut().await;
+    let dropped = async {
+        while reply_channels(&mut redis).await.len() >= subscribed {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, dropped).await.expect("Redis drops the cut caller's reply channel");
+
+    let (first, first_path) = &held["severed-1"];
+    let gone = first_path.send(Frame::res(*first, Data::new(b"0".as_slice()))).await.expect_err("a reply no subscriber receives fails");
+    assert!(caller_gone(&*gone), "the failed reply says the caller is gone: {gone}");
+    let (second, second_path) = &held["severed-2"];
+    let delivered = inbound.next().now_or_never();
+    let described = delivered.as_ref().map(|delivery| delivery.as_ref().map(|delivery| (&delivery.frame, delivery.reply.is_some())));
+    match delivered {
+        Some(Some(Delivery { frame: Frame::Cancel { id, .. }, reply: None, .. })) => assert_eq!(id, *second, "the `cancel` names the caller's other call"),
+        _ => panic!("the server was not delivered a `cancel` with no reply path for the caller's other call, got (frame, has a reply path): {described:?}"),
+    }
+    assert!(inbound.next().now_or_never().is_none(), "the server was delivered more than the one `cancel`");
+    let gone = second_path.send(Frame::res(*second, Data::new(b"0".as_slice()))).await.expect_err("a later reply to the lost caller fails");
+    assert!(caller_gone(&*gone), "the later reply says the caller is gone: {gone}");
+
+    let (kept_id, kept_path) = &held["kept"];
+    kept_path.send(Frame::res(*kept_id, Data::new(b"0".as_slice()))).await.expect("the other caller's reply is published");
+    let answer = tokio::time::timeout(PATIENCE, kept_replies.next()).await.ok().flatten();
+    assert!(matches!(answer, Some(Frame::Res { id: 1, .. })), "the other caller's reply did not reach it: {answer:?}");
+    for link in [&severed, &kept, &server] {
+        link.close().await.expect("the link closes");
+    }
+}
+
+/// Whether `error` is `CallerGone` or holds one on its `source()` chain.
+fn caller_gone(error: &(dyn Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if error.is::<CallerGone>() {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// How long a dropped link's connections have to close at the broker.
