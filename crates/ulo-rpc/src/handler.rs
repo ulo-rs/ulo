@@ -133,8 +133,9 @@ impl RpcHandler {
     /// The payload the call answers with: [`PayloadKind::Binary`] for a reply of `Bytes`, bare, as
     /// the `Ok` side of a `Result`, or as the items of a reply stream, which a link whose codec is
     /// JSON cannot carry; `Serde`, the default, for anything else. The server refuses a request
-    /// handler declaring `Binary` when it prepares on such a link; an event answers nothing, so
-    /// the declaration is not read there. `#[ulo_rpc::message]` sets it from the return type.
+    /// handler declaring `Binary` when it prepares on such a link; a request handler that
+    /// declares nothing and answers raw bytes fails per call, at the encoder; an event answers
+    /// nothing, so the declaration is not read there. `#[ulo_rpc::message]` sets it from the return type.
     pub fn reply_payload(mut self, kind: PayloadKind) -> Self {
         self.reply = kind;
         self

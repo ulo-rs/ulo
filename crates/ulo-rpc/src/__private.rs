@@ -125,8 +125,9 @@ impl<R> StreamsNot for ReplyShapeProbe<R> {
 /// `(&&__ulo_reply).__ulo_binary_value()`: whether a handler's output, its `Result` unwrapped, is
 /// `Bytes`, read at the type the handler returns. `Result<V, E>` on `&ReplyShapeProbe`, any other
 /// output on `ReplyShapeProbe`. A `Result` whose `Ok` side is a stream is read by
-/// [`BinaryStreamInResult`] instead; `Option<Bytes>` and a user type holding `Bytes` are ordinary
-/// serde values, as `Payload<Option<Bytes>>` is on the request side.
+/// [`BinaryStreamInResult`] instead; `Option<Bytes>` and a user type holding `Bytes` are read as not
+/// binary here, as `Payload<Option<Bytes>>` is on the request side; on a JSON link `RpcCx::reply`
+/// refuses one that writes raw bytes.
 pub trait BinaryValueInResult {
     fn __ulo_binary_value(&self) -> bool;
 }

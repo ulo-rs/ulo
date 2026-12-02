@@ -53,7 +53,7 @@ impl fmt::Display for IntoReplyError {
 
 impl fmt::Debug for IntoReplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IntoReplyError").field("source", &self.source).finish()
+        f.debug_struct("IntoReplyError").field("source", &self.source).field("details", &self.details).finish()
     }
 }
 

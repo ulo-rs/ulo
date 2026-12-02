@@ -216,6 +216,7 @@ impl CallError {
     /// | `PanicRecovered`, and anything `ulo::is_panic` recognises | `Internal`, with a generic message |
     /// | `LookupError::Construct { reason: Errored(r) }` | `r` by this table, so a constructor's `CallError` "tenant not found" is 404 |
     /// | `Closed`, `LookupError::Closed` | `Unavailable` |
+    /// | `IntoReplyError` | `Internal`, with the message withheld and the details its transport attached |
     /// | anything else | `Internal`, with the message withheld |
     ///
     /// A named constructor rather than `From<BoxError>`: a recogniser that walks an error should
