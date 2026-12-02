@@ -11,7 +11,9 @@ keywords = ["ulo", "rpc", "kafka"]
 categories = ["network-programming"]
 
 [features]
-# `security.protocol=SSL`, selected by an `ssl://` broker entry, through librdkafka's OpenSSL.
+# `security.protocol=SSL`, selected by an `ssl://` broker entry, through librdkafka's OpenSSL, which
+# is also what its SCRAM mechanisms need: `Kafka::sasl` refuses SCRAM-SHA-256 and SCRAM-SHA-512
+# without this feature.
 tls = ["rdkafka/ssl"]
 # Builds `tests/conformance.rs`, which starts a Kafka broker in a container per scenario and so
 # needs a running Docker daemon.
