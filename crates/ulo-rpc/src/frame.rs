@@ -211,9 +211,9 @@ impl ErrorBody {
 }
 
 /// What a handler's payload is, recorded on its handler value from its parameters' notes:
-/// `Payload<Bytes>` and `Bytes` note `Binary`, and a handler none of whose parameters does is
-/// `Serde`. `prepare` refuses a
-/// `Binary` handler on a link whose capabilities report `binary: false`.
+/// `Payload<Bytes>`, `Bytes` and `Inbound<Bytes>` note `Binary`, and a handler none of whose
+/// parameters does is `Serde`. `prepare` refuses a `Binary` handler on a link whose capabilities
+/// report `binary: false`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PayloadKind {
     #[default]

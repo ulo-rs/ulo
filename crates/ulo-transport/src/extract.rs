@@ -33,11 +33,12 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
     fn dependencies(_d: &mut Dependencies) {}
 
     /// What it tells its transport when its handler mounts: HTTP's `Path<T>` notes the check of
-    /// `T` against the route and `Host<T>` the value its host must supply, RPC's `Bytes` and
-    /// `Payload<Bytes>` a binary payload and `Inbound<T>` a streamed request. A handler's
-    /// attribute collects every parameter's notes, and the transport reads them off its handler
-    /// value. Nothing by default. An extractor built on another forwards that one's notes, as
-    /// `Option<P>` and `Valid<P>` do, and is then checked as the extractor it wraps.
+    /// `T` against the route and `Host<T>` the value its host must supply, RPC's `Bytes`,
+    /// `Payload<Bytes>` and `Inbound<Bytes>` a binary payload and `Inbound<T>` a streamed
+    /// request. A handler's attribute collects every parameter's notes, and the transport reads
+    /// them off its handler value. Nothing by default. An extractor built on another forwards that
+    /// one's notes, as `Option<P>` and `Valid<P>` do, and is then checked as the extractor it
+    /// wraps.
     fn notes(_notes: &mut ParamNotes) {}
 
     /// Reads the parameter from the call. A failure is an [`ExtractError`]: every variant but

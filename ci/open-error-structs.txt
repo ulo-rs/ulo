@@ -1,5 +1,0 @@
-# The public error structs `scripts/error_variants.py` accepts with no private field and without
-# `#[non_exhaustive]` (DESIGN §10.2). `allow <path>  # reason`; an allowance the scan does not need
-# fails the check.
-
-allow ulo::error::EndStream  # a unit marker an error handler constructs, with nothing to add later (transports DESIGN §2.3)
