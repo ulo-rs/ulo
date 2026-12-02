@@ -376,7 +376,7 @@ impl Connecting {
 /// as its channel, so the replies a recovered connection's new channel would wait for are gone. A
 /// lost connection ends the reply lane instead, and `RpcClient` connects again for the next call.
 async fn open_client(uri: AMQPUri) -> lapin::Result<Opened> {
-    let connection = Connection::connect_uri(uri, ConnectionProperties::default()).await?;
+    let connection = connect_unrecovered(uri).await?;
     let channel = connection.create_channel().await?;
     // Confirm mode is what makes a `mandatory` publish's `basic.return` reach the publisher: lapin
     // resolves the publish's confirmation with the returned message.
@@ -386,6 +386,48 @@ async fn open_client(uri: AMQPUri) -> lapin::Result<Opened> {
         .basic_consume(REPLY_TO.into(), "".into(), BasicConsumeOptions { no_ack: true, ..Default::default() }, FieldTable::default())
         .await?;
     Ok((connection, channel, replies))
+}
+
+/// A connection without auto-recovery, which fails with its TCP connect's error once that connect
+/// fails.
+///
+/// lapin makes the TCP connect on its `lapin-io-loop` thread while the caller marks the
+/// connection `Connecting` and then queues the protocol header with the reply it waits for. A
+/// failure that thread records between those two steps rejects no reply, and lapin's connect
+/// waits forever (lapin 4.12 and 4.13), which `connect_within` would end as a timeout against a
+/// broker that refused. Without auto-recovery lapin makes the TCP connect once, so its failure is
+/// the connection's. `tests/refused_mid_start.rs` builds that interleaving.
+async fn connect_unrecovered(uri: AMQPUri) -> lapin::Result<Connection> {
+    let (failed, failure) = oneshot::channel::<lapin::Error>();
+    let failed = Mutex::new(Some(failed));
+    let runtime = lapin::runtime::default_runtime()?;
+    let connecting = Connection::connector(
+        uri,
+        runtime,
+        async move |uri, runtime| {
+            let tls = lapin::tcp::OwnedTLSConfig::default();
+            let connected = lapin::tcp::AMQPUriTcpExt::connect_with_config_async(&uri, tls.as_ref(), &runtime).await.map_err(|error| {
+                if runtime.is_runtime_shutdown_error(&error) {
+                    lapin::Error::from(lapin::ErrorKind::RuntimeShutdownError(Arc::new(error)))
+                } else {
+                    lapin::Error::from(error)
+                }
+            });
+            if let Err(error) = &connected
+                && let Some(failed) = lock(&failed).take()
+            {
+                let _ = failed.send(error.clone());
+            }
+            connected
+        },
+        ConnectionProperties::default(),
+    );
+    match select(pin!(connecting), failure).await {
+        Either::Left((connected, _)) => connected,
+        Either::Right((Ok(error), _)) => Err(error),
+        // The connect thread ended without a failed TCP connect, so lapin answers.
+        Either::Right((Err(_), connecting)) => connecting.await,
+    }
 }
 
 impl RabbitMq {
@@ -652,7 +694,7 @@ impl Link for RabbitMq {
             // recovery cannot be turned on once a connection is up. A first connection without
             // it reports the broker's refusal at once and is closed; the serving connection,
             // opened after it, recovers.
-            let checked = Connection::connect_uri(uri.clone(), ConnectionProperties::default()).await?;
+            let checked = connect_unrecovered(uri.clone()).await?;
             let _ = checked.close(200, "connected".into()).await;
             let connection = Connection::connect_uri(uri, ConnectionProperties::default().enable_auto_recover()).await?;
             match subscribe(&connection, declared, prefetch).await {
