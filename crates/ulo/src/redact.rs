@@ -738,6 +738,10 @@ pub(crate) fn strip_userinfo(text: &str) -> String {
 /// URL whose authority does not read as a host and a port of digits is reported the same way.
 /// `http://host?login=me@corp` is `[unreadable]` by that rule too: a reader that does not end the
 /// authority at `?` reads `host?login=me` as its userinfo.
+///
+/// A text with no scheme whose userinfo opens with a scheme token and `://` is read as written:
+/// `Q://9@billing:7000` is scheme `Q` and user `9`, and is reported `Q://billing:7000`. Nothing
+/// of the userinfo after the scheme position is printed.
 pub(crate) fn setting_url(url: &str) -> String {
     report(url, false)
 }
@@ -745,12 +749,28 @@ pub(crate) fn setting_url(url: &str) -> String {
 /// `list` as a module setting reports a comma-separated list of URLs, a client splitting it at its
 /// commas before reading each: each element as [`setting_url`] reports it, joined with `,`. A
 /// comma may sit inside a password or a query value, so the text after it may be the rest of the
-/// element before it: an element opening with a scheme or `//` starts a new URL, and until the next
-/// such element an element is `[unreadable]` when a later one holds an `@`, which its kept text
-/// could precede, or an earlier one holds a `?` or `#`, whose value it could continue.
-/// `nats://u:12,34@h:4222`, a password holding a comma, is `nats://[unreadable],h:4222`;
-/// `nats://h:4222?token=a,b` is `nats://h:4222,[unreadable]`; a list whose every URL opens with its
-/// scheme reads in full, `nats://u:p@a:4222,nats://u:p@b:4222` as `nats://a:4222,nats://b:4222`.
+/// element before it. Two rules keep a password's tail out of the report:
+///
+/// - An element holding no `@` is `[unreadable]` when any later element holds one, whether or not
+///   that later element opens with a scheme or `//`: `uZ:1234,//x@broker1:9092` is
+///   `[unreadable],//broker1:9092`, since `uZ:1234,//x` may be one password. The cost is the
+///   first host of a list where only a later URL carries credentials:
+///   `nats://a:4222,nats://u:p@b:4222` is `nats://[unreadable],nats://b:4222`. An element
+///   holding an `@` of its own is exempt from this rule, so
+///   `nats://u:p@a:4222,nats://u:p@b:4222` reads in full.
+/// - An element opening with a scheme or `//` starts a new URL, and until the next such element an
+///   element is also `[unreadable]` when a later one holds an `@`, which its kept text could
+///   precede, or an earlier one holds a `?` or `#`, whose value it could continue.
+///   `nats://u:12,34@h:4222`, a password holding a comma, is `nats://[unreadable],h:4222`;
+///   `nats://h:4222?token=a,b` is `nats://h:4222,[unreadable]`.
+///
+/// Three readings still print part of a secret. Each element is read as [`setting_url`] reads it,
+/// so an element opening with a scheme token and `://` is reported under that scheme, also where
+/// the token is part of a password running on from the element before: `u:12,ab://x@h:1` is
+/// `[unreadable],ab://h:1`. A password holding an `@` and then `,//` or `,scheme://` leaves an
+/// element holding an `@` of its own, exempt from the first rule: `P@Q,//R@h` is `Q,//h`. A query
+/// or fragment value holding a comma and then `//` or a scheme token and `://` is read as the next
+/// URL: `nats://h:4222?token=a,//b:1` is `nats://h:4222,//b:1`.
 pub(crate) fn setting_url_list(list: &str) -> String {
     let elements: Vec<&str> = list.split(',').map(str::trim).collect();
     let mut url = 0;
@@ -764,6 +784,10 @@ pub(crate) fn setting_url_list(list: &str) -> String {
             url
         })
         .collect();
+    let mut at_after = vec![false; elements.len()];
+    for i in (0..elements.len().saturating_sub(1)).rev() {
+        at_after[i] = at_after[i + 1] || elements[i + 1].contains('@');
+    }
     let reported: Vec<String> = elements
         .iter()
         .enumerate()
@@ -771,7 +795,8 @@ pub(crate) fn setting_url_list(list: &str) -> String {
             let same = |j: &usize| urls[*j] == urls[i];
             let at_follows = (i + 1..elements.len()).filter(same).any(|j| elements[j].contains('@'));
             let cut_precedes = (0..i).filter(same).any(|j| elements[j].contains(['?', '#']));
-            report(element, at_follows || cut_precedes)
+            let before_credentials = !element.contains('@') && at_after[i];
+            report(element, at_follows || cut_precedes || before_credentials)
         })
         .collect();
     reported.join(",")
@@ -1043,6 +1068,12 @@ mod tests {
         assert_eq!(setting_url_list("nats://h:4222?token=a,b"), "nats://h:4222,[unreadable]");
         assert_eq!(setting_url_list("nats://h:4222?x=1,nats://g:4222"), "nats://h:4222,nats://g:4222");
         assert_eq!(setting_url_list("u:p@broker1:9092,ssl://u:p@broker2:9093,broker3:9094"), "broker1:9092,ssl://broker2:9093,broker3:9094");
+        // A password holding `,//` or `,scheme://`: the element before an `@` is not reported.
+        assert_eq!(setting_url_list("uZ:1234,//x@broker1:9092"), "[unreadable],//broker1:9092");
+        assert_eq!(setting_url_list("uZ:1234,nats://x@broker1:9092"), "[unreadable],nats://broker1:9092");
+        // The cost: the first host of a list where only a later URL carries credentials.
+        assert_eq!(setting_url_list("nats://a:4222,nats://u:p@b:4222"), "nats://[unreadable],nats://b:4222");
+        assert_eq!(setting_url_list("nats://u:p@a:4222,nats://b:4222"), "nats://a:4222,nats://b:4222");
     }
 
     /// A leading `//` opens an authority, and a `://` after anything but a scheme does not.
@@ -1051,6 +1082,8 @@ mod tests {
     fn a_network_path_and_a_late_separator_are_read_from_the_authority() {
         assert_eq!(setting_url("//user:pw@cache:6379/1"), "//cache:6379/1");
         assert_eq!(setting_url("key@cache/x://y"), "cache/x://y");
+        // A userinfo opening with a scheme token and `://` is read as the scheme it spells.
+        assert_eq!(setting_url("Q://9@billing:7000"), "Q://billing:7000");
         assert_eq!(setting_url("redis:\0//user:pw@cache"), "[unreadable]");
         assert_eq!(setting_url(" re\tdis://user:pw@cache:6379/0\n"), "redis://cache:6379/0");
     }
@@ -1058,12 +1091,9 @@ mod tests {
     /// Generated URLs and lists whose user names and secrets are drawn from an alphabet no host,
     /// port, path or key uses, uppercase letters and the digits 5 to 9, with `:`, `@`, `,`, `?`,
     /// `#` and `/` among the secret's characters and inserted raw at random places. A report
-    /// holding a character of that alphabet printed part of a credential. The shape left is a
-    /// credential holding `<scheme>://` or `//` where a list's element starts: it opens a new URL,
-    /// the text before it read as a URL of its own, and its scheme is reported as written, so a
-    /// scheme is set aside before the check. 100,000
-    /// singles and 100,000 lists left 29 such reports, 6 of them through a `//`; this seed draws
-    /// none of those, and two of the shape close the test with their reports. Planted breaks: the
+    /// holding a character of that alphabet printed part of a credential. A scheme token opening a
+    /// report's element is the one place a credential's text may print (`Q://9@h:1` is scheme
+    /// `Q`), so a scheme is set aside before the check. Planted breaks: the
     /// query and fragment not searched for an `@`; a list's elements read alone.
     #[test]
     fn no_generated_credential_reaches_the_report_outside_a_scheme() {
@@ -1156,12 +1186,144 @@ mod tests {
             }
         }
         assert!(leaked.is_empty(), "{} reports printed part of a credential, the first {:?}", leaked.len(), leaked.first());
+    }
 
-        // The shape the rule leaves, which the check above flags: the text before a `//` or a
-        // `<scheme>://` inside a password reads as a URL of its own.
-        for (list, reported) in [("U:56,//X@h:1", "U:56,//h:1"), ("nats://U:56,NATS://X@h:4222", "nats://U:56,NATS://h:4222")] {
-            assert_eq!(setting_url_list(list), reported);
-            assert!(leaks(reported), "the leak check misses the shape the rule leaves: {reported}");
+    /// The list rule as it stood before an element holding no `@` became `[unreadable]` ahead of
+    /// any later `@`: kept so the exhaustive test shows it fails on that rule.
+    fn list_before_the_credentials_rule(list: &str) -> String {
+        let elements: Vec<&str> = list.split(',').map(str::trim).collect();
+        let mut url = 0;
+        let urls: Vec<usize> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, element)| {
+                if i > 0 && super::opens_url(element) {
+                    url += 1;
+                }
+                url
+            })
+            .collect();
+        let reported: Vec<String> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, element)| {
+                let same = |j: &usize| urls[*j] == urls[i];
+                let at_follows = (i + 1..elements.len()).filter(same).any(|j| elements[j].contains('@'));
+                let cut_precedes = (0..i).filter(same).any(|j| elements[j].contains(['?', '#']));
+                super::report(element, at_follows || cut_precedes)
+            })
+            .collect();
+        reported.join(",")
+    }
+
+    /// Whether `output` prints the marker `K` anywhere but in the scheme token that opens one of
+    /// its comma-separated elements. A scheme token is a letter followed by letters, digits, `+`,
+    /// `-` or `.`, then `://`: text that reads as one is the scheme it spells (`K://9@h:1` is
+    /// scheme `K`, user `9`), the one reading of a userinfo the report may print. The oracle
+    /// shares no code with the functions it checks.
+    fn prints_the_marker(output: &str) -> bool {
+        output.replace("[unreadable]", "").split(',').any(|element| {
+            let rest = match element.split_once("://") {
+                Some((token, rest))
+                    if token.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && token.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) =>
+                {
+                    rest
+                }
+                _ => element,
+            };
+            rest.contains('K')
+        })
+    }
+
+    /// Whether a userinfo holds an `@` before a `,`. `P@Q,//R@h` reads as one URL with the userinfo
+    /// `P@Q,//R`, and as two, `P@Q` and `//R@h`, in which `Q` is a host; an element holding an `@`
+    /// of its own is reported as the host it reads as, so that second reading prints `Q`. The
+    /// enumeration leaves these userinfos out.
+    fn reads_as_two_urls(user: &str) -> bool {
+        user.find('@').is_some_and(|at| user[at..].contains(','))
+    }
+
+    /// Every string of up to `max` characters over `K x : / @ , ? #`, the empty string first.
+    fn strings(max: usize) -> Vec<String> {
+        const ALPHABET: [char; 8] = ['K', 'x', ':', '/', '@', ',', '?', '#'];
+        let mut all = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..max {
+            let to = all.len();
+            for i in from..to {
+                for c in ALPHABET {
+                    all.push(format!("{}{c}", all[i]));
+                }
+            }
+            from = to;
         }
+        all
+    }
+
+    const ONE_SLOT: [&str; 13] = [
+        "{}@billing:7000",
+        "tcp://{}@billing:7000",
+        "//{}@billing:7000",
+        "{}@[::1]:7000",
+        "tcp://{}@[::1]:7000/p",
+        "a:1,{}@b:2",
+        "nats://a:4222,{}@b:4222",
+        "{}@b:2,c:3",
+        "nats://{}@b:2,nats://c:3",
+        "//{}@h:1,x:2",
+        "{}@[::1]:7000,[::1]:7001",
+        "nats://a:1,nats://{}@b:2",
+        "[::1]:1,//{}@h:1",
+    ];
+
+    const TWO_SLOTS: [&str; 4] = ["{}@a:1,{}@b:2", "nats://{}@a:1,nats://{}@b:2", "{}@a:1,nats://{}@b:2", "nats://{}@a:1,//{}@[::1]:2"];
+
+    /// A userinfo is every string over `K x : / @ , ? #` and carries the marker `K`, in one or two
+    /// places of a URL or a list. Neither function prints the marker outside a scheme token that
+    /// opens an element, whatever the userinfo holds: a comma, a `//`, a `scheme://`, an `@`, a
+    /// `?`; the userinfos that read as two URLs (`reads_as_two_urls`) are the one set left out. Planted breaks: the rule that makes an element holding no `@` unreadable ahead of any
+    /// later `@` removed; `report` ignoring its `unreadable` argument.
+    #[test]
+    fn no_userinfo_over_a_small_alphabet_prints_its_marker_outside_a_scheme() {
+        assert!(prints_the_marker("nats://h:4222,K:12") && prints_the_marker("redis://h/xK") && !prints_the_marker("K://[unreadable],h:4222"));
+        let singles: Vec<String> = strings(5).into_iter().filter(|user| !reads_as_two_urls(user)).collect();
+        let pairs: Vec<String> = strings(3).into_iter().filter(|user| !reads_as_two_urls(user)).collect();
+        let mut leaked = Vec::new();
+        for user in &singles {
+            for template in ONE_SLOT {
+                let text = template.replace("{}", user);
+                for reported in [setting_url(&text), setting_url_list(&text)] {
+                    if prints_the_marker(&reported) {
+                        leaked.push((text.clone(), reported));
+                    }
+                }
+            }
+        }
+        for first in &pairs {
+            for second in &pairs {
+                for template in TWO_SLOTS {
+                    let text = template.replacen("{}", first, 1).replacen("{}", second, 1);
+                    let reported = setting_url_list(&text);
+                    if prints_the_marker(&reported) {
+                        leaked.push((text, reported));
+                    }
+                }
+            }
+        }
+        assert!(leaked.is_empty(), "{} reports printed the marker, the first {:?}", leaked.len(), &leaked[..leaked.len().min(5)]);
+    }
+
+    /// The same enumeration against the list rule before the credentials rule: it prints the
+    /// marker for the shapes the ruling closes, so the oracle is strong enough to see them.
+    #[test]
+    fn the_previous_list_rule_prints_the_marker_the_enumeration_looks_for() {
+        for text in ["K:1,//x@broker1:9092", "K:1,nats://x@broker1:9092", "xK,//@h:1"] {
+            let reported = list_before_the_credentials_rule(text);
+            assert!(prints_the_marker(&reported), "{text} -> {reported}");
+            assert!(!prints_the_marker(&setting_url_list(text)), "{text} -> {}", setting_url_list(text));
+        }
+        let leaked = strings(4).iter().filter(|user| ONE_SLOT.iter().any(|t| prints_the_marker(&list_before_the_credentials_rule(&t.replace("{}", user))))).count();
+        assert!(leaked > 0);
     }
 }

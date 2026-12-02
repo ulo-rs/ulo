@@ -1932,6 +1932,18 @@ mod tests {
         assert_eq!(endpoint, "nats://[unreadable],h:4222");
     }
 
+    /// A password holding `,nats://` is split by the client into two servers, and the text before
+    /// it is the password's start, so a server before one holding an `@` is not reported. The cost
+    /// is the first server of a list where only a later one carries credentials. Planted break: the
+    /// list rule without the element-before-an-`@` clause.
+    #[test]
+    fn the_endpoint_reports_no_server_before_one_holding_an_at_sign() {
+        let endpoint = Link::endpoint(&Nats::url("nats://u:1234,nats://x@h:4222")).expect("an endpoint");
+        assert_eq!(endpoint, "nats://[unreadable],nats://h:4222");
+        let endpoint = Link::endpoint(&Nats::url("nats://a:4222,nats://u:p@b:4222")).expect("an endpoint");
+        assert_eq!(endpoint, "nats://[unreadable],nats://b:4222");
+    }
+
     /// A connect bound's message names an IPv6 server as `[host]:port`, as the url wrote it
     /// (F523). Planted break: the host written as `ServerAddr::host` answers it.
     #[test]
