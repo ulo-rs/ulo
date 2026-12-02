@@ -8,7 +8,7 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use serde::Serialize;
 use ulo::{AppHandle, BoxError, ExecutionRef, Ext, Extensions, Inputs, LookupError, Timer, Transport};
-use ulo_transport::{CallError, ExtractError, FromCall, IntoReply, IntoReplyError};
+use ulo_transport::{CallError, Details, ExtractError, FromCall, IntoReply, IntoReplyError};
 
 use crate::codec::Codec;
 use crate::frame::Data;
@@ -112,7 +112,9 @@ impl RpcCx {
 
     /// `value` encoded by the link's codec as the call's one `res`, as a handler returning a
     /// `Serialize` value is answered: what an error handler claiming an error answers with a value
-    /// of its own. `Reply::None` is the empty answer.
+    /// of its own. `Reply::None` is the empty answer. A value that writes raw bytes, `Bytes`,
+    /// `Some(Bytes)` or `BytesMut` among them, fails on a link whose codec is JSON, as a client's
+    /// request payload does.
     ///
     /// ```
     /// # use ulo::BoxError;
@@ -130,7 +132,7 @@ impl RpcCx {
     /// }
     /// ```
     pub fn reply<T: Serialize + ?Sized>(&self, value: &T) -> Result<Reply, IntoReplyError> {
-        self.codec().encode(value).map(Reply::One).map_err(IntoReplyError::new)
+        encode_reply(self.codec(), value).map(Reply::One)
     }
 
     /// `items` as the call's reply stream, as a handler returning a stream is answered: each `Ok`
@@ -156,9 +158,23 @@ impl RpcCx {
     {
         let codec = self.codec();
         let items: BoxStream<'static, Result<Data, BoxError>> = Box::pin(items.map(move |item| {
-            item.and_then(|value| codec.encode(&value).map_err(|err| BoxError::from(CallError::from(IntoReplyError::new(err)))))
+            item.and_then(|value| encode_reply(codec, &value).map_err(|err| BoxError::from(CallError::from(err))))
         }));
         Reply::Many(items)
+    }
+}
+
+/// `value` as a reply payload, refused where it writes raw bytes on a link whose codec carries none:
+/// the reply side of the client's check on a request payload. A handler declaring a binary reply is
+/// refused at `prepare` there; this catches one that answers raw bytes without declaring it.
+fn encode_reply<T: Serialize + ?Sized>(codec: Codec, value: &T) -> Result<Data, IntoReplyError> {
+    match codec.encode_checked(value) {
+        Ok((_, true)) if !codec.binary() => Err(IntoReplyError::new(
+            "the reply writes raw bytes, which a JSON link carries only as an array of numbers; set `.codec(Codec::Cbor)` on the link",
+        )
+        .with_details(Details::new().with(crate::dispatch::reason("binary_unsupported")))),
+        Ok((data, _)) => Ok(data),
+        Err(err) => Err(IntoReplyError::new(err)),
     }
 }
 

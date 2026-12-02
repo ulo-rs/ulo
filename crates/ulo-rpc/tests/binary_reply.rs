@@ -332,6 +332,47 @@ async fn a_vec_of_u8_reply_is_a_json_array_of_numbers() {
     app.stop().await;
 }
 
+/// A reply that writes raw bytes without declaring a binary reply, `Some(Bytes)` or a hand-written
+/// handler's `cx.reply(&bytes)`, mounts on a JSON link and fails its call `Internal`, where the
+/// server would otherwise send a JSON array of numbers.
+#[tokio::test]
+async fn an_undeclared_raw_bytes_reply_fails_its_call_on_a_json_link() {
+    fn undeclared(m: &mut ModuleDef<'_>) {
+        m.controller::<Ordinary>();
+        m.controller::<Undeclared>();
+    }
+    let app = start(undeclared, Codec::Json).await;
+    for pattern in ["ord.optional", "hand.undeclared"] {
+        let answer = tokio::time::timeout(PATIENCE, app.client.request::<_, serde_json::Value>(pattern, &())).await.expect("in time");
+        let error = answer.expect_err(pattern);
+        assert_eq!(error.kind(), ErrorKind::Internal, "{pattern}: {error:?}");
+        assert_eq!(error.reason(), Some("binary_unsupported"), "{pattern}: {error:?}");
+    }
+    app.stop().await;
+}
+
+struct Undeclared;
+
+impl Construct for Undeclared {
+    type Scope = Auto;
+
+    fn dependencies(d: &mut Dependencies) {
+        d.mark::<Self>();
+    }
+
+    async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> {
+        Ok(Undeclared)
+    }
+}
+
+impl Controller for Undeclared {}
+
+impl Handlers for Undeclared {
+    fn mount(m: &mut Mount<'_>) {
+        m.handler(HandlerSpec::<Rpc, _>::new("undeclared", RpcHandler::message(raw)).route("hand.undeclared"));
+    }
+}
+
 /// The call's error, `None` when it answers or is still waiting after `PATIENCE`.
 async fn refusal<T>(call: impl std::future::Future<Output = Result<T, ulo_rpc::RpcError>>) -> Option<ulo_rpc::RpcError> {
     tokio::time::timeout(PATIENCE, call).await.ok().and_then(Result::err)

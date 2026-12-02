@@ -11,6 +11,7 @@ use ulo::{AppHandle, BoxError, Closed, FailureReason, GuardRejected, LookupError
 
 use crate::details::Details;
 use crate::extract::ExtractError;
+use crate::reply::IntoReplyError;
 
 /// The transport-neutral kind of a failure, which each transport maps to its own status: HTTP
 /// status codes, gRPC canonical codes, the WebSocket and RPC envelope's `kind` string.
@@ -481,6 +482,9 @@ fn recognise<'e>(error: impl ByType<'e>, depth: usize) -> Option<CallError> {
     if error.get::<PanicRecovered>().is_some() {
         return Some(internal());
     }
+    if let Some(reply) = error.get::<IntoReplyError>() {
+        return Some(classified(reply));
+    }
     if error.get::<GuardRejected>().is_some() {
         return Some(CallError::new(ErrorKind::Forbidden, FORBIDDEN_MESSAGE));
     }
@@ -567,6 +571,20 @@ mod tests {
     }
 
     impl Error for Marker {}
+
+    /// A reply that cannot be encoded reaches the caller as `Internal` with the message withheld
+    /// and the details its transport attached, whether it arrives boxed or converted.
+    #[test]
+    fn a_reply_error_keeps_its_details_through_the_error_conversions() {
+        let details = Details::new().with(Detail::error_info("why", "domain", Default::default()));
+        let boxed = CallError::from_boxed(Box::new(IntoReplyError::new(Marker).with_details(details.clone())));
+        let converted = CallError::from(IntoReplyError::new(Marker).with_details(details.clone()));
+        for call in [boxed, converted] {
+            assert_eq!(call.kind(), ErrorKind::Internal);
+            assert_eq!(call.message(), "internal error");
+            assert_eq!(call.details(), &details);
+        }
+    }
 
     /// An error keeping `0` as its `source()`.
     #[derive(Debug)]
