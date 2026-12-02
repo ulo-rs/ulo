@@ -1,0 +1,10 @@
+# The public errors `scripts/error_variants.py` accepts without `#[non_exhaustive]` (DESIGN §10.2,
+# decision 76): an enumeration of one operation's outcomes that is closed by design, which a caller
+# matches in full and wants a compile error from when an outcome is added, and a struct with no
+# private field that has nothing to add. `allow <path>  # reason`; a line the scan does not need
+# fails the check. This is the one list.
+
+allow ulo::timer::Cut  # the two ends of a bound: it passed, or the clock's runtime refused to time it
+allow ulo::runtime::TaskEnd  # the three ends of a spawned task: it returned, was aborted or panicked
+allow ulo_transport::sync::ordered::TrySendError  # the two refusals of `try_send`, as std's `TrySendError` is closed
+allow ulo::error::EndStream  # a unit marker an error handler constructs, with nothing to add later (transports DESIGN §2.3)

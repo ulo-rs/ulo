@@ -183,11 +183,31 @@ pub(crate) fn resolve_bound(bound: Bound, kind: BoundKind, defaults: Option<&Def
 }
 
 /// What ended a [`timeout`] or an [`Expiry`] before its work: the bound passing on the clock, or
-/// the clock's runtime refusing to time it, having shut down.
+/// the clock's runtime refusing to time it, having shut down. An enumeration of one operation's
+/// outcomes, closed by design: a caller matches both arms. `Refused` is its
+/// [`source`](Error::source).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cut {
     Expired,
     Refused(Refused),
+}
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Cut::Expired => "the bound passed before the work ended",
+            Cut::Refused(_) => "the runtime refused to time the bound",
+        })
+    }
+}
+
+impl Error for Cut {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Cut::Expired => None,
+            Cut::Refused(refused) => Some(refused),
+        }
+    }
 }
 
 /// A bound's end on a [`Timer`]'s clock, ready with the [`Cut`] that ended it. The wait is asked
@@ -468,6 +488,16 @@ mod tests {
         let clock = Clock::refusing(Duration::ZERO);
         let out = block_on(timeout(&clock, SET, std::future::pending::<u8>()));
         assert_eq!(out, Err(Cut::Refused(Refused)));
+    }
+
+    #[test]
+    fn a_cut_is_an_error_whose_source_is_the_refusal() {
+        let expired: Box<dyn Error> = Cut::Expired.into();
+        assert!(expired.source().is_none());
+        let refused: Box<dyn Error> = Cut::Refused(Refused).into();
+        let source = refused.source().expect("a refused cut names the refusal");
+        assert_eq!(source.to_string(), Refused.to_string());
+        assert_ne!(expired.to_string(), refused.to_string());
     }
 
     /// The first tie: work pending when the refusal arrives and ready on the next poll keeps its
