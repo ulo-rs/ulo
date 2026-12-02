@@ -10,6 +10,9 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["ulo", "websocket", "conformance", "testing"]
 categories = ["development-tools::testing", "web-programming::websocket"]
+# The TLS close scenarios the server crates include by path in their own tests; they name crates
+# this crate does not depend on.
+exclude = ["support/"]
 
 [dependencies]
 ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }

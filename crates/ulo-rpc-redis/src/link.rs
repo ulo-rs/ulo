@@ -86,10 +86,16 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 /// failed reply's own call among them when that reply was not its last, whose replies fail the
 /// same way (`ulo_rpc::Link`, "A lost caller").
 ///
-/// Both readings hold where the server and the client reach one Redis node. In a Redis Cluster the
-/// count covers the clients connected to the publishing node alone while the message reaches
-/// subscribers on every node: a server and client reaching different nodes would see a delivered
-/// request answered `no_destination` and a waiting caller's calls cancelled.
+/// Both readings hold where the server and the client reach one Redis node. The count covers the
+/// subscribers connected to the node the publishing connection reached, while the message itself
+/// reaches subscribers on every node of a Redis Cluster and on every replica. A server and a client
+/// reaching different nodes, across a Cluster's nodes, through a replica read or after a failover
+/// behind one address moved either connection, would see a delivered request answered
+/// `no_destination` and a waiting caller's calls cancelled.
+///
+/// The MQTT link reads no lost caller, though its PUBACK reason 0x10 resembles this count: a broker
+/// may omit it, may answer it for a caller whose reply subscription has not reached the publishing
+/// node yet, and `rumqttc` keeps a published reply's packet id out of reach.
 pub struct Redis {
     pub(crate) url: String,
     pub(crate) codec: Codec,

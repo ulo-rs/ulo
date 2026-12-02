@@ -77,13 +77,37 @@ impl fmt::Display for Closed {
 
 impl std::error::Error for Closed {}
 
-/// Why [`Sender::try_send`] refused its item.
-#[derive(Debug, PartialEq, Eq)]
+/// Why [`Sender::try_send`] refused its item, which the variant hands back. An enumeration of one
+/// operation's outcomes, closed by design: a caller matches both arms.
+///
+/// `Debug` and `Display` print the variant and not the item, which is the caller's (DESIGN
+/// decision 74), so they hold for every `T`.
+#[derive(PartialEq, Eq)]
 pub enum TrySendError<T> {
     /// `bound` items are waiting for the receiver.
     Full(T),
     Closed(T),
 }
+
+impl<T> fmt::Debug for TrySendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            TrySendError::Full(_) => "Full(..)",
+            TrySendError::Closed(_) => "Closed(..)",
+        })
+    }
+}
+
+impl<T> fmt::Display for TrySendError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            TrySendError::Full(_) => "the queue is full",
+            TrySendError::Closed(_) => "the queue's receiver has gone",
+        })
+    }
+}
+
+impl<T> std::error::Error for TrySendError<T> {}
 
 /// The sending side; cheap to clone, every clone the same queue.
 pub struct Sender<T> {
@@ -286,14 +310,39 @@ impl<T> Drop for Receiver<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use super::channel;
+    use super::{TrySendError, channel};
 
     fn poll_once<F: Future>(fut: std::pin::Pin<&mut F>) -> Poll<F::Output> {
         fut.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// The item is the caller's, so neither rendering carries it, and neither needs `T` to print.
+    #[test]
+    fn a_refused_send_is_an_error_that_prints_no_item() {
+        struct Loud;
+        impl fmt::Debug for Loud {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("hunter2")
+            }
+        }
+        impl fmt::Display for Loud {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("hunter2")
+            }
+        }
+        for refusal in [TrySendError::Full(Loud), TrySendError::Closed(Loud)] {
+            let error: &dyn std::error::Error = &refusal;
+            assert!(!error.to_string().contains("hunter2"));
+            assert!(!format!("{refusal:?}").contains("hunter2"));
+            assert!(error.source().is_none());
+        }
+        assert_ne!(TrySendError::Full(1).to_string(), TrySendError::Closed(1).to_string());
+        assert_ne!(format!("{:?}", TrySendError::Full(1)), format!("{:?}", TrySendError::Closed(1)));
     }
 
     /// The race a bounded channel loses: a send waiting for room, then room freed for two, then a
