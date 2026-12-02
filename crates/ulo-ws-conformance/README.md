@@ -3,7 +3,7 @@
 The conformance suite every `ulo-ws` server runs. A server is what accepts the WebSocket
 connections of an app's gateways: `ulo-ws-hyper`'s standalone server, the HTTP server whose port
 the gateways share, a web framework an `Embed` adapter hosts the app in, or one written outside the
-`ulo` repository. One macro stamps the suite's 46 scenarios as `#[test]`s against the server: the
+`ulo` repository. One macro stamps the suite's 47 scenarios as `#[test]`s against the server: the
 upgrade handshake and each way it is refused, the Origin check, subprotocol and extension
 negotiation, the message envelope, the protocol's own rules (masking, reserved opcodes, control
 frames, fragments, the close echo), close codes by the kind of refusal, keep-alive pings and the lost
@@ -161,6 +161,20 @@ keeps the connection and answers the request behind it. A request that is no han
 the table refuses it without `Connection: close`, so a server that frames a body by
 `Content-Length` alone, as `community-ws` does, closes the connection after any request carrying
 `Transfer-Encoding` rather than read what follows as the next request.
+
+One scenario, `close_ends_the_stream_with_an_end_of_file`, holds a server to ending a connection it
+has closed. After a close handshake the server began, the client's stream reads `Ok(0)`, a clean end
+of stream. A stream read that fails with `UnexpectedEof`, which rustls reports for a TLS stream
+whose peer sent no `close_notify`, fails the scenario with a message naming `close_notify` and
+what the server must do: shut its transport down before dropping it. The check reaches
+`close_notify` only on a host whose `connect` speaks TLS, since `Host` names no TLS of its own and
+over plain TCP a dropped stream ends as a closed one does. Over plain TCP the scenario fails
+beyond `no_data_after_the_server_s_close` only on a read that fails at the end, a reset. One host in
+this repository runs the suite over TLS, `ulo-ws-hyper`'s `tests/conformance_tls.rs`, where this
+scenario reads the server's `close_notify`; `tests/tls_close.rs` in `ulo-ws-hyper`, `ulo-ws`,
+`ulo-http-axum`, `ulo-http-salvo` and `ulo-http-poem` hold it for every other server. `Switch::serve` does the shutdown, so a server that passes it the upgraded I/O
+needs nothing else, provided the I/O's close reaches its transport. The scenario cannot be named in
+`not_applicable`: it fails to compile.
 
 [`community-ws`](https://github.com/ulo-rs/ulo/tree/master/crates/ulo-codegen-tests/fixtures/community-ws)
 is a complete server written as a crate outside the workspace would write it, with its own accept

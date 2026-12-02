@@ -6,6 +6,8 @@
 //! itself, so it writes and reads bytes on the upgraded stream, and none passes on silence: each
 //! first reads the frame or the departure that shows the server acted.
 
+use std::io;
+
 use serde_json::{Value, json};
 use ulo_ws::DisconnectReason;
 
@@ -123,5 +125,34 @@ pub async fn no_data_after_close<H: Host>() {
     assert!(after.is_empty(), "frames after the server's Close: {:?}", shown(&after));
     let ends = app.probe.departures.at_least(app.timer(), 1, "the closed connection's `on_disconnect`").await;
     assert_eq!(ends, vec![("/echo".to_owned(), DisconnectReason::ServerClose { code: 1000 })]);
+    app.stop().await;
+}
+
+/// RFC 6455 §7.1.1: the server "MUST close the underlying TCP connection" after a close handshake,
+/// and over TLS (RFC 8446 §6.1) a sender closes its write side with a `close_notify` alert first.
+/// After a close handshake the server began, the host's stream reads a clean end of stream,
+/// `Ok(0)`. A server that drops a TLS stream without shutting it down sends no alert, and the
+/// client reads `UnexpectedEof`, rustls's report of a missing `close_notify`; a host whose
+/// `connect` speaks TLS is held to it, and one over plain TCP is held to a close that completes.
+pub async fn close_ends_the_stream_cleanly<H: Host>() {
+    let app = Served::<H>::start().await;
+    let mut raw = app.raw("/echo").await;
+    let message = json!({ "event": "leave", "id": 1 }).to_string();
+    raw.write(&client_frame(true, RawFrame::TEXT, message.as_bytes(), true)).await;
+    let close = raw.next_frame("the handler's Close").await;
+    assert_eq!(close.as_ref().and_then(RawFrame::close_code), Some(1000), "the server's Close: {:?}", close.as_ref().map(|frame| shown(std::slice::from_ref(frame))));
+    raw.write_unless_ended(&client_frame(true, RawFrame::CLOSE, &close_body(1000, ""), true)).await;
+    let ended = raw
+        .end_of_stream("the end of the stream after the server's Close: the server must shut its transport down, which sends `close_notify` over TLS")
+        .await;
+    if let Err(error) = &ended {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            panic!(
+                "the stream ended without `close_notify` ({error}): after a close handshake the server must shut its transport down, \
+                 awaiting `poll_close` or `poll_shutdown` on the upgraded I/O, before it drops it"
+            );
+        }
+        panic!("reading to the end of the stream after the server's Close failed: {error}");
+    }
     app.stop().await;
 }

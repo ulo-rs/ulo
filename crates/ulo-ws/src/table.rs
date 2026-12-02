@@ -52,8 +52,9 @@ use crate::rooms::Hub;
 use crate::transport::{Ws, WsConnect};
 
 /// How long `close` lets the connections end on their own, once the drain has begun, before it
-/// aborts them.
-const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+/// aborts them, and the most a connection's transport close may linger after its WebSocket has
+/// ended.
+pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The settings a gateway reads where its attribute leaves one unset: `WsModule`'s for the
 /// gateways on the HTTP server's port, a standalone server's for those on its own.

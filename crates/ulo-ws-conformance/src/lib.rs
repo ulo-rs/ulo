@@ -191,6 +191,17 @@ pub struct Serving {
 /// });
 /// ```
 ///
+/// `close_ends_the_stream_with_an_end_of_file` holds every server too: after a close handshake
+/// `Switch::serve` shuts the upgraded I/O down, and a server's I/O whose shutdown does not reach
+/// its transport sends no TLS `close_notify` and fails it. Naming it fails to compile as well:
+///
+/// ```compile_fail
+/// # struct SmolServer;
+/// ulo_ws_conformance::ws_conformance_suite!(SmolServer; not_applicable {
+///     close_ends_the_stream_with_an_end_of_file: "the server's I/O does not shut down",
+/// });
+/// ```
+///
 /// A scenario run on a host it does not apply to fails rather than passing, so a host leaving out
 /// a declaration it needs fails too; `cargo test -- --ignored` runs the declared ones, which then
 /// fail the same way.
@@ -218,6 +229,12 @@ macro_rules! ws_conformance_suite {
     };
     (@declarable handshake_refuses_content_length_beside_transfer_encoding) => {
         $crate::ws_conformance_suite!(@holds_every_server handshake_refuses_content_length_beside_transfer_encoding);
+    };
+    (@declarable close_ends_the_stream_with_an_end_of_file) => {
+        ::std::compile_error!(
+            "`close_ends_the_stream_with_an_end_of_file` holds every server and cannot be declared not applicable: \
+             `Switch::serve` shuts the upgraded I/O down after a close handshake, and the server's I/O must carry that shutdown to its transport"
+        );
     };
     (@declarable $scenario:ident) => {};
     (@holds_every_server $scenario:ident) => {
@@ -287,6 +304,7 @@ macro_rules! ws_conformance_suite {
             oversized_control_frame_closes_with_1002 => protocol::oversized_ping,
             fragments_reassemble_around_a_ping => protocol::fragments_around_a_ping,
             no_data_after_the_server_s_close => protocol::no_data_after_close,
+            close_ends_the_stream_with_an_end_of_file => protocol::close_ends_the_stream_cleanly,
             connect_guard_refusal_closes_with_3003 => close_codes::guard_refusal,
             connect_refusal_closes_by_kind => close_codes::by_kind,
             rate_limited_connect_closes_with_1013 => close_codes::rate_limited,

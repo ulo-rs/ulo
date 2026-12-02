@@ -4,6 +4,7 @@
 //! writes and reads frames byte for byte through [`Raw`], for a frame the library would refuse to
 //! send or would answer itself.
 
+use std::io;
 use std::sync::Arc;
 
 use async_tungstenite::WebSocketStream;
@@ -404,6 +405,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Raw<S> {
     pub(crate) async fn next_frame(&mut self, what: &str) -> Option<RawFrame> {
         let timer = Arc::clone(&self.timer);
         within(&*timer, what, read_frame(&mut self.stream)).await
+    }
+
+    /// How the stream ends: `Ok` at its end of stream, `Err` at a read that fails, an
+    /// `UnexpectedEof` from a TLS stream whose peer sent no `close_notify` among them. Bytes the
+    /// server still writes are read past, so a scenario about the end alone does not fail on them.
+    pub(crate) async fn end_of_stream(&mut self, what: &str) -> io::Result<()> {
+        let timer = Arc::clone(&self.timer);
+        within(&*timer, what, async {
+            let mut buffer = [0u8; 256];
+            loop {
+                if self.stream.read(&mut buffer).await? == 0 {
+                    return Ok(());
+                }
+            }
+        })
+        .await
     }
 
     /// Every frame the server writes until it ends the connection.

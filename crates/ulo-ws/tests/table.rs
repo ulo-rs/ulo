@@ -1089,8 +1089,15 @@ async fn a_connection_refused_after_its_101_closes_its_upgraded_io_before_droppi
 }
 
 /// The deadline tests' `pong_timeout`: the time a peer is given to answer the server's Close, and
-/// the transport's close with it.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// the transport's close with it. Shorter than [`CLOSE_GRACE`], so it is the bound that ends them.
+const CLOSE_WAIT: Duration = Duration::from_millis(200);
+
+/// The most a transport's close may linger once the WebSocket has ended, whatever `pong_timeout`
+/// allows: `ulo-ws`'s `CLOSE_GRACE`, the grace the table's close gives the connections.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
+/// A `pong_timeout` longer than [`CLOSE_GRACE`].
+const LONG_WAIT: Duration = Duration::from_secs(10);
 
 /// A connection to `path` whose transport's close never completes: the client's end, and what the
 /// I/O reports as the driver drops it.
@@ -1204,5 +1211,65 @@ async fn a_connection_ending_without_a_close_handshake_gives_its_transport_s_clo
     assert!(held >= CLOSE_WAIT && held < CLOSE_WAIT * 3 / 2, "the connection outlived the server's Close by {held:?}");
     assert!(at_drop.iter().all(|hook| matches!(hook, Hook::Connected(_))), "`on_disconnect` ran before the drop: {at_drop:?}");
     assert_eq!(disconnected(&app.hooks).await, DisconnectReason::ProtocolError);
+    app.stop().await;
+}
+
+/// Under `pong_timeout = Unbounded` a transport's close that never completes still ends at
+/// `CLOSE_GRACE`: a peer that stopped reading does not hold the socket until the app closes.
+#[tokio::test(start_paused = true)]
+async fn an_unbounded_pong_timeout_bounds_the_transport_s_close_at_the_close_grace() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::Unbounded)).await;
+    let (mut client, dropped) = ungated(&app, "/loose", |_| {}).await;
+    client.get_mut().write_all(&[0xC1, 0x80, 0, 0, 0, 0]).await.expect("the frame was written");
+    assert_eq!(server_close(&mut client).await, 1002, "the protocol error's Close");
+    let (held, at_drop) = held_after(tokio::time::Instant::now(), dropped).await;
+    assert!(held >= CLOSE_GRACE && held < CLOSE_GRACE * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    assert!(at_drop.iter().all(|hook| matches!(hook, Hook::Connected(_))), "`on_disconnect` ran before the drop: {at_drop:?}");
+    assert_eq!(disconnected(&app.hooks).await, DisconnectReason::ProtocolError);
+    app.stop().await;
+}
+
+/// A `pong_timeout` longer than `CLOSE_GRACE` gives a connection that ended with no close
+/// handshake the grace and no more.
+#[tokio::test(start_paused = true)]
+async fn a_long_pong_timeout_bounds_the_transport_s_close_at_the_close_grace() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(LONG_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/loose", |_| {}).await;
+    client.get_mut().write_all(&[0xC1, 0x80, 0, 0, 0, 0]).await.expect("the frame was written");
+    assert_eq!(server_close(&mut client).await, 1002, "the protocol error's Close");
+    let (held, _) = held_after(tokio::time::Instant::now(), dropped).await;
+    assert!(held >= CLOSE_GRACE && held < CLOSE_GRACE * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    app.stop().await;
+}
+
+/// The same bound on a connection whose peer answered the server's Close at once: what is left of
+/// a long close deadline does not extend the transport's close past `CLOSE_GRACE`.
+#[tokio::test(start_paused = true)]
+async fn a_long_close_deadline_leaves_the_transport_s_close_the_close_grace() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(LONG_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/plain", |_| {}).await;
+    client.send(Message::text(json!({ "event": "kick", "id": 1 }).to_string())).await.expect("the message was sent");
+    assert_eq!(server_close(&mut client).await, KICKED);
+    within("the client's answer", client.flush()).await.expect("the answer was written");
+    let (held, _) = held_after(tokio::time::Instant::now(), dropped).await;
+    assert!(held >= CLOSE_GRACE && held < CLOSE_GRACE * 3 / 2, "the connection outlived the client's answer by {held:?}");
+    app.stop().await;
+}
+
+/// The grace counts from the start of the transport's close, not from the server's Close: a peer
+/// answering 400 ms late under a long close deadline holds the connection for those 400 ms and
+/// then the whole grace.
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_under_a_long_close_deadline_gives_the_transport_s_close_the_whole_grace() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(LONG_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/plain", |_| {}).await;
+    client.send(Message::text(json!({ "event": "kick", "id": 1 }).to_string())).await.expect("the message was sent");
+    assert_eq!(server_close(&mut client).await, KICKED);
+    let closed = tokio::time::Instant::now();
+    let late = Duration::from_millis(400);
+    tokio::time::sleep(late).await;
+    within("the client's answer", client.flush()).await.expect("the answer was written");
+    let (held, _) = held_after(closed, dropped).await;
+    assert!(held >= late + CLOSE_GRACE && held < late + CLOSE_GRACE * 3 / 2, "the connection outlived the server's Close by {held:?}");
     app.stop().await;
 }

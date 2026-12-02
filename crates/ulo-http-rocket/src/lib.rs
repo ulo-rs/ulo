@@ -70,6 +70,15 @@
 //! which the adapter cannot detect, where every other host refuses it with 400. A version-dependent
 //! rule in the app, such as HTTP/1.0 closing the connection by default, reads HTTP/1.1 here too.
 //!
+//! A WebSocket closed over TLS ends with `close_notify` only if the upgraded I/O's shutdown reaches
+//! the TLS stream, and no test here runs rocket over TLS. rocket's `tls` feature needs rustls 0.21
+//! and tokio-rustls 0.24, which the workspace does not build (it holds rustls 0.23), and rocket
+//! 0.5.1 takes no listener from outside, so a test has no way to put its own TLS acceptor in front
+//! of the server. The shared driver shuts the upgraded stream down once the connection ends
+//! (transports DESIGN decision 351), and rocket's `IoStream::poll_shutdown` forwards that to the
+//! stream it wraps, as its source reads; whether a rocket server's TLS stream then sends the alert
+//! is unverified.
+//!
 //! Built-in forwards: `OriginalPath`, from `req.uri().path()`.
 
 mod convert;
