@@ -19,7 +19,7 @@ use tracing::{Event, Metadata, Subscriber};
 use ulo::Runtime;
 use ulo_rpc::{CallHeaders, Codec, Data, Frame, Link, Pattern, ReplyTo};
 use ulo_rpc_tcp::Tcp;
-use ulo_rpc_tcp_core::CUT_GRACE;
+use ulo_transport::CUT_GRACE;
 use ulo_runtime_tokio::Tokio;
 
 const HELD: &str = "dead_runtime.held";

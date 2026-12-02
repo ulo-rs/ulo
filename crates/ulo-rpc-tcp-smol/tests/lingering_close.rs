@@ -24,7 +24,7 @@ use ulo::{App, Bound, BoxFuture, Module, ModuleDef, ModuleIdentity, Runtime, Sig
 use ulo_conformance_support::ScriptedTimer;
 use ulo_rpc::{CallHeaders, Codec, Data, Frame, Link, Pattern, ReplyTo, RpcClient, RpcClientModule};
 use ulo_rpc_conformance::{Harness, OnSmol};
-use ulo_rpc_tcp_core::CUT_GRACE;
+use ulo_transport::CUT_GRACE;
 use ulo_rpc_tcp_smol::Tcp;
 
 const ECHO: &str = "lingering_close.echo";

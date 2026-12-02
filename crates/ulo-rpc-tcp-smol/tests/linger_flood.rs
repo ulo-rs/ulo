@@ -17,7 +17,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use ulo_conformance_support::starvation::{Flood, Probe, Starvation};
-use ulo_rpc_tcp_core::CUT_GRACE;
+use ulo_transport::CUT_GRACE;
 
 mod gated;
 

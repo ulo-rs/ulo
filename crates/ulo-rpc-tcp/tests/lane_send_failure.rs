@@ -26,7 +26,8 @@ use ulo::Runtime;
 use ulo_conformance_support::ScriptedTimer;
 use ulo_net::EndpointSpec;
 use ulo_rpc::{Codec, Frame, Outbound};
-use ulo_rpc_tcp_core::{CUT_GRACE, Core};
+use ulo_rpc_tcp_core::Core;
+use ulo_transport::CUT_GRACE;
 use ulo_runtime_tokio::Tokio;
 
 /// The frame whose read drops the reply lane, counted from one.
