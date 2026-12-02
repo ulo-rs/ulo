@@ -2,7 +2,8 @@
 //! message, a streamed reply and a classified failure answer what their attribute-written twins
 //! answer, with the same `HandlerInfo`; and the server refuses, naming the controller, a handler
 //! mounted with no pattern, with a pattern no broker accepts, an event declared streaming, and a
-//! binary payload on a JSON link.
+//! binary payload on a JSON link. HTTP metadata on a hand-written RPC spec, which the attribute
+//! refuses, compiles and changes nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +12,7 @@ use futures_util::{Stream, StreamExt, stream};
 use ulo::app::Bound as Listening;
 use ulo::scope::Auto;
 use ulo::{
-    App, AppHandle, BoxError, Construct, ConstructError, Controller, Dependencies, HandlerSpec, Handlers, Module,
+    App, AppHandle, BoxError, Construct, ConstructError, Controller, Dependencies, HandlerSpec, Handlers, Metadata, Module,
     ModuleDef, ModuleIdentity, Mount, Resolver, Shape, Signal, StartupError, TypeName, controller, handlers,
 };
 use ulo_rpc::{Bytes, CallError, Classify, ErrorKind, FromCall, Payload, PayloadKind, Reply, Rpc, RpcClient, RpcCx, RpcHandler};
@@ -241,7 +242,7 @@ async fn a_handler_mounted_with_no_pattern_is_refused_naming_its_controller() {
         m.controller::<Patternless>();
     })
     .await;
-    assert!(text.contains("Patternless::lost` is mounted for RPC with no pattern; `HandlerSpec::route` sets it"), "{text}");
+    assert!(text.contains("Patternless::lost` in Root is mounted for RPC with no pattern; `HandlerSpec::route` sets it"), "{text}");
 }
 
 #[tokio::test]
@@ -250,7 +251,7 @@ async fn a_pattern_holding_whitespace_is_refused_as_the_attribute_refuses_it() {
         m.controller::<Spaced>();
     })
     .await;
-    assert!(text.contains("Spaced::spaced` has the pattern `orders created`, and a pattern holds no whitespace or control character"), "{text}");
+    assert!(text.contains("Spaced::spaced` in Root has the pattern `orders created`, and a pattern holds no whitespace or control character"), "{text}");
 }
 
 #[tokio::test]
@@ -259,7 +260,7 @@ async fn an_event_declared_streaming_is_refused() {
         m.controller::<StreamedEvent>();
     })
     .await;
-    assert!(text.contains("StreamedEvent::noted` (pattern `orders.noted`) is an `#[event]` handler with a server-streaming shape"), "{text}");
+    assert!(text.contains("StreamedEvent::noted` in Root (pattern `orders.noted`) is an `#[event]` handler with a server-streaming shape"), "{text}");
 }
 
 #[tokio::test]
@@ -268,7 +269,7 @@ async fn a_binary_payload_on_a_json_link_is_refused() {
         m.controller::<Binary>();
     })
     .await;
-    assert!(text.contains("Binary::raw` (pattern `blobs.put`) takes a binary payload"), "{text}");
+    assert!(text.contains("Binary::raw` in Root (pattern `blobs.put`) takes a binary payload"), "{text}");
     assert!(text.contains("JSON codec cannot carry; set `.codec(Codec::Cbor)` on the link"), "the refusal names the codec that carries it: {text}");
 }
 
@@ -278,7 +279,7 @@ async fn an_empty_pattern_is_refused_as_the_attribute_refuses_it() {
         m.controller::<Blank>();
     })
     .await;
-    assert!(text.contains("Blank::blank` has the pattern ``, and a pattern is not empty"), "{text}");
+    assert!(text.contains("Blank::blank` in Root has the pattern ``, and a pattern is not empty"), "{text}");
 }
 
 #[tokio::test]
@@ -287,7 +288,7 @@ async fn a_pattern_holding_a_control_character_is_refused_as_the_attribute_refus
         m.controller::<Controlled>();
     })
     .await;
-    assert!(text.contains("Controlled::nul` has the pattern `orders\u{0}created`, and a pattern holds no whitespace or control character"), "{text}");
+    assert!(text.contains("Controlled::nul` in Root has the pattern `orders\u{0}created`, and a pattern holds no whitespace or control character"), "{text}");
 }
 
 #[controller]
@@ -305,6 +306,51 @@ async fn an_attribute_s_binary_payload_on_a_json_link_is_refused() {
         m.controller::<BinaryMacro>();
     })
     .await;
-    assert!(text.contains("BinaryMacro::put` (pattern `blobs.macro`) takes a binary payload"), "{text}");
+    assert!(text.contains("BinaryMacro::put` in Root (pattern `blobs.macro`) takes a binary payload"), "{text}");
     assert!(text.contains("JSON codec cannot carry; set `.codec(Codec::Cbor)` on the link"), "the refusal names the codec that carries it: {text}");
+}
+
+/// A spec carrying HTTP's `Timeout`, which `#[meta(..)]` on an RPC handler refuses at compile
+/// time: written by hand it compiles, and the RPC server reads no HTTP metadata.
+struct HttpTimed;
+
+impl Construct for HttpTimed {
+    type Scope = Auto;
+
+    fn dependencies(d: &mut Dependencies) {
+        d.mark::<Self>();
+    }
+
+    async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> {
+        Ok(HttpTimed)
+    }
+}
+
+async fn sum(cx: RpcCx) -> Result<Reply, BoxError> {
+    let Payload((a, b)) = <Payload<(i64, i64)> as FromCall<Rpc>>::from_call(&cx).await?;
+    Ok(cx.reply(&(a + b))?)
+}
+
+impl Controller for HttpTimed {}
+
+impl Handlers for HttpTimed {
+    fn mount(m: &mut Mount<'_>) {
+        let mut meta = Metadata::new();
+        meta.method(ulo_http::Timeout::after(Duration::ZERO));
+        m.handler(HandlerSpec::<Rpc, _>::new("sum", RpcHandler::message(sum)).route("t.sum").meta(meta));
+    }
+}
+
+#[tokio::test]
+async fn another_transport_s_metadata_on_a_hand_written_spec_is_read_by_nothing() {
+    let app = start(|m| {
+        m.controller::<HttpTimed>();
+    })
+    .await;
+    let sum = tokio::time::timeout(PATIENCE, app.client.request::<_, i64>("t.sum", &(2i64, 3i64))).await;
+    assert_eq!(sum.expect("in time").expect("an answer the zero timeout did not cancel"), 5);
+    let handlers = app.handle.handlers();
+    let [info] = &handlers[..] else { panic!("expected one handler, got {}", handlers.len()) };
+    assert_eq!(info.meta::<ulo_http::Timeout>(), Some(&ulo_http::Timeout::after(Duration::ZERO)), "the value is recorded as written");
+    app.stop().await;
 }

@@ -33,6 +33,13 @@ pub(crate) type HandlerFn = Arc<dyn Fn(HttpCx) -> BoxFuture<'static, Result<Resp
 /// [`CallError::from`](crate::CallError) first, as the attributes do, since a `BoxError` carries no
 /// kind of its own and renders as an internal error unclaimed.
 ///
+/// Written by hand, the handler states what the method attributes read off its signature: each
+/// `Path<T>` it reads through [`reads_path`](Self::reads_path), each `Host<T>` through
+/// [`reads_host`](Self::reads_host), and nothing refuses a call that reads one undeclared, which
+/// then goes unchecked against the route or the embedding. The route's syntax, which the
+/// attributes check at compile time, is checked when the server prepares. The costs every
+/// transport shares are on [`HandlerSpec`](ulo::HandlerSpec).
+///
 /// ```
 /// use ulo::scope::Auto;
 /// use ulo::{Construct, ConstructError, Controller, Dependencies, Handlers, HandlerSpec, Mount, Resolver};

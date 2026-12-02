@@ -19,6 +19,21 @@ use crate::transport::metadata::{MetaTier, Metadata};
 /// parameter's `FromCall::dependencies`. The wiring pass adds those reads to its roots as it adds
 /// an enhancer closure's, so a handler reading `Dep<RequestHead>` on an RPC controller, or a
 /// `Dep<Foo>` its module cannot see, fails at `wire()` rather than at the first call.
+///
+/// A spec written by hand, in a [`Handlers::mount`](crate::Handlers::mount) or a
+/// [`ModuleDef::controller_with`](crate::ModuleDef::controller_with) closure, gives up what a
+/// transport's attribute checks at compile time or fills in from the signature, and states it
+/// itself where it can:
+///
+/// | The attribute | Written by hand |
+/// | --- | --- |
+/// | declares each parameter's container reads, named after the parameter | [`dependencies`](Self::dependencies), with [`Dependencies::handler_param`] or [`Dependencies::param`]; a read left out is checked at the first call |
+/// | refuses two parameters that each consume the body, at compile time, naming both | a second body read fails that call |
+/// | refuses a `#[meta(..)]` value of another transport, at compile time | nothing reads such a value; see [`meta`](Self::meta) |
+/// | converts a returned error through `CallError` when it classifies itself | the call converts it, or it renders as an internal error |
+/// | builds a controller-level `value = ..` enhancer once for every handler | the mount builds it once into an `Arc` and passes a clone to each spec |
+///
+/// Each transport's handler value states the checks of its own the hand path gives up.
 pub struct HandlerSpec<T: Transport, H> {
     pub(crate) name: &'static str,
     pub(crate) handler: H,
@@ -57,6 +72,12 @@ impl<T: Transport, H: Send + Sync + 'static> HandlerSpec<T, H> {
         self
     }
 
+    /// The handler's declared metadata, both tiers, as [`HandlerInfo::meta`] reads it.
+    ///
+    /// A transport's `#[meta(..)]` refuses, at compile time, a value whose
+    /// [`TransportMetadata`](crate::TransportMetadata) names another transport than the handler's.
+    /// A spec written by hand has no such check: `Metadata` holds values of any type, so another
+    /// transport's value, HTTP's `Timeout` on an RPC handler, compiles and is read by nothing.
     pub fn meta(mut self, meta: Metadata) -> Self {
         self.meta = meta;
         self
@@ -74,6 +95,16 @@ impl<T: Transport, H: Send + Sync + 'static> HandlerSpec<T, H> {
         self
     }
 
+    /// What the call reads from the container, for the wiring pass. A handler written by hand
+    /// declares here every read its call makes, a parameter's through
+    /// [`Dependencies::handler_param`] or [`Dependencies::param`], and `wire()` then checks each
+    /// read as it checks a constructor's: a key no module binds, one the controller's module
+    /// cannot see, an execution input its transport does not seed.
+    ///
+    /// A read the call makes and the spec does not declare is not refused: a handler may look
+    /// anything up through its `ExecutionRef`, its controller among them. Undeclared, the
+    /// missing-binding and visibility checks move from `wire()` to the first call that makes the
+    /// read, which fails with the lookup's error.
     pub fn dependencies(mut self, dependencies: Dependencies) -> Self {
         self.dependencies = dependencies;
         self

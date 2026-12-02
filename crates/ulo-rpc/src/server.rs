@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use futures_util::{FutureExt, StreamExt};
-use ulo::{Bound, BoundAddr, BoxError, DrainToken, MountedHandler, Mounted, Shape, Spawn, Transport, TypeName};
+use ulo::{Bound, BoundAddr, BoxError, DrainToken, ModuleName, MountedHandler, Mounted, Shape, Spawn, Transport, TypeName};
 use ulo_transport::prepare::{Failure, Failures, Names, zero_bound, zero_count};
 use ulo_transport::{Admission, Count, ShedLog, TaskSet, Turns};
 use ulo_transport::sync::Watch;
@@ -202,6 +202,7 @@ impl<L: Link> ulo::Server for Server<L> {
             };
             if let Err(reason) = check_pattern(&pattern) {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!("{} has the pattern `{pattern}`, and {reason}", who.text(names))
                 }));
@@ -210,6 +211,7 @@ impl<L: Link> ulo::Server for Server<L> {
             let shape = handler.info().shape();
             if rpc.instances == Instances::Every && rpc.kind == Kind::Message {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!(
                         "{} (pattern `{pattern}`) is a request handler declared `every_instance`; a request reaches one instance, and only an event reaches every instance",
@@ -222,6 +224,7 @@ impl<L: Link> ulo::Server for Server<L> {
                 && let Some(reason) = capabilities.why_not_every_instance()
             {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!(
                         "{} (pattern `{pattern}`) is an event declared `every_instance`, which the {} link cannot deliver: {reason}",
@@ -232,6 +235,7 @@ impl<L: Link> ulo::Server for Server<L> {
             }
             if rpc.kind == Kind::Event && shape != Shape::Unary {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!(
                         "{} (pattern `{pattern}`) is an `#[event]` handler with a {} shape; an event is one payload answered by nothing",
@@ -242,6 +246,7 @@ impl<L: Link> ulo::Server for Server<L> {
             }
             if !capabilities.shapes.contains(&shape) {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!(
                         "{} (pattern `{pattern}`) is a {} handler, which the {} link does not carry",
@@ -253,6 +258,7 @@ impl<L: Link> ulo::Server for Server<L> {
             }
             if rpc.payload == PayloadKind::Binary && !capabilities.binary {
                 let pattern = Arc::clone(&pattern);
+                let who = who.clone();
                 failures.push(Failure::naming(vec![who.controller], move |names| {
                     format!(
                         "{} (pattern `{pattern}`) takes a binary payload, which the {} link's JSON codec cannot carry; \
@@ -523,20 +529,26 @@ fn subscriptions(routes: &HashMap<String, Route>) -> Vec<Subscription> {
     subscriptions
 }
 
-/// A handler as a `prepare` failure names it, `` `Invoices::create` ``.
-#[derive(Clone, Copy)]
+/// A handler as a `prepare` failure names it, `` `Invoices::create` in BillingModule ``: two
+/// registrations of one controller type, in two modules, can mount different handlers.
+#[derive(Clone)]
 struct Who {
     controller: TypeName,
+    module: ModuleName,
     name: &'static str,
 }
 
 impl Who {
     fn of(handler: &MountedHandler<Rpc>) -> Who {
-        Who { controller: handler.controller().key().type_name(), name: handler.name() }
+        Who {
+            controller: handler.controller().key().type_name(),
+            module: handler.info().module_name().clone(),
+            name: handler.name(),
+        }
     }
 
     fn text(&self, names: &Names<'_>) -> String {
-        format!("`{}::{}`", names.of(self.controller), self.name)
+        format!("`{}::{}` in {}", names.of(self.controller), self.name, self.module)
     }
 }
 

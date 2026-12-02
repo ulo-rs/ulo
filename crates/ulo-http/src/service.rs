@@ -676,6 +676,7 @@ fn interim_refused(status: StatusCode, tracking: &Tracking, config: &HttpConfig)
             status = status.as_u16(),
             route = &**route,
             handler = %format_args!("{}::{}", handler.controller(), handler.name()),
+            module = %handler.module_name(),
             "a handler answered with a 1xx status, which only an upgrade handler's 101 may be; answered 500"
         ),
         routing => tracing::error!(

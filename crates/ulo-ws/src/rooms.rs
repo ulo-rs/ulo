@@ -33,8 +33,9 @@ pub(crate) struct Hub {
     seq: AtomicU64,
     pub(crate) adapter: Arc<dyn BroadcastAdapter>,
     members: Mutex<HashMap<ConnId, Member>>,
-    /// Each prepared gateway's path under its controller's type, for `Rooms::gateway::<G>()`.
-    paths: Mutex<HashMap<TypeName, Arc<str>>>,
+    /// Each prepared gateway's path under its controller's type, for `Rooms::gateway::<G>()`: one
+    /// path per registration, two modules registering one gateway type serving it at two paths.
+    paths: Mutex<HashMap<TypeName, Vec<Arc<str>>>>,
     /// The delivery task, which reaches the hub through a `Weak` and is aborted when the hub
     /// drops: the hub owns it, and the task does not own the hub.
     delivery: Mutex<Option<TaskHandle>>,
@@ -70,12 +71,15 @@ impl Hub {
     pub(crate) fn record_gateways(&self, gateways: &[Arc<GatewayRuntime>]) {
         let mut paths = self.paths.lock().unwrap_or_else(PoisonError::into_inner);
         for gateway in gateways {
-            paths.insert(gateway.controller, Arc::clone(&gateway.path));
+            let recorded = paths.entry(gateway.controller).or_default();
+            if !recorded.contains(&gateway.path) {
+                recorded.push(Arc::clone(&gateway.path));
+            }
         }
     }
 
-    fn path_of(&self, controller: TypeName) -> Option<Arc<str>> {
-        self.paths.lock().unwrap_or_else(PoisonError::into_inner).get(&controller).cloned()
+    fn paths_of(&self, controller: TypeName) -> Vec<Arc<str>> {
+        self.paths.lock().unwrap_or_else(PoisonError::into_inner).get(&controller).cloned().unwrap_or_default()
     }
 
     pub(crate) fn register(&self, id: ConnId, gateway: Arc<GatewayRuntime>, outbound: Arc<Outbound>) {
@@ -202,52 +206,65 @@ pub struct Rooms {
 
 impl Rooms {
     /// The connections of gateway `G`, at its path with its controller's prefix once a server
-    /// has prepared it, at `G::settings().path` before that.
+    /// has prepared it, at `G::settings().path` before that. Every registration of `G` is
+    /// addressed: two modules registering one gateway type serve it at two paths, and a broadcast
+    /// reaches the connections of both.
     pub fn gateway<G: GatewayConfig>(&self) -> RoomsIn {
-        let path = self.hub.path_of(TypeName::of::<G>()).map_or_else(|| G::settings().path.into_owned(), |path| path.to_string());
-        RoomsIn { adapter: Arc::clone(&self.adapter), gateway: Some(path) }
+        let paths = self.hub.paths_of(TypeName::of::<G>());
+        let gateways = if paths.is_empty() {
+            vec![G::settings().path.into_owned()]
+        } else {
+            paths.iter().map(|path| path.to_string()).collect()
+        };
+        RoomsIn { adapter: Arc::clone(&self.adapter), gateways }
     }
 
     /// The connections of the gateways under `namespace`.
     pub fn namespace(&self, namespace: impl Into<String>) -> RoomsIn {
-        RoomsIn { adapter: Arc::clone(&self.adapter), gateway: Some(namespace.into()) }
+        RoomsIn { adapter: Arc::clone(&self.adapter), gateways: vec![namespace.into()] }
     }
 
     pub fn to_all(&self) -> Broadcast {
-        broadcast(&self.adapter, None, Audience::All)
+        broadcast(&self.adapter, &[], Audience::All)
     }
 
     pub fn to_room(&self, room: impl Into<String>) -> Broadcast {
-        broadcast(&self.adapter, None, Audience::Room(room.into()))
+        broadcast(&self.adapter, &[], Audience::Room(room.into()))
     }
 
     pub fn to_client(&self, id: ConnId) -> Broadcast {
-        broadcast(&self.adapter, None, Audience::Client(id))
+        broadcast(&self.adapter, &[], Audience::Client(id))
     }
 }
 
-fn broadcast(adapter: &Arc<dyn BroadcastAdapter>, gateway: Option<String>, audience: Audience) -> Broadcast {
-    Broadcast { adapter: Arc::clone(adapter), target: Target::new(gateway, audience, Vec::new()) }
+/// One target per gateway in `gateways`, or one addressing every gateway when it is empty.
+fn broadcast(adapter: &Arc<dyn BroadcastAdapter>, gateways: &[String], audience: Audience) -> Broadcast {
+    let targets = if gateways.is_empty() {
+        vec![Target::new(None, audience, Vec::new())]
+    } else {
+        gateways.iter().map(|gateway| Target::new(Some(gateway.clone()), audience.clone(), Vec::new())).collect()
+    };
+    Broadcast { adapter: Arc::clone(adapter), targets }
 }
 
 /// One gateway's or namespace's connections, from [`Rooms::gateway`] or [`Rooms::namespace`].
 #[derive(Clone)]
 pub struct RoomsIn {
     pub(crate) adapter: Arc<dyn BroadcastAdapter>,
-    pub(crate) gateway: Option<String>,
+    pub(crate) gateways: Vec<String>,
 }
 
 impl RoomsIn {
     pub fn to_all(&self) -> Broadcast {
-        broadcast(&self.adapter, self.gateway.clone(), Audience::All)
+        broadcast(&self.adapter, &self.gateways, Audience::All)
     }
 
     pub fn to_room(&self, room: impl Into<String>) -> Broadcast {
-        broadcast(&self.adapter, self.gateway.clone(), Audience::Room(room.into()))
+        broadcast(&self.adapter, &self.gateways, Audience::Room(room.into()))
     }
 
     pub fn to_client(&self, id: ConnId) -> Broadcast {
-        broadcast(&self.adapter, self.gateway.clone(), Audience::Client(id))
+        broadcast(&self.adapter, &self.gateways, Audience::Client(id))
     }
 }
 
@@ -256,13 +273,17 @@ impl RoomsIn {
 #[must_use = "a broadcast is sent by `emit`"]
 pub struct Broadcast {
     pub(crate) adapter: Arc<dyn BroadcastAdapter>,
-    pub(crate) target: crate::broadcast::Target,
+    /// One per gateway addressed: a gateway type registered by two modules is two paths.
+    pub(crate) targets: Vec<crate::broadcast::Target>,
 }
 
 impl Broadcast {
     /// Leaves `ids` out.
     pub fn except(mut self, ids: impl IntoIterator<Item = ConnId>) -> Self {
-        self.target.except.extend(ids);
+        let ids: Vec<ConnId> = ids.into_iter().collect();
+        for target in &mut self.targets {
+            target.except.extend(ids.iter().copied());
+        }
         self
     }
 
@@ -273,7 +294,10 @@ impl Broadcast {
     /// MessagePack form of its JSON value: a byte string arrives as an array of numbers.
     pub async fn emit<T: Serialize + ?Sized>(self, event: &str, data: &T) -> Result<(), BroadcastError> {
         let frame = envelope::broadcast(event, data).map_err(BroadcastError::new)?;
-        self.adapter.publish(self.target, frame).await.map_err(BroadcastError::new)
+        for target in self.targets {
+            self.adapter.publish(target, frame.clone()).await.map_err(BroadcastError::new)?;
+        }
+        Ok(())
     }
 }
 

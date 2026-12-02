@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{HeaderValue, Method};
-use ulo::{MetaTier, Metadata, MountedHandler, TypeName, Unreached};
+use ulo::{MetaTier, Metadata, ModuleName, MountedHandler, TypeName, Unreached};
 use ulo_transport::prepare::{Failure, Names};
 
 use crate::handler::{HandlerFn, HttpHandler};
@@ -138,6 +138,7 @@ impl Router {
             }
             let names: Vec<&str> = pattern.param_names().collect();
             for check in &http.path_checks {
+                let who = who.clone();
                 if let Err(reason) = (check.check)(&names) {
                     let (ty, pattern) = (check.ty, pattern.to_string());
                     errors.push(Failure::naming(vec![who.controller, ty], move |names| {
@@ -149,9 +150,9 @@ impl Router {
             if timeout == Some(Timeout::after(Duration::ZERO)) {
                 let handler = declared_on_method(info.metadata()).then_some(who.name);
                 let route = format!("`{} {pattern}`", http.method());
-                match zeros.iter_mut().find(|zero| zero.controller == who.controller && zero.handler == handler) {
+                match zeros.iter_mut().find(|zero| zero.controller == who.controller && zero.module == who.module && zero.handler == handler) {
                     Some(zero) => zero.routes.push(route),
-                    None => zeros.push(ZeroTimeout { controller: who.controller, handler, routes: vec![route] }),
+                    None => zeros.push(ZeroTimeout { controller: who.controller, module: who.module.clone(), handler, routes: vec![route] }),
                 }
             }
             let route = if mount.is_empty() { Arc::clone(&pattern.raw) } else { Arc::from(Pattern::join(mount, &pattern.raw)) };
@@ -167,7 +168,7 @@ impl Router {
             let method = http.method().clone();
             match groups.iter_mut().find(|group| group.pattern.conflicts(&pattern)) {
                 Some(group) if group.pattern.raw != pattern.raw => {
-                    let other = group.targets[0].2;
+                    let other = group.targets[0].2.clone();
                     let (taken, pattern) = (group.pattern.to_string(), pattern.to_string());
                     errors.push(Failure::naming(vec![other.controller, who.controller], move |names| {
                         format!(
@@ -179,7 +180,7 @@ impl Router {
                 }
                 Some(group) => match group.targets.iter().find(|(existing, _, _)| *existing == method) {
                     Some((_, _, other)) => {
-                        let (other, pattern) = (*other, pattern.to_string());
+                        let (other, pattern) = (other.clone(), pattern.to_string());
                         errors.push(Failure::naming(vec![other.controller, who.controller], move |names| {
                             format!("{} and {} both answer `{method} {pattern}`", other.text(names), who.text(names))
                         }));
@@ -268,20 +269,26 @@ struct Group {
     targets: Vec<(Method, Arc<RouteTarget>, Who)>,
 }
 
-/// A handler as a route-table failure names it, `` `Users::list` ``.
-#[derive(Clone, Copy)]
+/// A handler as a route-table failure names it, `` `Users::list` in UsersModule ``: two
+/// registrations of one controller type, in two modules, can mount different handlers.
+#[derive(Clone)]
 struct Who {
     controller: TypeName,
+    module: ModuleName,
     name: &'static str,
 }
 
 impl Who {
     fn of(handler: &MountedHandler<Http>) -> Who {
-        Who { controller: handler.controller().key().type_name(), name: handler.name() }
+        Who {
+            controller: handler.controller().key().type_name(),
+            module: handler.info().module_name().clone(),
+            name: handler.name(),
+        }
     }
 
     fn text(&self, names: &Names) -> String {
-        format!("`{}::{}`", names.of(self.controller), self.name)
+        format!("`{}::{}` in {}", names.of(self.controller), self.name, self.module)
     }
 }
 
@@ -289,6 +296,7 @@ impl Who {
 /// order: one failure per declaration, however many routes it reaches.
 struct ZeroTimeout {
     controller: TypeName,
+    module: ModuleName,
     /// The handler declaring it, `None` for the `#[handlers]` impl.
     handler: Option<&'static str>,
     routes: Vec<String>,
@@ -296,12 +304,12 @@ struct ZeroTimeout {
 
 impl ZeroTimeout {
     fn failure(self) -> Failure {
-        let ZeroTimeout { controller, handler, routes } = self;
+        let ZeroTimeout { controller, module, handler, routes } = self;
         let routes = routes.join(", ");
         Failure::naming(vec![controller], move |names| {
             let declared = match handler {
-                Some(name) => format!("on the handler {}", Who { controller, name }.text(names)),
-                None => format!("on the `#[handlers]` impl of `{}`", names.of(controller)),
+                Some(name) => format!("on the handler {}", Who { controller, module: module.clone(), name }.text(names)),
+                None => format!("on the `#[handlers]` impl of `{}` in {module}", names.of(controller)),
             };
             format!(
                 "`#[meta(Timeout(..))]` {declared} would cancel every request on {routes}; write `Timeout::OFF` to turn the \

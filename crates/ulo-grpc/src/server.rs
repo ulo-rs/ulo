@@ -10,7 +10,7 @@ use std::time::Duration;
 use hyper::body::Incoming;
 use hyper::server::conn::http2;
 use tonic_health::ServingStatus;
-use ulo::{Bound, BoundAddr, BoxError, DrainToken, Mounted, Shape, Transport, TypeName, Unreached};
+use ulo::{Bound, BoundAddr, BoxError, DrainToken, ModuleName, Mounted, Shape, Transport, TypeName, Unreached};
 use tonic::server::NamedService;
 use tonic_health::pb::health_server::HealthServer;
 use tonic_health::server::HealthService;
@@ -307,16 +307,18 @@ fn check_inherited(endpoints: &[Endpoint], failures: &mut Failures) {
     }
 }
 
-/// A handler as a path-table failure names it, `` `UsersGrpc::get_user` ``.
-#[derive(Clone, Copy)]
+/// A handler as a path-table failure names it, `` `UsersGrpc::get_user` in UsersModule ``: two
+/// registrations of one controller type, in two modules, can mount different handlers.
+#[derive(Clone)]
 struct Who {
     controller: TypeName,
+    module: ModuleName,
     name: &'static str,
 }
 
 impl Who {
     fn text(&self, names: &Names<'_>) -> String {
-        format!("`{}::{}`", names.of(self.controller), self.name)
+        format!("`{}::{}` in {}", names.of(self.controller), self.name, self.module)
     }
 }
 
@@ -325,7 +327,11 @@ impl Who {
 fn routes(mounted: &Mounted<'_, Grpc>, stage: &Stage<Grpc>, failures: &mut Failures) -> HashMap<&'static str, Arc<Route>> {
     let mut routes: HashMap<&'static str, (Arc<Route>, Who)> = HashMap::new();
     for handler in mounted.handlers() {
-        let who = Who { controller: handler.controller().key().type_name(), name: handler.name() };
+        let who = Who {
+            controller: handler.controller().key().type_name(),
+            module: handler.info().module_name().clone(),
+            name: handler.name(),
+        };
         let Some(grpc) = handler.handler::<GrpcHandler>() else {
             failures.push(Failure::naming(vec![who.controller], move |names| {
                 format!("{} is mounted for gRPC with a handler value that is not a `ulo_grpc::GrpcHandler`", who.text(names))
@@ -341,7 +347,7 @@ fn routes(mounted: &Mounted<'_, Grpc>, stage: &Stage<Grpc>, failures: &mut Failu
             let (shape, path, served) = (info.shape(), grpc.path, grpc.shape);
             failures.push(Failure::naming(vec![who.controller], move |names| {
                 format!(
-                    "{}'s spec reports {reported} and a {} shape, and its method marker names `{path}`, a {} method; \
+                    "the spec of {} reports {reported} and a {} shape, and its method marker names `{path}`, a {} method; \
                      `GrpcHandler::spec` writes both from the marker",
                     who.text(names),
                     shape_name(shape),
@@ -351,7 +357,7 @@ fn routes(mounted: &Mounted<'_, Grpc>, stage: &Stage<Grpc>, failures: &mut Failu
             continue;
         }
         if let Some((_, other)) = routes.get(grpc.path) {
-            let (other, path) = (*other, grpc.path);
+            let (other, path) = (other.clone(), grpc.path);
             failures.push(Failure::naming(vec![other.controller, who.controller], move |names| {
                 format!("{} and {} both answer `{path}`", other.text(names), who.text(names))
             }));

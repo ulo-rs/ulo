@@ -663,10 +663,11 @@ impl<A: Embed> Embedded<A> {
             for reader in mounted.handlers_reading::<ClientAddr>() {
                 let controller = reader.handler().controller().key().type_name();
                 let handler = reader.handler().name();
+                let module = reader.handler().info().module_name().clone();
                 let transport = reader.transport();
                 let steps = reader.steps().to_vec();
                 failures.push(Failure::naming(vec![controller, transport, input], move |names| {
-                    let head = format!("{}::{handler} ({})", names.of(controller), names.of(transport));
+                    let head = format!("{}::{handler} in {module} ({})", names.of(controller), names.of(transport));
                     let path: Vec<String> = std::iter::once(head).chain(steps.iter().cloned()).collect();
                     let input = names.of(input);
                     format!(
@@ -748,6 +749,7 @@ impl<A: Embed> Embedded<A> {
                 let elsewhere: Vec<Site> = of_type.map(|(_, _, supply)| supply.location).collect();
                 let controller = target.handler.controller().key().type_name();
                 let handler = target.handler.name();
+                let module = target.handler.info().module_name().clone();
                 let (method, pattern) = (method.clone(), Arc::clone(&target.pattern));
                 failures.push(Failure::naming(vec![controller, ty], move |names| {
                     let name = names.of(ty);
@@ -758,7 +760,7 @@ impl<A: Embed> Embedded<A> {
                         format!("{} {entries} not cover `{pattern}`, so it does not reach this route", declared(&name, &elsewhere))
                     };
                     format!(
-                        "`{}::{handler}` on `{method} {pattern}` reads `Host<{name}>`, and the {host} embedding is declared \
+                        "`{}::{handler}` in {module} on `{method} {pattern}` reads `Host<{name}>`, and the {host} embedding is declared \
                          without `host_extensions` ({reason}): {why}",
                         names.of(controller),
                     )

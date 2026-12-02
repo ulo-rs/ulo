@@ -326,7 +326,7 @@ async fn a_route_whose_static_segment_holds_a_backslash_is_refused_when_the_app_
         panic!("expected StartupError::Configure, got {error}");
     };
     assert_eq!(errors.len(), 1, "{error}");
-    let expected = "`Unreachable::encoded`: the route `/files/a%5Cb` can never match: its static segment `a%5Cb` holds a `\\`, raw or as \
+    let expected = "`Unreachable::encoded` in UnreachableRoot: the route `/files/a%5Cb` can never match: its static segment `a%5Cb` holds a `\\`, raw or as \
                     `%5C`, and a request path holding one is refused with 400 before routing";
     assert!(error.to_string().contains(expected), "{expected}\n{error}");
 }
