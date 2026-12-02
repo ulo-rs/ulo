@@ -154,7 +154,10 @@ Four scenarios hold a server to refusing a handshake for its head: one with no `
 left unanswered. `GatewayTable::handshake` refuses all four itself, with `Connection: close` on the
 refusal. A server written over it hands it the header lines as the client sent them and closes the
 connection once that refusal is written. These four hold every server: naming one in
-`not_applicable` fails to compile. A request that is no handshake is the server's own to frame:
+`not_applicable` fails to compile. The scenarios speak HTTP/1.1 and say nothing of HTTP/1.0: a
+refusal carries the request's version, so a hyper server closes an HTTP/1.0 `keep-alive`
+connection after it, and a host that builds its response without that version, salvo and rocket,
+keeps the connection and answers the request behind it. A request that is no handshake is the server's own to frame:
 the table refuses it without `Connection: close`, so a server that frames a body by
 `Content-Length` alone, as `community-ws` does, closes the connection after any request carrying
 `Transfer-Encoding` rather than read what follows as the next request.

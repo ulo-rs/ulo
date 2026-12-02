@@ -173,7 +173,8 @@ transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
 - **Without macros:** every macro expands to calls on a public value API, so an application can be
   written without them (example 14).
 - **Testing:** `TestApp` builds the production module graph with parts replaced (example 13).
-- `ulo-rpc-kafka` builds librdkafka and needs a C toolchain.
+- `ulo-rpc-kafka` builds librdkafka and needs a C toolchain. Its `tls` feature adds OpenSSL, which
+  `ssl://` brokers and the SCRAM mechanisms of `Kafka::sasl` need.
 
 ## Where to go next
 
