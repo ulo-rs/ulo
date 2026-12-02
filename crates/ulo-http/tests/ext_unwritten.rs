@@ -1,6 +1,7 @@
 //! A handler parameter `Ext<T>` whose extension nothing wrote earlier in the execution answers 500
-//! and is logged: at `warn` the first time for each handler and parameter type in the process, at
-//! `debug` after, naming the parameter's type and the extension's. A `Dep<T>` whose execution-scoped
+//! and is logged: at `warn` the first time for each handler, module registering its controller and
+//! parameter type in the process, at `debug` after, naming the parameter's type, the extension's
+//! and the module. A `Dep<T>` whose execution-scoped
 //! construction reads the unwritten extension is logged the same way. An `Option<Ext<T>>` reads the
 //! absence as `None` and logs nothing.
 //!
@@ -19,7 +20,7 @@ use o1_support::{Call, start};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata};
-use ulo::{Dep, Ext, ModuleDef, controller, handlers};
+use ulo::{Dep, Ext, Module, ModuleDef, ModuleIdentity, controller, handlers};
 
 struct Session;
 struct CurrentUser;
@@ -53,6 +54,21 @@ impl Pages {
 fn register(m: &mut ModuleDef<'_>) {
     m.controller::<Pages>();
     m.execution(|_session: Ext<Session>| async move { CurrentUser });
+    m.import(Mirror);
+}
+
+/// A second registration of `Pages`, under `/mirror`.
+struct Mirror;
+
+impl Module for Mirror {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.controller::<Pages>().at("/mirror");
+        m.execution(|_session: Ext<Session>| async move { CurrentUser });
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -70,6 +86,7 @@ async fn an_unwritten_extension_answers_500_and_warns_once_per_handler_then_debu
     assert_eq!(lines.len(), 1, "one event for the miss: {lines:?}");
     assert!(lines[0].starts_with("WARN nothing wrote the extension this handler parameter reads earlier in the execution"), "{lines:?}");
     assert!(lines[0].contains("handler=Pages::inbox"), "the warn names the handler: {lines:?}");
+    assert!(lines[0].contains("module=Root"), "the warn names the module registering the controller: {lines:?}");
     assert!(lines[0].contains("route=/inbox"), "the warn names the route: {lines:?}");
     assert!(lines[0].contains(&format!("extension={}", type_name::<Session>())), "the warn names the extension: {lines:?}");
 
@@ -86,6 +103,15 @@ async fn an_unwritten_extension_answers_500_and_warns_once_per_handler_then_debu
     let lines = unwritten(&capture.take());
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("WARN ") && lines[0].contains("handler=Pages::outbox"), "another handler warns once of its own: {lines:?}");
+
+    let mirrored = app.send(Call::get("/mirror/inbox")).await;
+    assert_eq!(mirrored.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", mirrored.text());
+    let lines = unwritten(&capture.take());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("WARN ") && lines[0].contains("handler=Pages::inbox") && lines[0].contains("module=Mirror"),
+        "the same handler registered by another module warns once of its own: {lines:?}"
+    );
 
     let dependency = app.send(Call::get("/me")).await;
     assert_eq!(dependency.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", dependency.text());

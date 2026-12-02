@@ -128,6 +128,28 @@ async fn configured_paths_are_the_paths_served_with_slashes_normalised_and_the_d
 }
 
 #[tokio::test]
+async fn the_handler_listing_names_each_probe_at_its_configured_path_in_the_health_module() {
+    let mut root = Root::new();
+    root.http = HealthHttp::new().live_path("alive/").ready_path("/up").started_path("/boot/status");
+    let app = start(root).await;
+    // Controller, name, route, prefix and module, as a routes dump reads them.
+    type Listed = (String, &'static str, Option<String>, Option<String>, String);
+    let listed: Vec<Listed> = app
+        .handle
+        .handlers()
+        .iter()
+        .map(|info| {
+            let route = info.route().map(str::to_owned);
+            let prefix = info.prefix().map(str::to_owned);
+            (info.controller().to_string(), info.name(), route, prefix, info.module_name().to_string())
+        })
+        .collect();
+    let probe = |name, path: &str| ("Probes".to_owned(), name, Some(path.to_owned()), None, "HealthHttp".to_owned());
+    assert_eq!(listed, [probe("live", "/alive"), probe("ready", "/up"), probe("started", "/boot/status")]);
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn a_probe_answers_get_and_head_alone() {
     let app = start(Root::new()).await;
     let head = app.send(Method::HEAD, "/health/ready").await;

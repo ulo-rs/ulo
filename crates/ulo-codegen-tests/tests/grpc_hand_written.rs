@@ -421,7 +421,7 @@ async fn a_spec_reporting_another_route_than_its_marker_is_refused_naming_both()
     .await;
     assert!(
         text.contains(
-            "Rerouted::add`'s spec reports the route `/codegen.v1.Counter/Plus` and a unary shape, and its method marker \
+            "the spec of `Rerouted::add` in Root reports the route `/codegen.v1.Counter/Plus` and a unary shape, and its method marker \
              names `/codegen.v1.Counter/Add`, a unary method"
         ),
         "{text}"
@@ -436,7 +436,7 @@ async fn a_spec_reporting_another_shape_than_its_marker_is_refused_naming_both()
     .await;
     assert!(
         text.contains(
-            "Reshaped::count`'s spec reports the route `/codegen.v1.Counter/Count` and a unary shape, and its method \
+            "the spec of `Reshaped::count` in Root reports the route `/codegen.v1.Counter/Count` and a unary shape, and its method \
              marker names `/codegen.v1.Counter/Count`, a server-streaming method"
         ),
         "{text}"
@@ -451,7 +451,7 @@ async fn a_spec_with_no_route_is_refused_naming_the_marker_s_path() {
     .await;
     assert!(
         text.contains(
-            "Routeless::add`'s spec reports no route and a unary shape, and its method marker names \
+            "the spec of `Routeless::add` in Root reports no route and a unary shape, and its method marker names \
              `/codegen.v1.Counter/Add`, a unary method"
         ),
         "{text}"
@@ -467,7 +467,7 @@ async fn a_spec_with_no_shape_for_a_streaming_marker_is_refused_naming_both() {
     .await;
     assert!(
         text.contains(
-            "Shapeless::count`'s spec reports the route `/codegen.v1.Counter/Count` and a unary shape, and its method \
+            "the spec of `Shapeless::count` in Root reports the route `/codegen.v1.Counter/Count` and a unary shape, and its method \
              marker names `/codegen.v1.Counter/Count`, a server-streaming method"
         ),
         "{text}"
@@ -480,5 +480,5 @@ async fn a_handler_value_that_is_not_a_grpc_handler_is_refused_naming_its_contro
         m.controller::<Unmarked>();
     })
     .await;
-    assert!(text.contains("Unmarked::lost` is mounted for gRPC with a handler value that is not a `ulo_grpc::GrpcHandler`"), "{text}");
+    assert!(text.contains("Unmarked::lost` in Root is mounted for gRPC with a handler value that is not a `ulo_grpc::GrpcHandler`"), "{text}");
 }

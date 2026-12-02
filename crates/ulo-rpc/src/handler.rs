@@ -45,6 +45,12 @@ pub(crate) enum Kind {
 /// error that classifies itself is converted with [`CallError::from`](crate::CallError) first, as
 /// the attributes do, since a `BoxError` carries no kind of its own.
 ///
+/// Written by hand, the handler states what the attributes read off its signature's types: the
+/// shape on the spec, set from an `Inbound<T>` parameter and a stream reply, and the payload kind
+/// through [`payload`](Self::payload), set from a `Payload<Bytes>`. A shape that does not match
+/// the reply is refused per call rather than at compile time. The costs every transport shares are
+/// on [`HandlerSpec`](ulo::HandlerSpec).
+///
 /// ```
 /// use ulo::scope::Auto;
 /// use ulo::{BoxError, Construct, ConstructError, Controller, Dependencies, Handlers, HandlerSpec, Mount, Resolver};

@@ -101,6 +101,9 @@ async fn a_host_s_refusals_name_the_reasons_it_declared() {
     {
         assert!(text.contains(capability) && text.contains(reason), "the refusal of the {capability} read names `{reason}`: {text}");
     }
+    for handler in ["Peer::peer in Root (Http)", "`Peer::tenant` in Root on `GET /tenant` reads `Host<"] {
+        assert!(text.contains(handler), "each refusal names the handler and the module registering it, {handler}: {text}");
+    }
 }
 
 /// A backend whose `h2c` follows how it was built.

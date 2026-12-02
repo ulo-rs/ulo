@@ -1,13 +1,17 @@
 error[E0277]: `Checkout` is not a controller with handlers
- --> tests/ui/controller_without_handlers.rs:6:1
-  |
-6 | #[controller]
-  | ^^^^^^^^^^^^^ a controller is declared with `#[controller]`, and its handlers with `#[handlers]`
-  |
+  --> tests/ui/controller_without_handlers.rs:10:25
+   |
+10 | #[module(controllers = [Checkout])]
+   |                         ^^^^^^^^ a controller is declared with `#[controller]`, and its handlers with `#[handlers]`
+   |
 help: the trait `Handlers` is not implemented for `Checkout`
- --> tests/ui/controller_without_handlers.rs:7:1
-  |
-7 | struct Checkout;
-  | ^^^^^^^^^^^^^^^
-  = note: `#[handlers]` on the impl block holding `Checkout`'s handlers writes its `Handlers` impl, and `#[controller]` on `Checkout`, in place of `#[injectable]` where that is written, its `Controller` mark; a controller written by hand implements both, declaring its handlers in `ulo::Handlers::mount`
-  = note: this error originates in the attribute macro `controller` (in Nightly builds, run with -Z macro-backtrace for more info)
+  --> tests/ui/controller_without_handlers.rs:8:1
+   |
+ 8 | struct Checkout;
+   | ^^^^^^^^^^^^^^^
+   = note: `#[handlers]` on the impl block holding `Checkout`'s handlers writes its `Handlers` impl, and `#[controller]` on `Checkout`, in place of `#[injectable]` where that is written, its `Controller` mark; a controller written by hand implements both, declaring its handlers in `ulo::Handlers::mount`, or a module mounts its handlers with `m.controller_with::<Checkout>(|mount| ..)`
+note: required by a bound in `ModuleDef::<'a>::controller`
+  --> $WORKSPACE/crates/ulo/src/module/def.rs
+   |
+   |     pub fn controller<C: Handlers>(&mut self) -> ControllerHandle<'_> {
+   |                          ^^^^^^^^ required by this bound in `ModuleDef::<'a>::controller`

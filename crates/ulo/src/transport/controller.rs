@@ -19,9 +19,10 @@ use crate::transport::{AnyErrorHandler, AnyGuard, AnyInterceptor, Transport};
 use crate::type_name::TypeName;
 
 /// The mark of a dispatch target: a `Construct` type a transport reaches through the handlers
-/// its [`Handlers`] impl declares, one per transport route, message pattern, gRPC method or
-/// WebSocket event. The trait has no methods; what a controller mounts is [`Handlers::mount`],
-/// and `Handlers: Controller`.
+/// its registration mounts, one per transport route, message pattern, gRPC method or WebSocket
+/// event. The trait has no methods; a registration mounts [`Handlers::mount`], or the closure
+/// passed to [`ModuleDef::controller_with`](crate::ModuleDef::controller_with), and
+/// `Handlers: Controller`.
 ///
 /// The trait is what makes a type a controller. `#[handlers]` refuses a type that does not
 /// implement it, and a controller bound as a provider is refused: by `#[module]`'s `providers` at
@@ -34,8 +35,11 @@ use crate::type_name::TypeName;
 /// a generic type whose `Controller` impl covers some instantiations only, which the macros'
 /// probe reads as unmarked where the type is generic.
 ///
-/// `#[controller]` writes the impl. A controller written by hand implements `Construct`, this
-/// trait and [`Handlers`], and calls `d.mark::<Self>()` in its `dependencies`.
+/// `#[controller]` writes the impl. A controller written by hand implements `Construct` and this
+/// trait, and calls `d.mark::<Self>()` in its `dependencies`. Its handlers are mounted by its
+/// [`Handlers`] impl, which [`ModuleDef::controller`](crate::ModuleDef::controller) and
+/// `#[module]`'s `controllers` require, or by the closure a module passes to
+/// [`ModuleDef::controller_with`](crate::ModuleDef::controller_with), which requires none.
 ///
 /// A controller takes part in the container like any binding. With `Auto` scope it is a
 /// singleton if nothing below it needs an execution and is built per call otherwise.
@@ -54,14 +58,17 @@ pub trait Controller: Construct {}
 /// block. A controller that mounts its handlers by hand, a WebSocket gateway implementing
 /// `Gateway` among them, implements it itself, `<Self as Gateway>::mount(m)` for a gateway.
 ///
-/// `#[controller]` writes `impl Controller for Self where Self: Handlers`, so a `#[controller]`
-/// type with no `Handlers` impl fails to compile at the attribute.
+/// A `#[controller]` type with no `Handlers` impl compiles, and is refused where a module lists it
+/// under `controllers` or passes it to `ModuleDef::controller`: registering a controller there
+/// with nothing to mount is the mistake. `ModuleDef::controller_with` takes the mount as a
+/// closure and needs no `Handlers` impl.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a controller with handlers",
     label = "a controller is declared with `#[controller]`, and its handlers with `#[handlers]`",
     note = "`#[handlers]` on the impl block holding `{Self}`'s handlers writes its `Handlers` impl, and `#[controller]` on \
             `{Self}`, in place of `#[injectable]` where that is written, its `Controller` mark; a controller written by \
-            hand implements both, declaring its handlers in `ulo::Handlers::mount`"
+            hand implements both, declaring its handlers in `ulo::Handlers::mount`, or a module mounts its handlers \
+            with `m.controller_with::<{Self}>(|mount| ..)`"
 )]
 pub trait Handlers: Controller {
     fn mount(m: &mut Mount<'_>);
@@ -220,9 +227,9 @@ pub struct ControllerHandle<'m> {
 
 impl ControllerHandle<'_> {
     /// A prefix applied to every route and gateway path of this controller, read from
-    /// configuration at registration: a GraphQL or health endpoint mounted where the application
-    /// says (transports DESIGN §2.5, X3). The core stores it on each handler's [`HandlerInfo`];
-    /// the transport joins it to the route by its own path rules.
+    /// configuration at registration: a GraphQL endpoint mounted where the application says
+    /// (transports DESIGN §2.5, X3). The core stores it on each handler's [`HandlerInfo`]; the
+    /// transport joins it to the route by its own path rules.
     ///
     /// Only a transport whose [`Transport::READS_PREFIX`] is `true` joins it, HTTP and WebSocket
     /// among the shipped ones, so `wire()` refuses a prefix on a controller none of whose
@@ -233,13 +240,17 @@ impl ControllerHandle<'_> {
     }
 }
 
-/// A controller as its module registered it: the binding, the mount function the wiring pass
-/// calls, and the prefix `.at(..)` set with where it was set.
+/// What a controller registration mounts: `<C as Handlers>::mount` for `ModuleDef::controller`,
+/// the registration's closure for `ModuleDef::controller_with`.
+pub(crate) type MountFn = Arc<dyn Fn(&mut Mount<'_>) + Send + Sync>;
+
+/// A controller as its module registered it: the binding, the mount the wiring pass calls, and
+/// the prefix `.at(..)` set with where it was set.
 #[derive(Clone)]
 pub(crate) struct ControllerRecord {
     /// Index into the module node's `bindings`.
     pub(crate) binding: usize,
-    pub(crate) mount: fn(&mut Mount<'_>),
+    pub(crate) mount: MountFn,
     pub(crate) prefix: Option<(Cow<'static, str>, &'static Location<'static>)>,
 }
 

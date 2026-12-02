@@ -48,13 +48,14 @@ pub fn injectable(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// nothing below it needs an execution, and built per call otherwise. It takes no route prefix;
 /// the module mounts a controller under one with `m.controller::<T>().at(prefix)`.
 ///
-/// It also writes `impl ulo::Controller`, the mark that makes a type a controller, holding where
-/// the type implements `ulo::Handlers`, the impl `#[handlers]` writes, so a `#[controller]` type
-/// with no handler impl fails to compile here. `#[module]` accepts under `controllers` only a
-/// type implementing `Handlers` and refuses a `Controller` under `providers`, and `wire()` refuses
-/// a controller registered as a provider. A WebSocket gateway is a controller and takes
-/// `#[controller]` too. A `#[controller]` type whose handlers are mounted by hand, a gateway
-/// implementing `Gateway` among them, implements `Handlers` itself.
+/// It also writes `impl ulo::Controller`, the mark that makes a type a controller. `#[module]`
+/// accepts under `controllers` only a type implementing `ulo::Handlers`, the impl `#[handlers]`
+/// writes, so a `#[controller]` type with no handler impl is refused at that entry, and refuses
+/// a `Controller` under `providers`; `wire()` refuses a controller registered as a provider. A
+/// WebSocket gateway is a controller and takes `#[controller]` too. A `#[controller]` type whose
+/// handlers are mounted by hand implements `Handlers` itself, a gateway implementing `Gateway`
+/// among them, or is registered with `m.controller_with::<T>(|mount| ..)`, whose closure mounts
+/// them in place of a `Handlers` impl.
 ///
 /// Rust resolves the attribute's path, and any path that reaches it is accepted, a re-export or
 /// a renamed dependency's name among them. The code it writes names `::ulo`: a crate depending on

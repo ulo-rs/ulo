@@ -289,7 +289,7 @@ async fn a_message_handler_with_no_gateway_not_a_ws_handler_or_spelling_cancel_i
     let Err(error) = refused else { panic!("listen() accepted message handlers no gateway reaches") };
     assert!(matches!(error, StartupError::Configure(_)), "{error}");
     let text = error.to_string();
-    assert!(text.contains("Gatewayless::echo` is mounted for WebSocket on a controller that mounted no gateway"), "{text}");
+    assert!(text.contains("Gatewayless::echo` in Root is mounted for WebSocket on a controller that mounted no gateway"), "{text}");
     assert!(text.contains("its message handler `five` is mounted with a handler value that is not a `ulo_ws::WsHandler`"), "{text}");
     assert!(text.contains("`cancel` is the envelope's reserved event, and a handler spells it"), "{text}");
 }

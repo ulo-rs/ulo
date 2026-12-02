@@ -4,7 +4,7 @@
 
 use std::future::Future;
 
-use ulo::{App, AppBuilder, Connected, Shape, StartupError, WiringError, injectable, module};
+use ulo::{App, AppBuilder, Connected, Shape, StartupError, WiringError, controller, handlers, injectable, module};
 use ulo_runtime_tokio::Tokio;
 
 const INVOICE: &str = "invoice for ada registered with hashed:secret";
@@ -61,6 +61,29 @@ fn refusal(builder: AppBuilder, key: &str, consumer: &str, module: &str) {
 fn both_spellings_refuse_a_read_of_a_private_binding_the_same_way() {
     refusal(App::builder(MacroSnoopingModule), "PasswordHasher", "Snooper (field `_hasher`)", "MacroSnoopingModule");
     refusal(App::builder(ex_14_without_macros::SnoopingModule), "PasswordHasher", "Snooper (field `_hasher`)", "SnoopingModule");
+}
+
+#[controller]
+struct PeekController;
+
+#[handlers]
+impl PeekController {
+    #[ulo_http::get("/peek")]
+    fn peek(&self, hasher: ulo::Dep<ex_06_modules::PasswordHasher>) -> String {
+        hasher.hash("peek")
+    }
+}
+
+#[module(imports = [ex_06_modules::UsersModule], controllers = [PeekController])]
+struct MacroPeekingModule;
+
+/// A handler parameter's read is checked at `wire()` in both spellings: the hand-written handler
+/// declares it on its `HandlerSpec`, as the attribute does.
+#[test]
+fn both_spellings_refuse_a_handler_s_read_of_a_private_binding_the_same_way() {
+    let consumer = "PeekController::peek (param `hasher`)";
+    refusal(App::builder(MacroPeekingModule), "PasswordHasher", consumer, "MacroPeekingModule");
+    refusal(App::builder(ex_14_without_macros::PeekingModule), "PasswordHasher", consumer, "PeekingModule");
 }
 
 /// What `GET /` answers, and the handler the app reports for it, field by field.

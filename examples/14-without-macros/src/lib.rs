@@ -1,5 +1,6 @@
 //! Example 06 without a macro: `Construct` by hand for the providers and the controller,
-//! `Controller` as its mark, `Handlers::mount` for its route, `Module::register` for the modules.
+//! `Controller` as its mark, `Handlers::mount` for its route, `Module::register` for the modules,
+//! and a handler that declares what it reads from the container.
 
 use ulo::scope::Auto;
 use ulo::{
@@ -108,6 +109,41 @@ async fn open(cx: HttpCx) -> Result<Response, BoxError> {
     Ok(controller.open().into_reply(&cx)?)
 }
 
+/// A controller whose handler reads a binding `UsersModule` does not export.
+pub struct PeekController;
+
+impl Construct for PeekController {
+    type Scope = Auto;
+
+    fn dependencies(d: &mut Dependencies) {
+        d.mark::<Self>();
+    }
+
+    async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> {
+        Ok(PeekController)
+    }
+}
+
+impl Controller for PeekController {}
+
+/// What `#[ulo_http::get("/peek")]` writes for `fn peek(&self, hasher: Dep<PasswordHasher>)`: the
+/// call reads the parameter, and the spec declares that read under the parameter's name, so
+/// `wire()` checks it as it checks a constructor's. Without `.dependencies(..)` the app would wire
+/// and the read would fail at the first call.
+impl Handlers for PeekController {
+    fn mount(m: &mut Mount<'_>) {
+        let mut reads = Dependencies::default();
+        reads.param::<Dep<PasswordHasher>>("hasher");
+        let handler = HttpHandler::new(Method::GET, peek);
+        m.handler(HandlerSpec::<Http, _>::new("peek", handler).route("/peek").dependencies(reads));
+    }
+}
+
+async fn peek(cx: HttpCx) -> Result<Response, BoxError> {
+    let hasher = cx.exec().get::<PasswordHasher>().await?;
+    Ok(hasher.hash("peek").into_reply(&cx)?)
+}
+
 /// Reads a binding `UsersModule` does not export.
 pub struct Snooper {
     _hasher: Dep<PasswordHasher>,
@@ -175,6 +211,19 @@ impl Module for SnoopingModule {
     fn register(&self, m: &mut ModuleDef<'_>) {
         m.import(UsersModule);
         m.provide::<Snooper>();
+    }
+}
+
+pub struct PeekingModule;
+
+impl Module for PeekingModule {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.import(UsersModule);
+        m.controller::<PeekController>();
     }
 }
 

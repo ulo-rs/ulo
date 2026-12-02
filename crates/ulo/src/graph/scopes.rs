@@ -264,6 +264,7 @@ pub(crate) fn closure_scopes(graph: &mut Graph, declared: &Declared, errors: &mu
                                 closure.position,
                                 graph.handler_name(handler)
                             ),
+                            module: graph.module_name(handler.module),
                             transport: handler.decl.transport,
                             role: closure.role,
                             path,
@@ -391,6 +392,7 @@ pub(crate) fn check_inputs(graph: &Graph, errors: &mut Vec<WiringError>) {
             let Some(&seeder) = decl.seeders.first() else { continue };
             errors.push(WiringError::InputNotSeeded {
                 handler: graph.handler_name(handler),
+                module: graph.module_name(handler.module),
                 transport: handler.decl.transport,
                 input: read.input.name(BindingKind::Single),
                 seeder,

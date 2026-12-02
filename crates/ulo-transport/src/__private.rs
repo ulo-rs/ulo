@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
 
-use ulo::__private::{HandlerParam, handler_param};
 use ulo::{BoxError, Dep, Dependencies, ExecutionRef, FromContainer, Transport};
 
 use crate::error::{CallError, ErrorKind};
@@ -33,10 +32,12 @@ pub enum ViaContainer {}
 pub trait Param<T: Transport, M>: Sized + Send + 'static {
     const CONSUMES_BODY: bool;
 
-    /// What the parameter reads from the container, for the wiring pass, every read labelled
-    /// `param`: a wiring report prints ``param `name` `` for a parameter the signature names and
-    /// `param #n` for a destructuring pattern, `n` its position in the signature.
-    fn dependencies(d: &mut Dependencies, param: HandlerParam);
+    /// What the parameter reads from the container, for the wiring pass. The generated code runs
+    /// it inside `Dependencies::handler_param`, or `ulo::__private::handler_param_at` for a
+    /// destructuring pattern, which label every read after the parameter: a wiring report prints
+    /// ``param `name` `` for a parameter the signature names and `param #n` for a pattern, `n` its
+    /// position in the signature.
+    fn dependencies(d: &mut Dependencies);
 
     /// The parameter, or the failure for the error handlers: a `CallError` of the
     /// `ExtractError`'s kind, holding it as its source (transports DESIGN §2.2).
@@ -54,8 +55,8 @@ pub trait Param<T: Transport, M>: Sized + Send + 'static {
 impl<T: Transport, P: FromCall<T>> Param<T, ViaCall> for P {
     const CONSUMES_BODY: bool = P::CONSUMES_BODY;
 
-    fn dependencies(d: &mut Dependencies, param: HandlerParam) {
-        handler_param(d, param, P::dependencies);
+    fn dependencies(d: &mut Dependencies) {
+        P::dependencies(d);
     }
 
     // `manual_async_fn` asks for the `async fn` the comment above rules out.
@@ -73,10 +74,8 @@ where
 {
     const CONSUMES_BODY: bool = false;
 
-    fn dependencies(d: &mut Dependencies, param: HandlerParam) {
-        handler_param(d, param, |d| {
-            d.add::<S>();
-        });
+    fn dependencies(d: &mut Dependencies) {
+        d.add::<S>();
     }
 
     // `manual_async_fn` asks for the `async fn` the comment above rules out.

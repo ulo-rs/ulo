@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use http::{HeaderMap, StatusCode};
 use ulo::{
-    AppHandle, BoxError, BoxFuture, Bound, Construct, EnhancerSpec, ExecOptions, Execution, ExecutionRef, ModuleRef, Mount,
-    MountedHandler, TypeName, Unreached,
+    AppHandle, BoxError, BoxFuture, Bound, Construct, EnhancerSpec, ExecOptions, Execution, ExecutionRef, ModuleName, ModuleRef,
+    Mount, MountedHandler, TypeName, Unreached,
 };
 use ulo_transport::prepare::{Failure, Failures, Names, zero_bound, zero_count};
 use ulo_transport::{CallError, Count, Detail, Details, ErrorKind};
@@ -815,7 +815,9 @@ impl GatewayRuntime {
 }
 
 /// The gateways served on `port`: each connect handler mounted under `WsConnect` whose settings
-/// name `port`, paired by controller with the message handlers mounted under `Ws`. Refused, each
+/// name `port`, paired with the message handlers mounted under `Ws` by its controller
+/// registration, the controller type and its module, since two modules can each register one
+/// gateway type. Refused, each
 /// as one failure: a path not starting with `/`, two gateways on one path, the event field `id`
 /// or `data`, an event spelling the reserved `cancel`, two handlers for one event, message
 /// handlers on a hand-written gateway, a message handler whose value is not a `WsHandler` or
@@ -838,8 +840,9 @@ pub(crate) fn build_table(
             continue;
         }
         let controller = connect.controller().key().type_name();
+        let module = connect.info().module_name().clone();
         let path = join_path(connect.info().prefix(), &settings.path);
-        let refusal = |text: String| gateway_failure(controller, path.clone(), text);
+        let refusal = |text: String| gateway_failure(controller, module.clone(), path.clone(), text);
         if !path.starts_with('/') {
             failures.push(refusal("a gateway path starts with `/`".to_owned()));
         }
@@ -853,7 +856,7 @@ pub(crate) fn build_table(
             failures.push(refusal(text));
         }
         let mut events: HashMap<String, Event> = HashMap::new();
-        for mounted in messages.iter().filter(|mounted| mounted.controller() == connect.controller()) {
+        for mounted in messages.iter().filter(|mounted| same_registration(mounted, connect)) {
             let Some(ws) = mounted.handler::<WsHandler>() else {
                 failures.push(refusal(format!(
                     "its message handler `{}` is mounted with a handler value that is not a `ulo_ws::WsHandler`",
@@ -890,9 +893,14 @@ pub(crate) fn build_table(
         }
         if let Some(taken) = table.iter().find(|taken| same_path(&taken.path, &path)) {
             let first = taken.controller;
+            let first_module = taken.connect.info().module_name().clone();
             let shown = path.clone();
             failures.push(Failure::naming(vec![first, controller], move |names: &Names<'_>| {
-                format!("two gateways on the path `{shown}`: `{}` and `{}`", names.of(first), names.of(controller))
+                format!(
+                    "two gateways on the path `{shown}`: `{}` in {first_module} and `{}` in {module}",
+                    names.of(first),
+                    names.of(controller)
+                )
             }));
             continue;
         }
@@ -912,18 +920,25 @@ pub(crate) fn build_table(
     // A message handler reaches a call only through its controller's connect handler, which
     // `Mount::once::<G>(<G as GatewayConfig>::mount_gateway)` mounts; one whose controller mounted
     // none would be listed by `AppHandle::handlers` and never run.
-    for mounted in messages.iter().filter(|mounted| !connects.iter().any(|connect| connect.controller() == mounted.controller())) {
+    for mounted in messages.iter().filter(|mounted| !connects.iter().any(|connect| same_registration(mounted, connect))) {
         let controller = mounted.controller().key().type_name();
+        let module = mounted.info().module_name().clone();
         let name = mounted.name();
         failures.push(Failure::naming(vec![controller], move |names: &Names<'_>| {
             format!(
-                "`{}::{name}` is mounted for WebSocket on a controller that mounted no gateway; \
+                "`{}::{name}` in {module} is mounted for WebSocket on a controller that mounted no gateway; \
                  `m.once::<G>(<G as GatewayConfig>::mount_gateway)` mounts it",
                 names.of(controller)
             )
         }));
     }
     table
+}
+
+/// Whether a message handler and a connect handler come from one controller registration: one
+/// controller type registered by one module.
+fn same_registration(message: &MountedHandler<Ws>, connect: &MountedHandler<WsConnect>) -> bool {
+    message.controller() == connect.controller() && message.info().module() == connect.info().module()
 }
 
 /// The zero refusals of a server's or a module's defaults, and each `origins` entry that is not an
@@ -982,8 +997,10 @@ fn zero_settings(settings: &GatewaySettings) -> Vec<String> {
     texts
 }
 
-fn gateway_failure(controller: TypeName, path: String, text: String) -> Failure {
-    Failure::naming(vec![controller], move |names: &Names<'_>| format!("gateway `{}` at `{path}`: {text}", names.of(controller)))
+fn gateway_failure(controller: TypeName, module: ModuleName, path: String, text: String) -> Failure {
+    Failure::naming(vec![controller], move |names: &Names<'_>| {
+        format!("gateway `{}` in {module} at `{path}`: {text}", names.of(controller))
+    })
 }
 
 /// `path` under the controller's `.at(prefix)`, joined as `ulo_http` joins a route to its prefix:

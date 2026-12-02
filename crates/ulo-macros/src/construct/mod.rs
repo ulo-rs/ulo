@@ -1,7 +1,6 @@
 //! `#[injectable]` and `#[controller]`: the struct form, whose fields are injection points, and
 //! the impl form, whose constructor's parameters are injection points. Both write a `Construct`
-//! impl (§4, §5); `#[controller]` also writes `impl Controller`, the mark of a controller, which
-//! holds where the type's `Handlers` impl does.
+//! impl (§4, §5); `#[controller]` also writes `impl Controller`, the mark of a controller.
 
 mod args;
 mod impl_form;
@@ -33,21 +32,19 @@ impl Kind {
     }
 
     /// On a controller, the mark `impl Controller for Self`, which has no methods: a module
-    /// mounts the `Handlers` impl `#[handlers]` writes. Nothing on an injectable.
+    /// mounts the `Handlers` impl `#[handlers]` writes, or a closure through
+    /// `ModuleDef::controller_with`. Nothing on an injectable.
     ///
-    /// The impl holds where `Self: Handlers` holds. For a concrete type with no `Handlers` impl
-    /// that bound is false where it is written, so the type fails to compile at `#[controller]`,
-    /// naming `#[handlers]`, whether or not a module registers it. A generic controller whose
-    /// `#[handlers]` impl is bounded more narrowly than the struct is a controller for each type
-    /// that impl covers, and registers as one for those types.
+    /// The impl carries the type's own bounds and no other, so a `#[controller]` type with no
+    /// `Handlers` impl compiles. `ModuleDef::controller`, which `#[module]`'s `controllers`
+    /// lowers to, requires `Handlers`, and refuses such a type at the registration naming
+    /// `#[handlers]`.
     pub(crate) fn mark(self, self_ty: &syn::Type, generics: &syn::Generics) -> TokenStream {
         if self == Kind::Injectable {
             return TokenStream::new();
         }
         let ulo = ulo();
-        let (impl_generics, _, _) = generics.split_for_impl();
-        let mut where_clause = generics.where_clause.clone().unwrap_or_else(|| syn::parse_quote!(where));
-        where_clause.predicates.push(syn::parse_quote!(#self_ty: #ulo::Handlers));
+        let (impl_generics, _, where_clause) = generics.split_for_impl();
         quote! {
             impl #impl_generics #ulo::Controller for #self_ty #where_clause {}
         }
