@@ -16,7 +16,19 @@
 //! bound wait in their topics rather than being refused; the drain pauses and commits; an
 //! `ssl://` broker entry selects `security.protocol=SSL` under the `tls` feature. A broker entry
 //! is `[scheme://]host:port` ([`Kafka::brokers`]) and any other is refused, one holding `@`
-//! included: the broker list takes no credentials and the link sets no SASL option.
+//! included: the broker list takes no credentials, which [`Kafka::sasl`] does.
+//!
+//! [`Kafka::sasl`] logs in with `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` ([`SaslMechanism`]) on
+//! every client the link creates, `security.protocol` being `sasl_ssl` over `ssl://` brokers and
+//! `sasl_plaintext` over the rest. Under `sasl_plaintext` the password of `PLAIN` crosses the
+//! network in clear. The SCRAM mechanisms need librdkafka built with OpenSSL, which the `tls`
+//! feature does, and are refused without it, naming the feature. The user and the password print
+//! nowhere: the user is held as a `Secret` beside the password. A rejected login fails no call
+//! with its reason: a server's `bind` ends as [`ConnectTimedOut`] at [`Kafka::connect_within`], and
+//! a client's connect, which that bound does not cover, as the admin client's `OperationTimedOut`
+//! after a minute. The reason reaches the application only as librdkafka's `SASL authentication
+//! error`, logged at `error` through the `log` crate. None of the three holds the user or the
+//! password.
 //!
 //! Each pattern is its topic's name, so a pattern Kafka names no topic, over 249 bytes or holding a
 //! character other than an ASCII letter, a digit, `.`, `_` or `-`, or `.` or `..` alone, is refused:
@@ -66,5 +78,5 @@
 
 mod link;
 
-pub use link::Kafka;
+pub use link::{Kafka, SaslMechanism};
 pub use ulo_rpc::ConnectTimedOut;
