@@ -613,7 +613,11 @@ impl Switch {
     /// until the connection ends, as a task on the app's runtime that the table's drain and close
     /// reach. The connection runs the connection phase unless the handshake ran it: the connect
     /// guards, then a slot under `max_connections` (closing with 1013, no hook having run, when
-    /// none is free), then `OnConnect`. It then reads messages until it closes, and
+    /// none is free), then `OnConnect`. It then reads messages until it closes. Once the WebSocket
+    /// has ended, served or refused after the 101, the driver closes the upgraded stream through
+    /// its `poll_close`, which over TLS sends `close_notify`, and drops it when that close
+    /// completes or when what is left of the close handshake's `pong_timeout` has passed, a whole
+    /// `pong_timeout` for a connection that ended with no close handshake under way. Then
     /// `on_disconnect` runs for a connection whose `OnConnect` ran.
     ///
     /// `upgraded` may resolve only once the 101 has been written, as hyper's upgrade does; a
@@ -719,7 +723,7 @@ fn refusal(refused: ConnectRefused, answers: &HandshakeAnswers) -> Refusal {
 }
 
 /// The connection after its 101: the connection phase unless the handshake ran it, the read
-/// loop, then `on_disconnect` for a connection whose `OnConnect` ran.
+/// loop, the transport's close, then `on_disconnect` for a connection whose `OnConnect` ran.
 async fn run<Io, U>(
     accept: Accept,
     head: Arc<Parts>,
@@ -750,19 +754,49 @@ async fn run<Io, U>(
         Decided::Admitted(admitted) => admitted,
         Decided::Later => match connect(&accept, head, peer, protocol).await {
             Connected::Admitted(admitted) => admitted,
-            Connected::Full => return refuse_refused(&mut ws, &accept, &ConnectRefused::over_capacity()).await,
-            Connected::Refused(refused) => return refuse_refused(&mut ws, &accept, &refused).await,
+            Connected::Full => return refuse_refused(ws, &accept, &ConnectRefused::over_capacity()).await,
+            Connected::Refused(refused) => return refuse_refused(ws, &accept, &refused).await,
         },
     };
-    let why = serve(ws, &admitted, &accept).await;
+    let (why, deadline) = serve(&mut ws, &admitted, &accept).await;
+    shut(ws, deadline, &accept).await;
     admitted.end(&accept, why).await;
 }
 
-async fn refuse_refused<Io>(ws: &mut WebSocketStream<Io>, accept: &Accept, refused: &ConnectRefused)
+async fn refuse_refused<Io>(mut ws: WebSocketStream<Io>, accept: &Accept, refused: &ConnectRefused)
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    refuse(ws, accept, refused.close_code().get(), refused.reason()).await;
+    let deadline = refuse(&mut ws, accept, refused.close_code().get(), refused.reason()).await;
+    shut(ws, deadline, accept).await;
+}
+
+/// The transport's close under the WebSocket, once the WebSocket has ended: `poll_close` on the
+/// upgraded I/O, which a TLS stream answers by sending `close_notify` before it shuts the TCP
+/// connection's write half, so the peer reads the end of the stream and not a truncation. Dropped
+/// without it, the stream closes the socket with no `close_notify`.
+///
+/// It waits under `deadline`, what is left of the close handshake's wait for the peer's Close, and
+/// for at most `pong_timeout` on a connection that ended without one. A deadline already spent
+/// still gives the close one poll, which writes `close_notify` wherever the socket has room.
+async fn shut<Io>(mut ws: WebSocketStream<Io>, deadline: Option<BoxFuture<'static, ()>>, accept: &Accept)
+where
+    Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut deadline = deadline.or_else(|| accept.gateway.limits.pong_timeout.map(|after| accept.runtime.sleep(after)));
+    let io = ws.get_mut();
+    let closed = poll_fn(|cx| {
+        if let Poll::Ready(closed) = Pin::new(&mut *io).poll_close(cx) {
+            return Poll::Ready(Some(closed));
+        }
+        poll_sleep(&mut deadline, cx).map(|()| None)
+    })
+    .await;
+    match closed {
+        Some(Ok(())) => {}
+        Some(Err(error)) => tracing::debug!(%error, "a WebSocket connection's transport failed to close"),
+        None => tracing::debug!("a WebSocket connection's transport did not close before its deadline; it is dropped"),
+    }
 }
 
 /// A connection's place under its gateway's `max_connections`.
@@ -1017,13 +1051,15 @@ async fn connect(accept: &Accept, head: Arc<Parts>, peer: Option<SocketAddr>, pr
 }
 
 /// A Close frame with `code` and `reason`, then a wait for the client's, bounded by
-/// `pong_timeout`, the time a peer is given to answer a control frame.
-async fn refuse<Io>(ws: &mut WebSocketStream<Io>, accept: &Accept, code: u16, reason: &str)
+/// `pong_timeout`, the time a peer is given to answer a control frame. Answers what is left of
+/// that deadline for the transport's close: spent when it ended the wait, `None` when the Close
+/// could not be written.
+async fn refuse<Io>(ws: &mut WebSocketStream<Io>, accept: &Accept, code: u16, reason: &str) -> Option<BoxFuture<'static, ()>>
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     if send_close(ws, code, reason).await.is_err() {
-        return;
+        return None;
     }
     let mut deadline = accept.gateway.limits.pong_timeout.map(|after| accept.runtime.sleep(after));
     let mut turn = 0usize;
@@ -1049,7 +1085,8 @@ where
         })
         .await;
         match next {
-            None | Some(None | Some(Err(_))) => return,
+            None => return Some(spent()),
+            Some(None | Some(Err(_))) => return deadline,
             Some(Some(Ok(Message::Close(_)))) => {
                 let _ = ws.flush().await;
             }
@@ -1228,12 +1265,13 @@ impl Drop for Handling {
 
 /// The read loop: data messages to their handlers or to `on_message`, control frames answered,
 /// the outbound queue written, keep-alive, the drain, and the close handshake. Returns why the
-/// connection ended.
+/// connection ended, and what is left of the close handshake's deadline for the transport's close:
+/// `None` when the connection ended with no close handshake under way.
 ///
 /// tungstenite queues the Pong for a Ping and the reply to a Close, and writes them only when the
 /// connection is next polled; the loop stops reading under `max_inflight` and in the drain, so it
 /// flushes right after reading either rather than waiting for a later read to carry them out.
-async fn serve<Io>(mut ws: WebSocketStream<Io>, admitted: &Admitted, accept: &Accept) -> DisconnectReason
+async fn serve<Io>(ws: &mut WebSocketStream<Io>, admitted: &Admitted, accept: &Accept) -> (DisconnectReason, Option<BoxFuture<'static, ()>>)
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1283,7 +1321,7 @@ where
             draining = accept.tracker.is_draining();
         }
         let (queued, close) = outbound.take();
-        if write(&mut ws, queued).await.is_err() {
+        if write(ws, queued).await.is_err() {
             break closing.unwrap_or(DisconnectReason::Lost);
         }
         let close = match close {
@@ -1303,7 +1341,7 @@ where
             // A message pushed between this turn's `take` and the decision to close, an answer
             // that ended the last message in flight for one, is written before the close.
             let late = outbound.shut_taking();
-            if write(&mut ws, late).await.is_err() || send_close(&mut ws, code, &reason).await.is_err() {
+            if write(ws, late).await.is_err() || send_close(ws, code, &reason).await.is_err() {
                 break why;
             }
             closing = Some(why);
@@ -1391,7 +1429,7 @@ where
                     let (code, why) = read_failure(&error);
                     if let Some(code) = code {
                         outbound.shut();
-                        let _ = send_close(&mut ws, code, "").await;
+                        let _ = send_close(ws, code, "").await;
                     }
                     break match closing {
                         Some(closing) if why == DisconnectReason::Lost => closing,
@@ -1417,7 +1455,10 @@ where
                 tracing::debug!(%refused, "the runtime timing a WebSocket connection's keep-alive refused its next wait, having shut down");
             }
             Turn::PongMissed => break DisconnectReason::Lost,
-            Turn::CloseDeadline => break closing.clone().unwrap_or(DisconnectReason::Lost),
+            Turn::CloseDeadline => {
+                close_deadline = Some(spent());
+                break closing.clone().unwrap_or(DisconnectReason::Lost);
+            }
         }
     };
     outbound.shut();
@@ -1425,7 +1466,12 @@ where
     drop(inbox);
     tasks.abort_all();
     tasks.join_all().await;
-    why
+    (why, close_deadline)
+}
+
+/// A deadline that has passed.
+fn spent() -> BoxFuture<'static, ()> {
+    Box::pin(future::ready(()))
 }
 
 /// How many branches the read loop's wait polls.
