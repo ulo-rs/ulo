@@ -1,0 +1,33 @@
+[package]
+name = "ulo-capability-table"
+version = "0.0.0"
+edition.workspace = true
+# A dev-dependency, `ulo-http-salvo`, declares 1.92.
+rust-version = "1.92"
+description = "The table of every host's, backend's and link's declared abilities, generated from the declarations"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# A check, not a library: nothing depends on it, and it is never released.
+publish = false
+
+[dev-dependencies]
+ulo-http = { path = "../ulo-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
+ulo-http-axum = { path = "../ulo-http-axum" }
+ulo-http-salvo = { path = "../ulo-http-salvo" }
+ulo-http-poem = { path = "../ulo-http-poem" }
+ulo-http-actix = { path = "../ulo-http-actix" }
+ulo-http-rocket = { path = "../ulo-http-rocket" }
+ulo-rpc = { path = "../ulo-rpc" }
+ulo-rpc-tcp = { path = "../ulo-rpc-tcp" }
+ulo-rpc-tcp-smol = { path = "../ulo-rpc-tcp-smol" }
+ulo-rpc-udp = { path = "../ulo-rpc-udp" }
+ulo-rpc-nats = { path = "../ulo-rpc-nats" }
+ulo-rpc-redis = { path = "../ulo-rpc-redis" }
+ulo-rpc-rabbitmq = { path = "../ulo-rpc-rabbitmq" }
+ulo-rpc-mqtt = { path = "../ulo-rpc-mqtt" }
+ulo-rpc-kafka = { path = "../ulo-rpc-kafka" }
+
+[lints]
+workspace = true
