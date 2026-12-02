@@ -8,8 +8,8 @@
 //! included; and when the graph also registers the type as a controller, in the same module or
 //! another, whatever binds it as a provider. It accepts a provider whose `dependencies` declares
 //! what a controller's declares, and an unmarked controller type that nothing registers as a
-//! controller. A generic `#[controller]` type is a controller for each type its `#[handlers]` impl
-//! covers.
+//! controller. A generic `#[controller]` type is a controller for every type argument, and is
+//! registered under `controllers` for each one its `#[handlers]` impl covers.
 
 mod o1_support;
 
@@ -454,7 +454,7 @@ impl Titled for Books {
     const TITLE: &'static str = "books";
 }
 
-/// Generic over any `T`, with handlers only for a `T: Titled`.
+/// Generic over any `T`, and a controller for every `T`, with handlers only for a `T: Titled`.
 #[controller]
 struct Shelf<T: Send + Sync + 'static> {
     #[construct(default)]
@@ -473,7 +473,7 @@ impl<T: Titled> Shelf<T> {
 struct ShelfModule;
 
 #[tokio::test]
-async fn a_generic_controller_is_a_controller_where_its_handlers_impl_applies() {
+async fn a_generic_controller_registers_where_its_handlers_impl_applies() {
     let app = start(|m| {
         m.import(ShelfModule);
     })
@@ -481,4 +481,12 @@ async fn a_generic_controller_is_a_controller_where_its_handlers_impl_applies() 
     let reply = app.send(Call::get("/shelf")).await;
     assert_eq!((reply.status, reply.text()), (StatusCode::OK, "books".to_owned()));
     app.stop().await;
+}
+
+#[test]
+fn an_instantiation_its_handlers_impl_does_not_cover_is_refused_as_a_provider() {
+    let (found, report) = provided(|m| {
+        m.provide::<Shelf<u8>>();
+    });
+    assert_eq!(found, [("Shelf<u8>".to_owned(), TypeName::of::<Shelf<u8>>())], "{report}");
 }

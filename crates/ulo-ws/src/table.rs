@@ -312,7 +312,8 @@ fn matched(listeners: impl Iterator<Item = SocketAddr> + Clone, local: SocketAdd
 
 impl GatewayTable {
     /// The gateways declared `port = own`, for a standalone server's `prepare`: each connect
-    /// handler `ulo-ws` mounted under `WsConnect` paired by controller with its message handlers,
+    /// handler `ulo-ws` mounted under `WsConnect` paired with its message handlers by controller
+    /// registration, the controller type and the module registering it,
     /// `defaults` filling what a gateway's attribute leaves unset.
     ///
     /// Pushes onto `failures`, naming `server`, every zero default, every gateway the table

@@ -286,12 +286,14 @@ pub enum WiringError {
     HooksOnPerExecution { binding: KeyName, module: ModuleName },
     /// Step 5: an enhancer a handler declares by closure in an explicit singleton scope, which
     /// reads per-execution data. `closure` names it, as in ``method-level guard #2 of
-    /// UsersController::get``, and the report writes the handler's `transport` after it, as in
-    /// `(Http)`; `role` is `guard`, `interceptor` or `error handler`; `path` runs from the
-    /// injection point to the read of execution data.
+    /// UsersController::get``, and the report writes the module that registers the handler's
+    /// controller and the handler's `transport` after it, as in `in UsersModule (Http)`; `role` is
+    /// `guard`, `interceptor` or `error handler`; `path` runs from the injection point to the read
+    /// of execution data.
     #[non_exhaustive]
     ClosureScopeViolation {
         closure: String,
+        module: ModuleName,
         transport: TypeName,
         role: &'static str,
         path: Vec<String>,
@@ -306,8 +308,9 @@ pub enum WiringError {
     /// Step 5: a non-optional input read on a path from a handler whose transport does not seed
     /// it. `steps` holds the steps after the handler, each binding between it and the read and
     /// then the injection point; the report writes the handler and its `transport` ahead of them.
+    /// `module` registers the handler's controller.
     #[non_exhaustive]
-    InputNotSeeded { handler: String, transport: TypeName, input: KeyName, seeder: TypeName, steps: Vec<String> },
+    InputNotSeeded { handler: String, module: ModuleName, transport: TypeName, input: KeyName, seeder: TypeName, steps: Vec<String> },
 
     /// Step 6: an explicit bound with no `Timer`. `item` names the bounded item, as in
     /// ``readiness `.attempt_timeout` of `PgPool` ``.
@@ -492,6 +495,8 @@ impl WiringError {
             | WiringError::NestedKeyed { module, .. }
             | WiringError::DuplicateSetting { module, .. }
             | WiringError::NotImported { module, .. }
+            | WiringError::ClosureScopeViolation { module, .. }
+            | WiringError::InputNotSeeded { module, .. }
             | WiringError::ZeroBound { module, .. } => vec![module],
             WiringError::ControllerRead { module, controller_module, .. } => vec![module, controller_module],
             WiringError::ControllerProvided { module, controller_at, .. } => {
@@ -520,8 +525,6 @@ impl WiringError {
             | WiringError::TimerOverride { .. }
             | WiringError::RuntimeOverride { .. }
             | WiringError::ClosureNeedsExecution { .. }
-            | WiringError::ClosureScopeViolation { .. }
-            | WiringError::InputNotSeeded { .. }
             | WiringError::BoundWithoutTimer { .. }
             | WiringError::BackoffWithoutTimer { .. }
             | WiringError::ZeroDefault { .. }
@@ -894,7 +897,7 @@ impl WiringError {
                 );
                 tree(f, format!("{closure} reads per-execution data"), items)
             }
-            WiringError::ClosureScopeViolation { closure, transport, role, path, at } => {
+            WiringError::ClosureScopeViolation { closure, module, transport, role, path, at } => {
                 let method = role.replace(' ', "_");
                 let mut items = Vec::new();
                 if !path.is_empty() {
@@ -907,13 +910,14 @@ impl WiringError {
                 tree(
                     f,
                     format!(
-                        "scope violation: {closure} ({}), declared by closure as a singleton, depends on per-execution data",
+                        "scope violation: {closure} in {} ({}), declared by closure as a singleton, depends on per-execution data",
+                        show_module(module),
                         show_type(*transport)
                     ),
                     items,
                 )
             }
-            WiringError::InputNotSeeded { handler, transport, input, seeder, steps } => {
+            WiringError::InputNotSeeded { handler, module, transport, input, seeder, steps } => {
                 let input = show(input);
                 let transport = show_type(*transport);
                 let seeder = show_type(*seeder);
@@ -921,7 +925,10 @@ impl WiringError {
                 let route = route.join(" → ");
                 tree(
                     f,
-                    format!("input `{input}` is seeded by {seeder}, read on a path from the {transport} handler {handler}"),
+                    format!(
+                        "input `{input}` is seeded by {seeder}, read on a path from the {transport} handler {handler} in {}",
+                        show_module(module)
+                    ),
                     vec![route, format!("help: read it as `Option<Dep<{input}>>` where the path is shared across transports")],
                 )
             }

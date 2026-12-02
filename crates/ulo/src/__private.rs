@@ -77,29 +77,13 @@ pub trait Declined<S, Sc> {
 
 impl<S, Sc> Declined<S, Sc> for &Site<S, Sc> {}
 
-/// How a wiring report names a handler parameter: by the identifier its signature writes, or, for
-/// a destructuring pattern, by its position among the parameters after the receiver, from 0, which
-/// the report prints from 1 as `param #n`.
-#[derive(Clone, Copy, Debug)]
-pub enum HandlerParam {
-    Named(&'static str),
-    At(usize),
-}
-
-/// Everything `declare` adds to `d`, labelled as the handler parameter `param` whatever label
-/// `declare` gave it: a transport's handler attribute declares each parameter's reads through
-/// this, so a parameter built from the call names its container reads as one built from the
-/// container does.
-pub fn handler_param(d: &mut Dependencies, param: HandlerParam, declare: impl FnOnce(&mut Dependencies)) {
-    let start = d.list.len();
-    declare(d);
-    let label = match param {
-        HandlerParam::Named(name) => DependencyLabel::Param(name),
-        HandlerParam::At(index) => DependencyLabel::Position(index),
-    };
-    for record in &mut d.list[start..] {
-        record.label = label;
-    }
+/// [`Dependencies::handler_param`] for a handler parameter written as a destructuring pattern,
+/// which has no identifier: everything `declare` adds is labelled by `index`, the parameter's
+/// position among those after the receiver, from 0, which a wiring report prints from 1 as
+/// `param #n`. A transport's handler attribute calls the public method for a named parameter and
+/// this for a pattern; a hand-written mount always has a name to give.
+pub fn handler_param_at(d: &mut Dependencies, index: usize, declare: impl FnOnce(&mut Dependencies)) {
+    d.relabel(DependencyLabel::Position(index), declare);
 }
 
 /// Whether `key` is one of `keys`, byte for byte: the assertion `#[handlers]` emits for each

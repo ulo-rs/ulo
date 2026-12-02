@@ -1,11 +1,10 @@
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use ulo::scope::Auto;
 use ulo::{
-    BoxError, Construct, ConstructError, Controller, Dep, Dependencies, HandlerSpec, Handlers, Module, ModuleDef,
-    ModuleIdentity, Mount, Resolver,
+    BoxError, Construct, ConstructError, Controller, Dep, Dependencies, HandlerSpec, Module, ModuleDef, ModuleIdentity,
+    Resolver,
 };
 use ulo_health::{Readiness, Report};
 use ulo_http::{Http, HttpBody, HttpCx, HttpHandler, Method, Response, StatusCode};
@@ -17,9 +16,9 @@ use crate::body::{MEDIA_TYPE, render};
 ///
 /// Each route answers `GET` (and `HEAD`, which the router answers from it) with 200 when its probe
 /// passes and 503 when it does not, the body `application/health+json`. The routes read
-/// `Dep<Readiness>`, which the health module exports globally. Each is a controller of this module
-/// mounted at its configured path, so a path set here is the path served, under an embedding's
-/// mount prefix where there is one.
+/// `Dep<Readiness>`, which the health module exports globally. The module mounts the three as
+/// handlers of one controller, each at its configured path, so a path set here is the path served,
+/// under an embedding's mount prefix where there is one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HealthHttp {
     pub(crate) live: String,
@@ -74,22 +73,25 @@ impl Module for HealthHttp {
 
     fn register(&self, m: &mut ModuleDef<'_>) {
         m.value(Detail(self.detail));
-        m.controller::<ProbeRoute<Live>>().at(normalize(&self.live));
-        m.controller::<ProbeRoute<Ready>>().at(normalize(&self.ready));
-        m.controller::<ProbeRoute<Started>>().at(normalize(&self.started));
+        let routes = [
+            (Which::Live, normalize(&self.live)),
+            (Which::Ready, normalize(&self.ready)),
+            (Which::Started, normalize(&self.started)),
+        ];
+        m.controller_with::<Probes>(move |mount| {
+            for (which, path) in &routes {
+                let which = *which;
+                let handler = HttpHandler::new(Method::GET, move |cx| answer(cx, which));
+                mount.handler(HandlerSpec::<Http, _>::new(which.name(), handler).route(path.clone()));
+            }
+        });
     }
 }
 
 /// Whether the routes write the `checks` object; bound by `HealthHttp` and read by its routes alone.
 struct Detail(bool);
 
-/// The probe a route answers. A controller's mount names no value, so each probe is a type and
-/// each route a controller of its own, mounted at `/` under the prefix its path sets.
-trait Kind: Send + Sync + 'static {
-    const NAME: &'static str;
-    const PROBE: Which;
-}
-
+/// The probe a route answers.
 #[derive(Clone, Copy)]
 enum Which {
     Live,
@@ -97,32 +99,24 @@ enum Which {
     Started,
 }
 
-struct Live;
-struct Ready;
-struct Started;
-
-impl Kind for Live {
-    const NAME: &'static str = "live";
-    const PROBE: Which = Which::Live;
+impl Which {
+    /// The handler's name, as `HandlerInfo::name` reports it.
+    fn name(self) -> &'static str {
+        match self {
+            Which::Live => "live",
+            Which::Ready => "ready",
+            Which::Started => "started",
+        }
+    }
 }
 
-impl Kind for Ready {
-    const NAME: &'static str = "ready";
-    const PROBE: Which = Which::Ready;
-}
-
-impl Kind for Started {
-    const NAME: &'static str = "started";
-    const PROBE: Which = Which::Started;
-}
-
-struct ProbeRoute<P> {
+/// The controller of the three probe routes, each mounted at the path the module value sets.
+struct Probes {
     readiness: Dep<Readiness>,
     detail: Dep<Detail>,
-    _probe: PhantomData<fn() -> P>,
 }
 
-impl<P: Kind> Construct for ProbeRoute<P> {
+impl Construct for Probes {
     type Scope = Auto;
 
     fn dependencies(d: &mut Dependencies) {
@@ -131,21 +125,15 @@ impl<P: Kind> Construct for ProbeRoute<P> {
     }
 
     async fn construct(r: &Resolver<'_>) -> Result<Self, ConstructError> {
-        Ok(ProbeRoute { readiness: r.dep::<Readiness>().await?, detail: r.dep::<Detail>().await?, _probe: PhantomData })
+        Ok(Probes { readiness: r.dep::<Readiness>().await?, detail: r.dep::<Detail>().await? })
     }
 }
 
-impl<P: Kind> Controller for ProbeRoute<P> {}
+impl Controller for Probes {}
 
-impl<P: Kind> Handlers for ProbeRoute<P> {
-    fn mount(m: &mut Mount<'_>) {
-        m.handler(HandlerSpec::<Http, _>::new(P::NAME, HttpHandler::new(Method::GET, answer::<P>)).route("/"));
-    }
-}
-
-async fn answer<P: Kind>(cx: HttpCx) -> Result<Response, BoxError> {
-    let route = cx.exec().get::<ProbeRoute<P>>().await?;
-    let report = probe(&route.readiness, P::PROBE).await;
+async fn answer(cx: HttpCx, which: Which) -> Result<Response, BoxError> {
+    let route = cx.exec().get::<Probes>().await?;
+    let report = probe(&route.readiness, which).await;
     let body = render(&report, route.detail.0, cx.app());
     let mut reply = Response::new(HttpBody::from(body));
     *reply.status_mut() = if report.is_up() { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
@@ -161,7 +149,7 @@ async fn probe(readiness: &Readiness, which: Which) -> Arc<Report> {
     }
 }
 
-/// A path with one leading `/` and no trailing one, the form `.at(..)` joins to the route `/`.
+/// A path with one leading `/` and no trailing one: `alive/` serves `/alive`.
 fn normalize(path: &str) -> String {
     format!("/{}", path.trim_matches('/'))
 }

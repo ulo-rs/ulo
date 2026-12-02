@@ -203,5 +203,5 @@ async fn a_handler_mounted_with_no_route_is_refused_naming_its_controller() {
 
     assert_eq!(refusals(&error), 1, "{error}");
     assert_eq!(refusal_names(&error), [TypeName::of::<Routeless>()]);
-    assert!(error.to_string().contains("::nowhere` is mounted for HTTP with no route; `HandlerSpec::route` sets it"), "{error}");
+    assert!(error.to_string().contains("::nowhere` in Root is mounted for HTTP with no route; `HandlerSpec::route` sets it"), "{error}");
 }

@@ -3,7 +3,9 @@
 //! streaming returns, the `__handler` protocol, key and shared-value emission, the `#[meta]`
 //! transport probe (X24), and the `cfg` gates `#[handlers]` copies from a handler (transports
 //! DESIGN §1). Not a proc-macro crate, so a
-//! user-written transport's macro crate depends on it as the shipped ones do.
+//! user-written transport's macro crate depends on it as the shipped ones do. The code it writes
+//! names doc-hidden items of `ulo` and of the transport crate; that protocol is versioned with
+//! the workspace, any release may change it, and it carries no stability promise before 0.1.0.
 //!
 //! A transport attribute's expansion, in order:
 //! 1. [`protocol::take_handler_attr`] removes and parses the `__handler` tokens `#[handlers]`

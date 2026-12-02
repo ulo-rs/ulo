@@ -21,7 +21,7 @@
 //!     let (controller, method) = ::ulo::__private::__enhancer_specs!(::ulo_http::Http, "http", __ulo_shared, <tokens>);
 //!     let mut meta = ::ulo::Metadata::new(); /* meta.controller(..); meta.method(..); */
 //!     let mut dependencies = ::ulo::Dependencies::default();
-//!     <Path<u64> as P<Http, _>>::dependencies(&mut dependencies); /* one per parameter */
+//!     ::ulo::Dependencies::handler_param(&mut dependencies, "id", |d| <Path<u64> as P<Http, _>>::dependencies(d)); /* one per parameter */
 //!     let handler = <transport's handler value, its call closure built from `call_body`>;
 //!     m.handler(::ulo::HandlerSpec::new("get", handler)
 //!         .controller(controller).method(method).meta(meta).route(..).shape(..).dependencies(dependencies));
@@ -238,12 +238,13 @@ pub fn gated_args(sig: &HandlerSig, args: &[Ident]) -> Vec<TokenStream> {
 }
 
 /// `let mut dependencies = ::ulo::Dependencies::default();` followed by each parameter's
-/// `<Ty as Param<Marker, _>>::dependencies(&mut dependencies, label);`, evaluating to
-/// `dependencies`. The label is `HandlerParam::Named` with
-/// [`Param::ident`](crate::params::Param::ident), so a wiring report names a parameter reading the
-/// container as ``param `svc` `` whether the call or the container builds it; for a destructuring
-/// pattern it is `HandlerParam::At` with [`Param::index`](crate::params::Param::index), printed as
-/// `param #n` from the parameter's position in the signature.
+/// `::ulo::Dependencies::handler_param(&mut dependencies, "svc", |d| <Ty as Param<Marker, _>>::dependencies(d));`,
+/// evaluating to `dependencies`. The name is [`Param::ident`](crate::params::Param::ident), so a
+/// wiring report names a parameter reading the container as ``param `svc` `` whether the call or
+/// the container builds it, through the method a handler written by hand calls. A destructuring
+/// pattern has no name and goes through `::ulo::__private::handler_param_at` with
+/// [`Param::index`](crate::params::Param::index), printed as `param #n` from the parameter's
+/// position in the signature.
 pub fn dependencies(sig: &HandlerSig, paths: &Paths) -> TokenStream {
     let core = &paths.core;
     let transport = &paths.transport;
@@ -251,17 +252,26 @@ pub fn dependencies(sig: &HandlerSig, paths: &Paths) -> TokenStream {
     let dependencies = Ident::new("__ulo_dependencies", Span::mixed_site());
     let reads = sig.params.iter().map(|param| {
         let ty = &param.ty;
-        let label = match &param.ident {
-            Some(ident) => quote!(#core::__private::HandlerParam::Named(#ident)),
+        // A closure around a call, rather than the path as a function value: a type that is no
+        // `Param` then fails once, at the call spanned on the parameter, and not a second time
+        // as the closure argument's bound.
+        let d = Ident::new("__ulo_d", Span::mixed_site());
+        let declare = quote_spanned!(param.span=> |#d: &mut #core::Dependencies| <#ty as #transport::__private::Param<#marker, _>>::dependencies(#d));
+        let read = match &param.ident {
+            Some(ident) => quote_spanned! {param.span=>
+                #core::Dependencies::handler_param(&mut #dependencies, #ident, #declare);
+            },
             None => {
                 let index = param.index;
-                quote!(#core::__private::HandlerParam::At(#index))
+                quote_spanned! {param.span=>
+                    #core::__private::handler_param_at(&mut #dependencies, #index, #declare);
+                }
             }
         };
         let gates = &param.gates;
         quote_spanned! {param.span=>
             #(#gates)*
-            <#ty as #transport::__private::Param<#marker, _>>::dependencies(&mut #dependencies, #label);
+            #read
         }
     });
     quote! {

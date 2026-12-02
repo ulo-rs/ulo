@@ -25,7 +25,7 @@ use crate::redact::Secret;
 use crate::scope::{Auto, PerExecution, Scope, ScopeKind, Singleton, Transient};
 use crate::timer::{BoxError, Bound};
 use crate::transport::Role;
-use crate::transport::controller::{ControllerHandle, ControllerRecord, Handlers};
+use crate::transport::controller::{Controller, ControllerHandle, ControllerRecord, Handlers, Mount, MountFn};
 use crate::type_name::TypeName;
 
 /// What `Module::register` writes into: imports, bindings, contributions, controllers, exports,
@@ -394,7 +394,8 @@ impl<'a> ModuleDef<'a> {
     /// A controller: a `Construct` type whose handlers `<C as Handlers>::mount` declares, written
     /// with `#[controller]` and a `#[handlers]` impl or by hand, implementing `Controller` and
     /// `Handlers` either way. With `Auto` scope it is built per call when anything below it needs
-    /// an execution.
+    /// an execution. `#[module]`'s `controllers` lowers to this, so a `#[controller]` type with no
+    /// `#[handlers]` impl is refused at its entry there, the `C: Handlers` bound unmet.
     ///
     /// A type registered here and also as a provider anywhere in the graph, by `provide`, a
     /// factory, a value or a contribution, is refused by `wire()` as
@@ -405,7 +406,51 @@ impl<'a> ModuleDef<'a> {
     /// dropped, the controller has none.
     #[track_caller]
     pub fn controller<C: Handlers>(&mut self) -> ControllerHandle<'_> {
-        let location = Location::caller();
+        self.push_controller::<C>(Arc::new(<C as Handlers>::mount), Location::caller())
+    }
+
+    /// A controller whose handlers `mount` declares in place of a `Handlers` impl, so they can
+    /// read the module's own configuration: a route path, a pattern or a set of routes taken from
+    /// the module value. `C` is any controller, a `#[controller]` type with or without a
+    /// `#[handlers]` impl or a hand-written `Controller`, and a `Handlers` impl it has is not
+    /// called for this registration.
+    ///
+    /// ```
+    /// # use ulo::scope::Auto;
+    /// # use ulo::{BoxError, Construct, ConstructError, Controller, Dependencies, HandlerSpec, ModuleDef, Resolver};
+    /// # use ulo_http::{Http, HttpCx, HttpHandler, IntoReply, Method, Response};
+    /// # struct Version;
+    /// # impl Construct for Version {
+    /// #     type Scope = Auto;
+    /// #     fn dependencies(d: &mut Dependencies) { d.mark::<Self>(); }
+    /// #     async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> { Ok(Version) }
+    /// # }
+    /// # impl Controller for Version {}
+    /// # async fn version(cx: HttpCx) -> Result<Response, BoxError> { Ok("1.4.0".into_reply(&cx)?) }
+    /// # fn f(m: &mut ModuleDef<'_>, path: String) {
+    /// m.controller_with::<Version>(move |mount| {
+    ///     let handler = HttpHandler::new(Method::GET, version);
+    ///     mount.handler(HandlerSpec::<Http, _>::new("version", handler).route(path.clone()));
+    /// });
+    /// # }
+    /// ```
+    ///
+    /// The closure runs when the graph is wired, not here, and is `Fn` so the core can run it
+    /// again; it reads only what it captured. Two
+    /// registrations of one controller type, in two modules, may mount different handlers, and
+    /// the reports and each handler's [`HandlerInfo`](crate::HandlerInfo) name the registration's
+    /// module beside the controller type. A closure that mounts nothing registers a controller
+    /// with no handler. The handle and the provider refusal are those of
+    /// [`controller`](Self::controller).
+    #[track_caller]
+    pub fn controller_with<C: Controller>(
+        &mut self,
+        mount: impl Fn(&mut Mount<'_>) + Send + Sync + 'static,
+    ) -> ControllerHandle<'_> {
+        self.push_controller::<C>(Arc::new(mount), Location::caller())
+    }
+
+    fn push_controller<C: Controller>(&mut self, mount: MountFn, location: &'static Location<'static>) -> ControllerHandle<'_> {
         let mut dependencies = Dependencies::default();
         C::dependencies(&mut dependencies);
         let mut record = construct_record::<C>(Recipe::Construct(erase_construct::<C>()), dependencies, location);
@@ -413,7 +458,7 @@ impl<'a> ModuleDef<'a> {
         record.controller = true;
         let binding = self.node.bindings.len();
         self.node.bindings.push(record);
-        self.node.controllers.push(ControllerRecord { binding, mount: <C as Handlers>::mount, prefix: None });
+        self.node.controllers.push(ControllerRecord { binding, mount, prefix: None });
         let index = self.node.controllers.len() - 1;
         ControllerHandle { record: &mut self.node.controllers[index] }
     }

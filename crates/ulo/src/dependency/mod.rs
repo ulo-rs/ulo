@@ -179,6 +179,41 @@ impl Dependencies {
         self.push::<S>(DependencyLabel::Position(position))
     }
 
+    /// Everything `declare` adds, named in diagnostics as the handler parameter ``param `name` ``
+    /// whatever label `declare` gave each read. A parameter built from the call declares its
+    /// container reads unnamed, in `FromCall::dependencies`, and a handler written without the
+    /// attributes names them after its parameter here, as the attributes do:
+    ///
+    /// ```
+    /// use ulo::{Dep, Dependencies};
+    /// # struct Mailer;
+    ///
+    /// // A parameter type's own declaration, as a `FromCall` impl writes it.
+    /// fn reads(d: &mut Dependencies) {
+    ///     d.add::<Dep<Mailer>>();
+    /// }
+    ///
+    /// let mut d = Dependencies::default();
+    /// d.handler_param("mailer", reads);
+    /// ```
+    ///
+    /// A wiring report then reads ``SignupController::create (param `mailer`)`` where it would
+    /// read `param #1`. A `FromContainer` parameter needs no closure: `d.param::<Dep<Mailer>>("mailer")`
+    /// labels it the same way.
+    pub fn handler_param(&mut self, name: &'static str, declare: impl FnOnce(&mut Dependencies)) -> &mut Self {
+        self.relabel(DependencyLabel::Param(name), declare)
+    }
+
+    /// Runs `declare` and gives every record it added `label`.
+    pub(crate) fn relabel(&mut self, label: DependencyLabel, declare: impl FnOnce(&mut Dependencies)) -> &mut Self {
+        let start = self.list.len();
+        declare(self);
+        for record in &mut self.list[start..] {
+            record.label = label;
+        }
+        self
+    }
+
     fn push<S: FromContainer>(&mut self, label: DependencyLabel) -> &mut Self {
         let mut requirement = Requirement::default();
         S::describe(&mut requirement);

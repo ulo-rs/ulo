@@ -76,8 +76,8 @@ async fn a_host_read_nothing_supplies_is_refused_for_both_spellings() {
     let Err(error) = app.bind(Embedded::new()).listen().await else { panic!("listen() accepted Host reads nothing supplies") };
     assert!(matches!(error, StartupError::Configure(_)), "{error}");
     let text = error.to_string();
-    assert!(text.contains("tenant` on `GET /tenant` reads `Host<"), "{text}");
-    assert!(text.contains("region` on `GET /region` reads `Host<"), "{text}");
+    assert!(text.contains("tenant` in Root on `GET /tenant` reads `Host<"), "{text}");
+    assert!(text.contains("region` in Root on `GET /region` reads `Host<"), "{text}");
     assert!(text.contains("Tenant"), "{text}");
     assert!(text.contains("Region"), "{text}");
 }
@@ -124,7 +124,7 @@ async fn a_supplies_after_a_scoped_entry_matching_some_paths_of_a_route_does_not
     let app = App::builder(OnePage).runtime(Tokio::current()).wire().expect("the app wires").connect().await.expect("the app connects");
     let Err(error) = app.bind(Embedded::new()).listen().await else { panic!("listen() accepted a Host read the entry reaches on one path") };
     let text = error.to_string();
-    assert!(text.contains("page` on `GET /pages/{page}` reads `Host<"), "{text}");
+    assert!(text.contains("page` in OnePage on `GET /pages/{page}` reads `Host<"), "{text}");
 }
 
 #[controller]
@@ -202,7 +202,10 @@ async fn an_exclusion_no_route_of_higher_precedence_answers_still_refuses_the_ro
     let Err(error) = listen_admin(false).await else { panic!("listen() accepted a Host read the exclusion leaves unsupplied") };
     assert!(matches!(error, StartupError::Configure(_)), "{error}");
     let text = error.to_string();
-    for route in ["page` on `GET /admin/{page}` reads `Host<", "post_page` on `POST /admin/{page}` reads `Host<"] {
+    for route in [
+        "page` in AdminBehindAnExclusion on `GET /admin/{page}` reads `Host<",
+        "post_page` in AdminBehindAnExclusion on `POST /admin/{page}` reads `Host<",
+    ] {
         assert!(text.contains(route), "{route} in {text}");
     }
     assert!(text.contains("does not cover `/admin/{page}`"), "{text}");
@@ -236,5 +239,5 @@ async fn one_exclusion_no_route_of_higher_precedence_answers_refuses_the_route_b
         .expect("the app connects");
     // `GET /admin/status` reaches `/admin/{page}` without the entry, whatever `/admin/health` claims.
     let Err(error) = app.bind(Embedded::new()).listen().await else { panic!("listen() accepted a Host read `/admin/status` leaves unsupplied") };
-    assert!(error.to_string().contains("page` on `GET /admin/{page}` reads `Host<"), "{error}");
+    assert!(error.to_string().contains("page` in AdminBehindTwoExclusions on `GET /admin/{page}` reads `Host<"), "{error}");
 }

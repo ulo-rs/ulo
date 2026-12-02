@@ -471,7 +471,7 @@ async fn a_route_whose_static_segment_holds_a_backslash_is_refused_naming_the_ro
     let text = error.to_string();
     for (handler, route, segment) in [("encoded", "/files/a%5Cb", "a%5Cb"), ("raw", "/raw\\dir/{name}", "raw\\dir")] {
         let expected = format!(
-            "`Unreachable::{handler}`: the route `{route}` can never match: its static segment `{segment}` holds a `\\`, raw or as \
+            "`Unreachable::{handler}` in Root: the route `{route}` can never match: its static segment `{segment}` holds a `\\`, raw or as \
              `%5C`, and a request path holding one is refused with 400 before routing"
         );
         assert!(text.contains(&expected), "{expected}\n{error}");
@@ -510,7 +510,7 @@ async fn a_segment_beginning_with_a_colon_is_refused_naming_the_handler_and_the_
 
     assert_eq!(refusals(&error), 1, "{error}");
     assert_eq!(refusal_names(&error), [TypeName::of::<Tenants>()], "{error}");
-    let expected = "`Tenants::items`: `/t/:tenant/items` is not a route pattern: `:tenant` is matched as literal text, not as a \
+    let expected = "`Tenants::items` in Root: `/t/:tenant/items` is not a route pattern: `:tenant` is matched as literal text, not as a \
                     parameter; write `{tenant}`";
     assert!(error.to_string().contains(expected), "{expected}\n{error}");
 }
@@ -520,7 +520,7 @@ async fn a_segment_beginning_with_a_star_is_refused_naming_the_handler_and_the_c
     let error = refused(star_catch_all).await;
 
     assert_eq!(refusals(&error), 1, "{error}");
-    let expected = "`Tenants::items`: `/files/*path/items` is not a route pattern: `*path` is matched as literal text, not as a \
+    let expected = "`Tenants::items` in Root: `/files/*path/items` is not a route pattern: `*path` is matched as literal text, not as a \
                     catch-all; write `{*path}`";
     assert!(error.to_string().contains(expected), "{expected}\n{error}");
 }
