@@ -56,7 +56,10 @@
 //! it both with an empty body and no length. rocket builds hyper's response with no version, so an
 //! HTTP/1.0 request asking `Connection: keep-alive` that the app refuses 400 with
 //! `Connection: close`, for two `Host` lines, keeps its connection, hyper writing `keep-alive` in
-//! place of the `close`, and the next request on it is answered. rocket's hyper 0.14 drops a request's
+//! place of the `close`, and the next request on it is answered. The adapter has no way to close
+//! it: `rocket::Response` has no version to set, the `Connection: close` it does forward is the
+//! header hyper 0.14 replaces, and no `Request`, fairing or guard of rocket 0.5 reads the
+//! request's version. `tests/http10_refusal.rs` pins the limit. rocket's hyper 0.14 drops a request's
 //! `Content-Length` written after `Transfer-Encoding` and keeps the connection, which RFC 9112
 //! §6.3 has a server close, so the adapter answers every request carrying `Transfer-Encoding`
 //! with `Connection: close`.

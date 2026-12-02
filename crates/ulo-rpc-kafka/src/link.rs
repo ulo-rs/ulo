@@ -22,7 +22,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
-use ulo::{AppHandle, BoxError, BoxFuture, Cut, Permanent, Refused, Runtime, RuntimeShutDown, Timer};
+use ulo::{AppHandle, BoxError, BoxFuture, Cut, Permanent, Refused, Runtime, RuntimeShutDown, Secret, Timer};
 use ulo_runtime_tokio::Tokio;
 #[cfg(feature = "conformance-probe")]
 use ulo_rpc::link::ClientProbe;
@@ -114,6 +114,7 @@ pub struct Kafka {
     pub(crate) partitions: i32,
     pub(crate) replication: i32,
     pub(crate) connect_within: Duration,
+    pub(crate) sasl: Option<Sasl>,
     /// Awaited immediately before the consumers of the server's own are assigned, the last step
     /// of `listen`, with the topics they are assigned, its error failing `listen`: [`no_hold`],
     /// which a test replaces with one that holds the assignment or refuses it.
@@ -183,7 +184,7 @@ impl Kafka {
     /// bytes, past which librdkafka cuts it. Space around an entry and an empty entry are ignored.
     ///
     /// Any other entry is refused where a client takes the link and by a server's `prepare`, and
-    /// so is one holding `@`: a broker carries no credentials, and the link sets no SASL option.
+    /// so is one holding `@`: a broker carries no credentials, which [`sasl`](Self::sasl) takes.
     pub fn brokers(brokers: impl Into<String>) -> Self {
         Kafka {
             brokers: brokers.into(),
@@ -194,6 +195,7 @@ impl Kafka {
             partitions: 1,
             replication: 1,
             connect_within: CONNECT_WITHIN,
+            sasl: None,
             before_assign: no_hold,
             default_group: None,
             max_inflight: Count::Default.max_inflight(),
@@ -296,6 +298,29 @@ impl Kafka {
     /// is refused by `prepare`. A client's connect is not bounded by it.
     pub fn connect_within(mut self, bound: Duration) -> Self {
         self.connect_within = bound;
+        self
+    }
+
+    /// Logs in to the brokers with SASL, `mechanism` over `user` and `password`, on every client
+    /// the link creates. `security.protocol` follows the brokers: `sasl_ssl` when they are
+    /// `ssl://` entries, which needs the crate's `tls` feature, and `sasl_plaintext` otherwise.
+    ///
+    /// Under `sasl_plaintext` nothing is encrypted, so a [`Plain`](SaslMechanism::Plain) password
+    /// crosses the network in clear, and a SCRAM exchange hands anyone reading it the salt, the
+    /// iteration count and a proof to test guesses at the password against offline. The link
+    /// refuses neither: name the brokers `ssl://` where the network is not trusted.
+    ///
+    /// [`ScramSha256`](SaslMechanism::ScramSha256) and [`ScramSha512`](SaslMechanism::ScramSha512)
+    /// need librdkafka built with OpenSSL, which the `tls` feature does; without it they are
+    /// refused where a client takes the link and by a server's `prepare`, naming the feature, and
+    /// `Plain` needs nothing. A user or a password holding a NUL byte is refused there too, and so
+    /// is one starting with white space, which librdkafka strips from the front of every setting.
+    ///
+    /// The user and the password are never printed: not by `Debug`, not by an error the link
+    /// reports. Register the password with the app (`m.secret(..)`) so a message an application
+    /// writes around one is redacted as well.
+    pub fn sasl(mut self, mechanism: SaslMechanism, user: impl Into<String>, password: Secret<String>) -> Self {
+        self.sasl = Some(Sasl { mechanism, user: Secret::new(user.into()), password });
         self
     }
 
@@ -444,14 +469,15 @@ impl Link for Kafka {
 
     /// Refuses, besides a link with no runtime, brokers naming no broker, an entry that is not
     /// `[scheme://]host:port` as [`brokers`](Kafka::brokers) reads one or holds `@`, or `ssl://`
-    /// entries mixed with plaintext ones or without the `tls` feature; and a `reply_topic(..)`
+    /// entries mixed with plaintext ones or without the `tls` feature; a [`sasl`](Kafka::sasl)
+    /// mechanism the build lacks or a user or password holding a NUL byte; and a `reply_topic(..)
     /// Kafka names no topic, by the rule a pattern follows,
     /// as `NameInvalid` or `NameTooLong`. `RpcClient::new` refuses the client as `UnusableLink`
     /// and `RpcClientModule`'s init hook fails the app's `connect`, so a client that could never
     /// connect or create its reply topic fails at startup. A server's `prepare` reports it too.
     fn usable(&self) -> Result<(), BoxError> {
         self.runtime()?;
-        Brokers::parse(&self.brokers)?;
+        self.config()?;
         match &self.reply_topic {
             Some(topic) => reply_topic_of(topic),
             None => Ok(()),
@@ -520,8 +546,7 @@ impl Link for Kafka {
             .or_else(|| self.default_group.clone())
             .ok_or("the Kafka link's group is unset: `listen` ran before `prepare`")?;
         let runtime = self.runtime()?;
-        let brokers = Brokers::parse(&self.brokers)?;
-        let base = brokers.config();
+        let base = self.config()?;
         let timer = self.timer.clone().ok_or(NoTimer::new("Kafka"))?;
         let timed_out = self.connect_timed_out();
         let (every, shared): (Vec<&Subscription>, Vec<&Subscription>) =
@@ -621,7 +646,7 @@ impl Link for Kafka {
 
     async fn connect(&self, client_runtime: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
         let runtime = self.runtime()?;
-        let base = Brokers::parse(&self.brokers)?.config();
+        let base = self.config()?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let reply_topic = self.reply_topic.clone().unwrap_or_else(|| format!("ulo.rpc.reply.{id}"));
         let (partitions, replication, client_producer) = (self.partitions, self.replication, self.client_producer);
@@ -771,7 +796,7 @@ impl Brokers {
         // its own, `ssl://user:1234,ssl://..@broker:9092` as `ssl://user:1234`. `@` is checked
         // ahead of the split into entries, so such a list is refused for its credentials.
         if text.contains('@') {
-            return Err("the Kafka link's brokers hold an `@`: a broker is `host:port` and carries no credentials".into());
+            return Err("the Kafka link's brokers hold an `@`: a broker is `host:port` and carries no credentials, which `Kafka::sasl` takes".into());
         }
         let mut entries = Vec::new();
         let mut ssl = None;
@@ -810,13 +835,101 @@ impl Brokers {
         Ok(Brokers { list: entries.join(","), ssl })
     }
 
-    fn config(&self) -> ClientConfig {
+    fn config(&self, sasl: Option<&Sasl>) -> ClientConfig {
         let mut config = ClientConfig::new();
         config.set("bootstrap.servers", &self.list);
-        if self.ssl {
-            config.set("security.protocol", "ssl");
+        match (sasl, self.ssl) {
+            (Some(sasl), ssl) => {
+                config.set("security.protocol", if ssl { "sasl_ssl" } else { "sasl_plaintext" });
+                config.set("sasl.mechanism", sasl.mechanism.name());
+                config.set("sasl.username", sasl.user.expose().as_str());
+                config.set("sasl.password", sasl.password.expose().as_str());
+            }
+            (None, true) => {
+                config.set("security.protocol", "ssl");
+            }
+            (None, false) => {}
         }
         config
+    }
+}
+
+/// How a SASL login proves itself to the broker.
+///
+/// Kerberos and OAuth are not mechanisms of [`Kafka::sasl`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SaslMechanism {
+    /// `PLAIN`: the user and the password sent as they are.
+    Plain,
+    /// `SCRAM-SHA-256`, which needs the crate's `tls` feature.
+    ScramSha256,
+    /// `SCRAM-SHA-512`, which needs the crate's `tls` feature.
+    ScramSha512,
+}
+
+impl SaslMechanism {
+    /// The name librdkafka's `sasl.mechanism` takes.
+    fn name(self) -> &'static str {
+        match self {
+            SaslMechanism::Plain => "PLAIN",
+            SaslMechanism::ScramSha256 => "SCRAM-SHA-256",
+            SaslMechanism::ScramSha512 => "SCRAM-SHA-512",
+        }
+    }
+
+    /// librdkafka builds SCRAM only with OpenSSL, which the `tls` feature enables.
+    fn built(self) -> bool {
+        matches!(self, SaslMechanism::Plain) || cfg!(feature = "tls")
+    }
+}
+
+/// The login [`Kafka::sasl`] sets. Both secrets print as `Secret([redacted])`.
+#[derive(Clone, Debug)]
+pub(crate) struct Sasl {
+    mechanism: SaslMechanism,
+    user: Secret<String>,
+    password: Secret<String>,
+}
+
+impl Sasl {
+    /// What the link refuses before any client exists, quoting neither the user nor the password.
+    /// rdkafka refuses a NUL only as each client is created, as `FFI nul error`.
+    fn usable(&self) -> Result<(), BoxError> {
+        if !self.mechanism.built() {
+            return Err(format!(
+                "the Kafka link's SASL mechanism {} needs the crate's `tls` feature: librdkafka builds SCRAM only with OpenSSL",
+                self.mechanism.name()
+            )
+            .into());
+        }
+        if self.user.expose().contains('\0') {
+            return Err("the Kafka link's SASL user holds a NUL byte".into());
+        }
+        if self.password.expose().contains('\0') {
+            return Err("the Kafka link's SASL password holds a NUL byte".into());
+        }
+        // librdkafka left-trims a string setting by C's `isspace`, so the broker would be sent
+        // another login than the one given.
+        let trimmed = |value: &str| value.bytes().next().is_some_and(|first| matches!(first, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'));
+        if trimmed(self.user.expose()) {
+            return Err("the Kafka link's SASL user starts with white space, which librdkafka drops".into());
+        }
+        if trimmed(self.password.expose()) {
+            return Err("the Kafka link's SASL password starts with white space, which librdkafka drops".into());
+        }
+        Ok(())
+    }
+}
+
+impl Kafka {
+    /// The settings every client the link creates starts from: the brokers, and the SASL login.
+    fn config(&self) -> Result<ClientConfig, BoxError> {
+        let brokers = Brokers::parse(&self.brokers)?;
+        if let Some(sasl) = &self.sasl {
+            sasl.usable()?;
+        }
+        Ok(brokers.config(self.sasl.as_ref()))
     }
 }
 
@@ -2500,6 +2613,151 @@ mod tests {
             "the refusal's source is not the last attempt's error: {last:?}"
         );
         assert_eq!((calls, clock.slept.borrow().len()), (1, 1), "the attempts and backoffs on a clock refusing the backoff");
+    }
+
+    /// What the link hands every client it creates, as librdkafka's settings.
+    mod sasl {
+        use rdkafka::admin::AdminClient;
+        use rdkafka::consumer::BaseConsumer;
+
+        use super::*;
+
+        const SENTINEL_USER: &str = "alice-sentinel";
+        const SENTINEL_PASSWORD: &str = "hunter2-sentinel";
+
+        fn link(brokers: &str, mechanism: SaslMechanism) -> Kafka {
+            Kafka::brokers(brokers).sasl(mechanism, SENTINEL_USER, Secret::new(SENTINEL_PASSWORD.to_owned()))
+        }
+
+        fn settings(link: &Kafka) -> Vec<(&'static str, Option<String>)> {
+            let config = link.config().expect("the link's settings");
+            ["security.protocol", "sasl.mechanism", "sasl.username", "sasl.password"].map(|key| (key, config.get(key).map(str::to_owned))).into()
+        }
+
+        /// `Link::usable` on a link built inside a runtime, which it requires.
+        fn usable(link: impl FnOnce() -> Kafka) -> Result<(), BoxError> {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            runtime.block_on(async { Link::usable(&link()) })
+        }
+
+        /// Planted breaks: `sasl_plaintext` written as `plaintext`; the mechanism's name
+        /// misspelled; the username or the password left out.
+        #[test]
+        fn sasl_over_plaintext_brokers_is_sasl_plaintext() {
+            let taken = |mechanism, name: &str| {
+                assert_eq!(
+                    settings(&link("broker1:9092", mechanism)),
+                    [
+                        ("security.protocol", Some("sasl_plaintext".to_owned())),
+                        ("sasl.mechanism", Some(name.to_owned())),
+                        ("sasl.username", Some(SENTINEL_USER.to_owned())),
+                        ("sasl.password", Some(SENTINEL_PASSWORD.to_owned())),
+                    ]
+                );
+            };
+            taken(SaslMechanism::Plain, "PLAIN");
+            if cfg!(feature = "tls") {
+                taken(SaslMechanism::ScramSha256, "SCRAM-SHA-256");
+                taken(SaslMechanism::ScramSha512, "SCRAM-SHA-512");
+            }
+        }
+
+        /// Planted break: `sasl_ssl` written as `ssl`, which drops the login.
+        #[cfg(feature = "tls")]
+        #[test]
+        fn sasl_over_ssl_brokers_is_sasl_ssl() {
+            let taken = settings(&link("ssl://broker1:9093", SaslMechanism::ScramSha512));
+            assert_eq!(taken[0], ("security.protocol", Some("sasl_ssl".to_owned())));
+            assert_eq!(taken[1], ("sasl.mechanism", Some("SCRAM-SHA-512".to_owned())));
+        }
+
+        /// Planted break: the login set whether or not `sasl` was called.
+        #[test]
+        fn a_link_without_sasl_sets_none_of_its_keys() {
+            let plain = settings(&Kafka::brokers("broker1:9092"));
+            assert_eq!(plain, [("security.protocol", None), ("sasl.mechanism", None), ("sasl.username", None), ("sasl.password", None)]);
+            if cfg!(feature = "tls") {
+                let secure = settings(&Kafka::brokers("ssl://broker1:9093"));
+                assert_eq!(secure[0], ("security.protocol", Some("ssl".to_owned())));
+                assert_eq!(secure[1..], [("sasl.mechanism", None), ("sasl.username", None), ("sasl.password", None)]);
+            }
+        }
+
+        /// librdkafka takes the keys the link writes, for each kind of client it creates.
+        #[test]
+        fn librdkafka_takes_the_settings_for_each_kind_of_client() {
+            let config = link("127.0.0.1:9", SaslMechanism::Plain).config().expect("the link's settings");
+            let _producer = config.create::<FutureProducer>().expect("a producer");
+            let _consumer = config.create::<BaseConsumer>().expect("a consumer");
+            let _admin = config.create::<AdminClient<DefaultClientContext>>().expect("an admin client");
+        }
+
+        /// Without OpenSSL librdkafka has no SCRAM provider and refuses at client creation, which
+        /// is why the link refuses it first.
+        #[cfg(not(feature = "tls"))]
+        #[test]
+        fn librdkafka_without_openssl_refuses_scram_when_it_creates_a_client() {
+            let mut config = ClientConfig::new();
+            config.set("bootstrap.servers", "127.0.0.1:9").set("security.protocol", "sasl_plaintext").set("sasl.mechanism", "SCRAM-SHA-256");
+            config.set("sasl.username", "u").set("sasl.password", "p");
+            let refused = config.create::<BaseConsumer>().map(drop).expect_err("a SCRAM client was created without OpenSSL").to_string();
+            assert!(refused.contains("No provider for SASL mechanism SCRAM-SHA-256"), "{refused}");
+        }
+
+        /// SCRAM is refused where a client takes the link and by a server's `prepare`, naming the
+        /// feature, when the build lacks OpenSSL; `PLAIN` is not. Planted break: the check
+        /// removed, leaving the refusal to client creation.
+        #[test]
+        fn scram_is_refused_naming_the_tls_feature_where_the_build_lacks_it() {
+            for mechanism in [SaslMechanism::ScramSha256, SaslMechanism::ScramSha512] {
+                match (cfg!(feature = "tls"), usable(|| link("127.0.0.1:9", mechanism))) {
+                    (true, Ok(())) => {}
+                    (false, Err(refusal)) => {
+                        let refusal = refusal.to_string();
+                        assert!(refusal.contains("needs the crate's `tls` feature"), "{refusal}");
+                        assert!(refusal.contains("SCRAM-SHA-"), "{refusal}");
+                        assert!(!refusal.contains("sentinel"), "{refusal}");
+                    }
+                    (tls, answer) => panic!("{mechanism:?}, the `tls` feature {tls}: {answer:?}"),
+                }
+            }
+            usable(|| link("127.0.0.1:9", SaslMechanism::Plain)).expect("PLAIN needs no feature");
+        }
+
+        /// Without the check a NUL fails each client's creation as rdkafka's `FFI nul error`.
+        /// Planted break: the check removed, so the refusal is rdkafka's.
+        #[test]
+        fn a_user_or_password_holding_a_nul_is_refused_quoting_neither() {
+            let user = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, format!("{SENTINEL_USER}\0"), Secret::new(SENTINEL_PASSWORD.to_owned()));
+            let password = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, SENTINEL_USER, Secret::new(format!("{SENTINEL_PASSWORD}\0")));
+            for (link, wanted) in [(user, "SASL user holds a NUL byte"), (password, "SASL password holds a NUL byte")] {
+                let refusal = link.config().map(drop).expect_err("a NUL was accepted").to_string();
+                assert!(refusal.contains(wanted) && !refusal.contains("sentinel"), "{refusal}");
+            }
+        }
+
+        /// librdkafka would send `user` and `password` without their leading white space. Planted
+        /// break: the check removed.
+        #[test]
+        fn a_user_or_password_starting_with_white_space_is_refused_quoting_neither() {
+            for (user, password, wanted) in [
+                (format!(" {SENTINEL_USER}"), SENTINEL_PASSWORD.to_owned(), "SASL user starts with white space"),
+                (SENTINEL_USER.to_owned(), format!("\t{SENTINEL_PASSWORD}"), "SASL password starts with white space"),
+            ] {
+                let link = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, user, Secret::new(password));
+                let refusal = link.config().map(drop).expect_err("a leading space was accepted").to_string();
+                assert!(refusal.contains(wanted) && !refusal.contains("sentinel"), "{refusal}");
+            }
+            let trailing = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, format!("{SENTINEL_USER} "), Secret::new(format!("{SENTINEL_PASSWORD} ")));
+            trailing.config().expect("librdkafka keeps trailing white space");
+        }
+
+        /// Planted break: `Debug` over the plain strings.
+        #[test]
+        fn debug_prints_neither_the_user_nor_the_password() {
+            let shown = format!("{:?}", link("127.0.0.1:9", SaslMechanism::Plain).sasl.expect("a login"));
+            assert_eq!(shown, "Sasl { mechanism: Plain, user: Secret([redacted]), password: Secret([redacted]) }");
+        }
     }
 
     /// A client's `connect` failing after its reply consumer exists, against a broker in a
