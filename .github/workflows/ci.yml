@@ -663,7 +663,8 @@ jobs:
     name: broker integration
     # The tests that need a live broker: the five broker RPC conformance suites,
     # the NATS, MQTT and RabbitMQ links' own broker tests, the WebSocket Redis adapter's
-    # two-process test and examples 24 and 28; and Kafka's `NoTimer` refusal, which
+    # two-process test and examples 24 and 28; Kafka's SASL logins, built with `tls` for
+    # librdkafka's SCRAM; and Kafka's `NoTimer` refusal, which
     # needs none and is required by name, as the NATS, MQTT and RabbitMQ lib tests are. On push,
     # not on pull requests: each starts its broker under Docker through testcontainers,
     # and the image pulls and the compile of every `integration` test target cost
@@ -717,6 +718,16 @@ jobs:
           python3 scripts/require_tests.py
           a_server_on_an_app_with_no_timer_refuses_to_listen
           -- cargo test -p ulo-rpc-kafka --features integration --test no_timer --locked
+      - run: >-
+          python3 scripts/require_tests.py
+          a_plain_login_authenticates_every_client_of_the_link
+          a_scram_sha_256_login_authenticates_every_client_of_the_link
+          a_scram_sha_512_login_authenticates_every_client_of_the_link
+          a_link_without_a_login_does_not_reach_the_broker
+          -- cargo test -p ulo-rpc-kafka --features integration,tls --test sasl --locked
+      # The link's settings under `tls`, an `ssl://` list's `ssl` and `sasl_ssl` among them, which
+      # `cargo test --workspace` compiles out.
+      - run: cargo test -p ulo-rpc-kafka --features tls --lib --locked
       # Broadcast across two processes through the WebSocket transport's Redis adapter.
       - run: >-
           python3 scripts/require_tests.py
