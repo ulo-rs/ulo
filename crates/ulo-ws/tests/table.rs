@@ -13,9 +13,13 @@
 //! messages arrived, the first answer held before its queueing through `conformance-probe`'s
 //! `AnswerHold`, and an answer held there past the drain's end is committed and not counted
 //! abandoned, as is a streamed answer whose last frame waits for room in the outbound queue. The table's `GatewayDefaults::max_message` bounds a gateway whose attribute sets
-//! none.
+//! none. Once a connection's WebSocket has ended, served or refused after its 101, the driver
+//! closes the upgraded I/O and drops it only after that close completes.
 
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use futures_util::{SinkExt, Stream, StreamExt, stream};
@@ -24,10 +28,11 @@ use http::request::Parts;
 use http::{Method, StatusCode, Version};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::sync::oneshot;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
-use tokio_util::compat::TokioAsyncReadCompatExt;
+use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 use ulo::app::Bound as Serving;
 use ulo::{App, AppHandle, BoxError, DrainToken, Guard, Module, ModuleDef, ModuleIdentity, Mounted, Signal, controller, handlers};
 use ulo_http::Upgraded;
@@ -53,7 +58,18 @@ impl Plain {
     fn echo(&self, text: ulo_ws::Payload<String>) -> String {
         text.0
     }
+
+    /// Closes the connection from the server with 4000.
+    #[ulo_ws::message("kick")]
+    async fn kick(&self, cx: ulo_ws::WsCx) -> &'static str {
+        let code = ulo_ws::CloseCode::new(KICKED).expect("an application's code");
+        cx.conn().close(code, "kicked").await.expect("the reason fits a Close frame");
+        "closing"
+    }
 }
+
+/// The code `/plain`'s `kick` closes with.
+const KICKED: u16 = 4000;
 
 /// The connections `Held`'s connection phase admitted.
 #[derive(Clone, Default)]
@@ -150,6 +166,14 @@ struct Loose {
 impl Loose {
     #[ulo_ws::message("noop")]
     fn noop(&self) {}
+
+    /// Closes the connection from the server with 4000.
+    #[ulo_ws::message("kick")]
+    async fn kick(&self, cx: ulo_ws::WsCx) -> &'static str {
+        let code = ulo_ws::CloseCode::new(KICKED).expect("an application's code");
+        cx.conn().close(code, "kicked").await.expect("the reason fits a Close frame");
+        "closing"
+    }
 }
 
 impl OnConnect for Loose {
@@ -915,4 +939,270 @@ async fn a_streamed_answer_whose_last_frame_waits_for_room_past_the_drains_end_i
     assert_eq!(shutdown.abandoned, 0, "the stream's last frame was being queued when the drain ended");
     within("the client's end of the connection", reading).await.expect("the reading task");
     within("serve", app.serving).await.expect("the serving task");
+}
+
+/// The gate a [`GatedClose`]'s close waits at until the test opens it, and the report of the
+/// driver's first poll of that close.
+#[derive(Default)]
+struct CloseGate {
+    state: Mutex<(bool, Option<Waker>)>,
+    polled: tokio::sync::Notify,
+}
+
+impl CloseGate {
+    fn open(&self) {
+        let waker = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.0 = true;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// A server end whose close completes only once its gate opens, reporting as it drops whether its
+/// close had completed and the hooks that had run by then.
+struct GatedClose {
+    inner: Compat<DuplexStream>,
+    gate: Arc<CloseGate>,
+    closed: bool,
+    hooks: Hooks,
+    dropped: Option<oneshot::Sender<Dropped>>,
+}
+
+/// What a [`GatedClose`] reports as it drops.
+#[derive(Debug)]
+struct Dropped {
+    closed: bool,
+    hooks: Vec<Hook>,
+}
+
+impl futures_io::AsyncRead for GatedClose {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl futures_io::AsyncWrite for GatedClose {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.gate.polled.notify_one();
+        {
+            let mut state = self.gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.0 {
+                state.1 = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+        }
+        let closed = std::task::ready!(Pin::new(&mut self.inner).poll_close(cx));
+        self.closed = closed.is_ok();
+        Poll::Ready(closed)
+    }
+}
+
+impl Drop for GatedClose {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(Dropped { closed: self.closed, hooks: self.hooks.all() });
+        }
+    }
+}
+
+/// Serves `switch` on `server` behind `gate`: what the I/O reports as the driver drops it.
+fn serve_gated(app: &Running, switch: ulo_ws::Switch, server: DuplexStream, gate: Arc<CloseGate>) -> oneshot::Receiver<Dropped> {
+    let (report, dropped) = oneshot::channel();
+    let io = GatedClose { inner: server.compat(), gate, closed: false, hooks: app.hooks.clone(), dropped: Some(report) };
+    switch.serve(async move { Ok::<_, BoxError>(Upgraded::from_futures(io)) });
+    dropped
+}
+
+/// Waits for the driver's close of the I/O, opens its gate, and answers whether the close had
+/// completed when the I/O was dropped.
+async fn closed_before_its_drop(gate: &CloseGate, dropped: oneshot::Receiver<Dropped>) -> bool {
+    within("the driver's close of the upgraded I/O", gate.polled.notified()).await;
+    gate.open();
+    within("the upgraded I/O's drop", dropped).await.expect("the I/O reports its drop").closed
+}
+
+/// The reason `on_disconnect` received, once it has run. Sleeps between reads, so a paused clock
+/// advances to the bound.
+async fn disconnected(hooks: &Hooks) -> DisconnectReason {
+    within("on_disconnect", async {
+        loop {
+            let why = hooks.all().into_iter().find_map(|hook| match hook {
+                Hook::Disconnected(_, why) => Some(why),
+                Hook::Connected(_) => None,
+            });
+            if let Some(why) = why {
+                return why;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+}
+
+/// Once the WebSocket has ended, the driver closes the upgraded I/O and drops it only after that
+/// close completes, a close that is pending included: over TLS the close is what writes
+/// `close_notify` (`tests/tls_close.rs`).
+#[tokio::test]
+async fn the_driver_waits_for_the_upgraded_io_s_close_before_dropping_it() {
+    let app = start().await;
+    let Handshake::Switch(switch) = app.table.handshake(head("/plain", |_| {}), None).await else {
+        panic!("a valid upgrade request to a gateway was refused");
+    };
+    let (server, mut client) = pipe().await;
+    let gate = Arc::new(CloseGate::default());
+    let dropped = serve_gated(&app, switch, server, Arc::clone(&gate));
+    within("the client's Close", client.close(None)).await.expect("the Close was written");
+    assert!(closed_before_its_drop(&gate, dropped).await, "the driver dropped the upgraded I/O before its close completed");
+    within("the client's end of the connection", async { while let Some(Ok(_)) = client.next().await {} }).await;
+    app.stop().await;
+}
+
+/// A connection refused after its 101 closes its upgraded I/O the same way.
+#[tokio::test]
+async fn a_connection_refused_after_its_101_closes_its_upgraded_io_before_dropping_it() {
+    let app = start().await;
+    let Handshake::Switch(switch) = app.table.handshake(head("/capped", |head| {
+        head.headers.insert(REFUSE, HeaderValue::from_static("yes"));
+    }), None).await else {
+        panic!("`refuse = close` switches every valid upgrade request");
+    };
+    let (server, mut client) = pipe().await;
+    let gate = Arc::new(CloseGate::default());
+    let dropped = serve_gated(&app, switch, server, Arc::clone(&gate));
+    let close = within("the refusal", client.next()).await.expect("the connection ended").expect("a read failed");
+    assert!(matches!(close, Message::Close(Some(ref frame)) if u16::from(frame.code) == 3003), "expected the guard's 3003, got {close:?}");
+    within("the client's answer", client.flush()).await.expect("the answer was written");
+    assert!(closed_before_its_drop(&gate, dropped).await, "the driver dropped the upgraded I/O before its close completed");
+    app.stop().await;
+}
+
+/// The deadline tests' `pong_timeout`: the time a peer is given to answer the server's Close, and
+/// the transport's close with it.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// A connection to `path` whose transport's close never completes: the client's end, and what the
+/// I/O reports as the driver drops it.
+async fn ungated(app: &Running, path: &str, edit: impl FnOnce(&mut Parts)) -> (WebSocketStream<DuplexStream>, oneshot::Receiver<Dropped>) {
+    let Handshake::Switch(switch) = app.table.handshake(head(path, edit), None).await else {
+        panic!("a valid upgrade request to {path} was refused");
+    };
+    let (server, client) = pipe().await;
+    let dropped = serve_gated(app, switch, server, Arc::new(CloseGate::default()));
+    (client, dropped)
+}
+
+/// The server's Close off `client`, its code: the client's answer is queued and not written.
+async fn server_close(client: &mut WebSocketStream<DuplexStream>) -> u16 {
+    loop {
+        match within("the server's Close", client.next()).await.expect("the connection ended").expect("a read failed") {
+            Message::Close(Some(frame)) => return u16::from(frame.code),
+            Message::Close(None) => panic!("the server's Close carries no code"),
+            _ => {}
+        }
+    }
+}
+
+/// How long after the server's Close the driver dropped an I/O whose close never completes, and
+/// the hooks that had run by then.
+async fn held_after(closed: tokio::time::Instant, dropped: oneshot::Receiver<Dropped>) -> (Duration, Vec<Hook>) {
+    let dropped = within("the upgraded I/O's drop", dropped).await.expect("the I/O reports its drop");
+    assert!(!dropped.closed, "a close that never completes reported completing");
+    (closed.elapsed(), dropped.hooks)
+}
+
+/// The deadline the server's Close starts bounds the transport's close as well: a peer answering
+/// late, then reading nothing more, holds the connection until `pong_timeout` after the server's
+/// Close, not `pong_timeout` after its answer.
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_leaves_the_transport_s_close_what_is_left_of_the_close_deadline() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(CLOSE_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/plain", |_| {}).await;
+    client.send(Message::text(json!({ "event": "kick", "id": 1 }).to_string())).await.expect("the message was sent");
+    assert_eq!(server_close(&mut client).await, KICKED);
+    let closed = tokio::time::Instant::now();
+    tokio::time::sleep(CLOSE_WAIT / 2).await;
+    within("the client's answer", client.flush()).await.expect("the answer was written");
+    let (held, _) = held_after(closed, dropped).await;
+    assert!(held >= CLOSE_WAIT && held < CLOSE_WAIT * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    app.stop().await;
+}
+
+/// The same deadline on a connection refused after its 101.
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_to_a_refusal_leaves_the_transport_s_close_what_is_left_of_the_close_deadline() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(CLOSE_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/capped", |head| {
+        head.headers.insert(REFUSE, HeaderValue::from_static("yes"));
+    })
+    .await;
+    assert_eq!(server_close(&mut client).await, 3003, "the connect guard's refusal");
+    let closed = tokio::time::Instant::now();
+    tokio::time::sleep(CLOSE_WAIT / 2).await;
+    within("the client's answer", client.flush()).await.expect("the answer was written");
+    let (held, _) = held_after(closed, dropped).await;
+    assert!(held >= CLOSE_WAIT && held < CLOSE_WAIT * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    app.stop().await;
+}
+
+/// A peer that never answers the server's Close holds the connection for `pong_timeout` in all:
+/// once the deadline has passed, the transport's close is polled once and not waited for, and
+/// `on_disconnect` runs after the drop.
+#[tokio::test(start_paused = true)]
+async fn a_peer_never_answering_the_close_is_dropped_at_the_close_deadline() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(CLOSE_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/loose", |_| {}).await;
+    client.send(Message::text(json!({ "event": "kick", "id": 1 }).to_string())).await.expect("the message was sent");
+    assert_eq!(server_close(&mut client).await, KICKED);
+    let (held, at_drop) = held_after(tokio::time::Instant::now(), dropped).await;
+    assert!(held >= CLOSE_WAIT && held < CLOSE_WAIT * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    assert!(at_drop.iter().all(|hook| matches!(hook, Hook::Connected(_))), "`on_disconnect` ran before the drop: {at_drop:?}");
+    assert_eq!(disconnected(&app.hooks).await, DisconnectReason::ServerClose { code: KICKED });
+    app.stop().await;
+}
+
+/// A close deadline that has already passed still gives the transport's close its one poll: a
+/// close that completes at once completes before the drop.
+#[tokio::test(start_paused = true)]
+async fn a_passed_close_deadline_still_polls_the_transport_s_close_once() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(CLOSE_WAIT))).await;
+    let Handshake::Switch(switch) = app.table.handshake(head("/plain", |_| {}), None).await else {
+        panic!("a valid upgrade request to a gateway was refused");
+    };
+    let (server, mut client) = pipe().await;
+    let gate = Arc::new(CloseGate::default());
+    gate.open();
+    let dropped = serve_gated(&app, switch, server, gate);
+    client.send(Message::text(json!({ "event": "kick", "id": 1 }).to_string())).await.expect("the message was sent");
+    assert_eq!(server_close(&mut client).await, KICKED);
+    let dropped = within("the upgraded I/O's drop", dropped).await.expect("the I/O reports its drop");
+    assert!(dropped.closed, "the driver dropped the upgraded I/O without polling its close");
+    app.stop().await;
+}
+
+/// A connection ending with no close handshake under way, the server's 1002 for a protocol error
+/// sent without waiting for an answer, gives the transport's close `pong_timeout` of its own.
+#[tokio::test(start_paused = true)]
+async fn a_connection_ending_without_a_close_handshake_gives_its_transport_s_close_pong_timeout() {
+    let app = start_with(GatewayDefaults::default().pong_timeout(ulo::Bound::After(CLOSE_WAIT))).await;
+    let (mut client, dropped) = ungated(&app, "/loose", |_| {}).await;
+    // A masked text frame with RSV1 set, which no negotiated extension defines.
+    client.get_mut().write_all(&[0xC1, 0x80, 0, 0, 0, 0]).await.expect("the frame was written");
+    assert_eq!(server_close(&mut client).await, 1002, "the protocol error's Close");
+    let (held, at_drop) = held_after(tokio::time::Instant::now(), dropped).await;
+    assert!(held >= CLOSE_WAIT && held < CLOSE_WAIT * 3 / 2, "the connection outlived the server's Close by {held:?}");
+    assert!(at_drop.iter().all(|hook| matches!(hook, Hook::Connected(_))), "`on_disconnect` ran before the drop: {at_drop:?}");
+    assert_eq!(disconnected(&app.hooks).await, DisconnectReason::ProtocolError);
+    app.stop().await;
 }
