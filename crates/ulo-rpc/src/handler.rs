@@ -47,9 +47,9 @@ pub(crate) enum Kind {
 ///
 /// Written by hand, the handler states what the attributes read off its signature's types: the
 /// shape on the spec, set from an `Inbound<T>` parameter and a stream reply, and the payload kind
-/// through [`payload`](Self::payload), set from a `Payload<Bytes>`. A shape that does not match
-/// the reply is refused per call rather than at compile time. The costs every transport shares are
-/// on [`HandlerSpec`](ulo::HandlerSpec).
+/// through [`payload`](Self::payload), set from a `Payload<Bytes>` or an `Inbound<Bytes>`. A shape
+/// that does not match the reply is refused per call rather than at compile time. The costs every
+/// transport shares are on [`HandlerSpec`](ulo::HandlerSpec).
 ///
 /// ```
 /// use ulo::scope::Auto;
@@ -120,8 +120,9 @@ impl RpcHandler {
         RpcHandler { kind, call, payload: PayloadKind::Serde, instances: Instances::One }
     }
 
-    /// The payload the call reads: [`PayloadKind::Binary`] for a `Payload<Bytes>` or `Bytes`,
-    /// which a link whose codec is JSON cannot carry; `Serde`, the default, for anything else.
+    /// The payload the call reads: [`PayloadKind::Binary`] for a `Payload<Bytes>`, `Bytes` or
+    /// `Inbound<Bytes>`, which a link whose codec is JSON cannot carry; `Serde`, the default, for
+    /// anything else.
     pub fn payload(mut self, kind: PayloadKind) -> Self {
         self.payload = kind;
         self
