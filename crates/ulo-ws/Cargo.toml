@@ -72,10 +72,14 @@ ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 # `ScriptedTimer`: the clock whose refusal `tests/ping_refused.rs` reads.
 ulo-conformance-support = { path = "../ulo-conformance-support" }
 # `io-util`: the in-memory pipe `tests/table.rs` serves a connection over. `test-util`:
-# `tests/raw_inbox.rs` runs on a paused clock.
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros", "sync", "io-util", "test-util"] }
+# `tests/raw_inbox.rs` runs on a paused clock. `net`: `tests/tls_close.rs`'s TLS client.
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros", "sync", "io-util", "test-util", "net"] }
 # `connect`: the tests drive each gateway through a real WebSocket client.
 tokio-tungstenite = { workspace = true, features = ["connect"] }
+# `tests/tls_close.rs`: a `wss` client on the fixture certificate, against the HTTP server's TLS.
+tokio-rustls.workspace = true
+ulo-net = { path = "../ulo-net" }
+ulo-test-certs = { path = "../ulo-test-certs" }
 
 [lints]
 workspace = true

@@ -29,7 +29,16 @@ ulo-http-conformance = { path = "../ulo-http-conformance", features = ["tokio"] 
 ulo-ws-conformance = { path = "../ulo-ws-conformance" }
 ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 ulo-ws = { path = "../ulo-ws" }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync"] }
+# `time` and `io-util`: `tests/tls_close.rs` bounds its waits and reads the raw TLS stream.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util"] }
+# `tests/tls_close.rs`: the host served over TLS, and a `wss` client on the fixture certificate.
+# `sink`: the client writes through `SinkExt`.
+futures-util = { workspace = true, features = ["sink"] }
+serde_json.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+ulo-net = { path = "../ulo-net" }
+ulo-test-certs = { path = "../ulo-test-certs" }
 
 [lints]
 workspace = true
