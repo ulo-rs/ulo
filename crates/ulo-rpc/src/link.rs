@@ -150,8 +150,11 @@ pub trait Link: Send + Sync + 'static {
     /// brokers), written through `ulo::secrets::setting_url_list`, which also reports an element
     /// that could continue a password or a query of the element before it as `[unreadable]`: an
     /// element holding no `@` is `[unreadable]` when any later element holds one, so the first host
-    /// of `nats://a:4222,nats://u:p@b:4222` is not reported, and a list whose servers each carry
-    /// credentials of their own reads in full. A link whose
+    /// of `nats://a:4222,nats://u:p@b:4222` is not reported, nor, scheme included, any element
+    /// after one holding a `?` or `#`, so no part of a query or fragment is; a list whose servers
+    /// each carry credentials of their own and no query reads in full. What still prints is part
+    /// of a password, one opening with a scheme token after a comma and one holding an `@` and
+    /// then `,//`, each as `ulo::secrets::setting_url_list` states. A link whose
     /// setting is one URL redacts it whole, since a comma may sit inside its password. A server binding no address names itself by it in its shed log's `server`
     /// field, after [`NAME`](Self::NAME), as it is answered. `None` leaves the field at `NAME`
     /// alone, so a link wrapping another forwards it as it forwards `bound`; a link answering

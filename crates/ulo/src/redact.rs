@@ -749,7 +749,7 @@ pub(crate) fn setting_url(url: &str) -> String {
 /// `list` as a module setting reports a comma-separated list of URLs, a client splitting it at its
 /// commas before reading each: each element as [`setting_url`] reports it, joined with `,`. A
 /// comma may sit inside a password or a query value, so the text after it may be the rest of the
-/// element before it. Two rules keep a password's tail out of the report:
+/// element before it. Three rules keep a secret's tail out of the report:
 ///
 /// - An element holding no `@` is `[unreadable]` when any later element holds one, whether or not
 ///   that later element opens with a scheme or `//`: `uZ:1234,//x@broker1:9092` is
@@ -758,19 +758,20 @@ pub(crate) fn setting_url(url: &str) -> String {
 ///   `nats://a:4222,nats://u:p@b:4222` is `nats://[unreadable],nats://b:4222`. An element
 ///   holding an `@` of its own is exempt from this rule, so
 ///   `nats://u:p@a:4222,nats://u:p@b:4222` reads in full.
+/// - An element after any element holding a `?` or `#` is `[unreadable]`, its scheme included: a
+///   query or fragment value may hold a comma, so `nats://h:4222?token=K,//K:1` is
+///   `nats://h:4222,[unreadable]`, and `nats://h:4222?t=a,K://b:1` is `nats://h:4222,[unreadable]`.
+///   The cost is every element after the first `?` or `#`: `nats://h:4222?x=1,nats://g:4222` is
+///   `nats://h:4222,[unreadable]`.
 /// - An element opening with a scheme or `//` starts a new URL, and until the next such element an
 ///   element is also `[unreadable]` when a later one holds an `@`, which its kept text could
-///   precede, or an earlier one holds a `?` or `#`, whose value it could continue.
-///   `nats://u:12,34@h:4222`, a password holding a comma, is `nats://[unreadable],h:4222`;
-///   `nats://h:4222?token=a,b` is `nats://h:4222,[unreadable]`.
+///   precede: `nats://u:12,34@h:4222`, a password holding a comma, is `nats://[unreadable],h:4222`.
 ///
-/// Three readings still print part of a secret. Each element is read as [`setting_url`] reads it,
-/// so an element opening with a scheme token and `://` is reported under that scheme, also where
-/// the token is part of a password running on from the element before: `u:12,ab://x@h:1` is
+/// Two readings still print part of a secret. Each element is read as [`setting_url`] reads it, so
+/// an element opening with a scheme token and `://` is reported under that scheme, also where the
+/// token is part of a password running on from the element before: `u:12,ab://x@h:1` is
 /// `[unreadable],ab://h:1`. A password holding an `@` and then `,//` or `,scheme://` leaves an
-/// element holding an `@` of its own, exempt from the first rule: `P@Q,//R@h` is `Q,//h`. A query
-/// or fragment value holding a comma and then `//` or a scheme token and `://` is read as the next
-/// URL: `nats://h:4222?token=a,//b:1` is `nats://h:4222,//b:1`.
+/// element holding an `@` of its own, exempt from the first rule: `P@Q,//R@h` is `Q,//h`.
 pub(crate) fn setting_url_list(list: &str) -> String {
     let elements: Vec<&str> = list.split(',').map(str::trim).collect();
     let mut url = 0;
@@ -794,9 +795,12 @@ pub(crate) fn setting_url_list(list: &str) -> String {
         .map(|(i, element)| {
             let same = |j: &usize| urls[*j] == urls[i];
             let at_follows = (i + 1..elements.len()).filter(same).any(|j| elements[j].contains('@'));
-            let cut_precedes = (0..i).filter(same).any(|j| elements[j].contains(['?', '#']));
+            if elements[..i].iter().any(|earlier| earlier.contains(['?', '#'])) {
+                // A scheme token here may be the start of a query or fragment value's tail.
+                return String::from("[unreadable]");
+            }
             let before_credentials = !element.contains('@') && at_after[i];
-            report(element, at_follows || cut_precedes || before_credentials)
+            report(element, at_follows || before_credentials)
         })
         .collect();
     reported.join(",")
@@ -1066,7 +1070,12 @@ mod tests {
         assert_eq!(setting_url_list("nats://u:p@a:1,2@b:4222"), "nats://[unreadable],b:4222");
         // A query value holding a comma.
         assert_eq!(setting_url_list("nats://h:4222?token=a,b"), "nats://h:4222,[unreadable]");
-        assert_eq!(setting_url_list("nats://h:4222?x=1,nats://g:4222"), "nats://h:4222,nats://g:4222");
+        // The cost of the second query rule: the second host of a list after a query.
+        assert_eq!(setting_url_list("nats://h:4222?x=1,nats://g:4222"), "nats://h:4222,[unreadable]");
+        assert_eq!(setting_url_list("nats://h:4222?token=K,//K:1"), "nats://h:4222,[unreadable]");
+        assert_eq!(setting_url_list("nats://h:4222#K,nats://K:1"), "nats://h:4222,[unreadable]");
+        // A scheme token after the cut may be part of the value.
+        assert_eq!(setting_url_list("nats://h:4222?t=a,K://b:1"), "nats://h:4222,[unreadable]");
         assert_eq!(setting_url_list("u:p@broker1:9092,ssl://u:p@broker2:9093,broker3:9094"), "broker1:9092,ssl://broker2:9093,broker3:9094");
         // A password holding `,//` or `,scheme://`: the element before an `@` is not reported.
         assert_eq!(setting_url_list("uZ:1234,//x@broker1:9092"), "[unreadable],//broker1:9092");
@@ -1236,6 +1245,36 @@ mod tests {
         })
     }
 
+    /// The list rule before an element after any `?` or `#` became `[unreadable]`: only the
+    /// elements of the URL the cut sits in were, so a `//` or a scheme ended its reach. Kept so the
+    /// enumeration shows it fails on that rule.
+    fn list_before_the_cut_rule(list: &str) -> String {
+        let elements: Vec<&str> = list.split(',').map(str::trim).collect();
+        let mut url = 0;
+        let urls: Vec<usize> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, element)| {
+                if i > 0 && super::opens_url(element) {
+                    url += 1;
+                }
+                url
+            })
+            .collect();
+        let reported: Vec<String> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, element)| {
+                let same = |j: &usize| urls[*j] == urls[i];
+                let at_follows = (i + 1..elements.len()).filter(same).any(|j| elements[j].contains('@'));
+                let cut_precedes = (0..i).filter(same).any(|j| elements[j].contains(['?', '#']));
+                let before_credentials = !element.contains('@') && elements[i + 1..].iter().any(|later| later.contains('@'));
+                super::report(element, at_follows || cut_precedes || before_credentials)
+            })
+            .collect();
+        reported.join(",")
+    }
+
     /// Whether a userinfo holds an `@` before a `,`. `P@Q,//R@h` reads as one URL with the userinfo
     /// `P@Q,//R`, and as two, `P@Q` and `//R@h`, in which `Q` is a host; an element holding an `@`
     /// of its own is reported as the host it reads as, so that second reading prints `Q`. The
@@ -1261,6 +1300,16 @@ mod tests {
         all
     }
 
+    /// A query or fragment value of a URL or a list, printed nowhere, a scheme position included.
+    const IN_A_QUERY: [&str; 6] = [
+        "nats://h:4222?t={}:1",
+        "nats://h:4222#{}:1",
+        "h:4222?t={}:1",
+        "nats://h:4222?t={},nats://x:1",
+        "nats://h:4222#{},x:1",
+        "a:1,h:4222?t={}:1",
+    ];
+
     const ONE_SLOT: [&str; 13] = [
         "{}@billing:7000",
         "tcp://{}@billing:7000",
@@ -1282,8 +1331,12 @@ mod tests {
     /// A userinfo is every string over `K x : / @ , ? #` and carries the marker `K`, in one or two
     /// places of a URL or a list. Neither function prints the marker outside a scheme token that
     /// opens an element, whatever the userinfo holds: a comma, a `//`, a `scheme://`, an `@`, a
-    /// `?`; the userinfos that read as two URLs (`reads_as_two_urls`) are the one set left out. Planted breaks: the rule that makes an element holding no `@` unreadable ahead of any
-    /// later `@` removed; `report` ignoring its `unreadable` argument.
+    /// `?`; the userinfos that read as two URLs (`reads_as_two_urls`) are the one set left out. The
+    /// same strings, all of them, fill a query or a fragment (`IN_A_QUERY`), whose marker prints
+    /// nowhere, a scheme position included. Planted breaks: the rule that makes an element holding
+    /// no `@` unreadable ahead of any later `@` removed; the rule that makes every element after a
+    /// `?` or `#` unreadable removed, or keeping its scheme; `report` ignoring its `unreadable`
+    /// argument.
     #[test]
     fn no_userinfo_over_a_small_alphabet_prints_its_marker_outside_a_scheme() {
         assert!(prints_the_marker("nats://h:4222,K:12") && prints_the_marker("redis://h/xK") && !prints_the_marker("K://[unreadable],h:4222"));
@@ -1295,6 +1348,16 @@ mod tests {
                 let text = template.replace("{}", user);
                 for reported in [setting_url(&text), setting_url_list(&text)] {
                     if prints_the_marker(&reported) {
+                        leaked.push((text.clone(), reported));
+                    }
+                }
+            }
+        }
+        for value in strings(5) {
+            for template in IN_A_QUERY {
+                let text = template.replace("{}", &value);
+                for reported in [setting_url(&text), setting_url_list(&text)] {
+                    if reported.contains('K') {
                         leaked.push((text.clone(), reported));
                     }
                 }
@@ -1324,6 +1387,20 @@ mod tests {
             assert!(!prints_the_marker(&setting_url_list(text)), "{text} -> {}", setting_url_list(text));
         }
         let leaked = strings(4).iter().filter(|user| ONE_SLOT.iter().any(|t| prints_the_marker(&list_before_the_credentials_rule(&t.replace("{}", user))))).count();
+        assert!(leaked > 0);
+    }
+
+    /// The same enumeration against the list rule before the cut clause: a query or fragment
+    /// holding `,//` or `,scheme://` prints its tail as the next URL, so the oracle sees it, and
+    /// the current rule does not print it.
+    #[test]
+    fn the_list_rule_before_the_cut_clause_prints_a_query_tail() {
+        for text in ["nats://h:4222?token=K,//K:1", "nats://h:4222#K,nats://K:1", "h:4222?t=K,//K:1"] {
+            let reported = list_before_the_cut_rule(text);
+            assert!(prints_the_marker(&reported), "{text} -> {reported}");
+            assert!(!prints_the_marker(&setting_url_list(text)), "{text} -> {}", setting_url_list(text));
+        }
+        let leaked = strings(4).iter().filter(|user| IN_A_QUERY.iter().any(|t| prints_the_marker(&list_before_the_cut_rule(&t.replace("{}", user))))).count();
         assert!(leaked > 0);
     }
 }

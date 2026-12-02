@@ -1918,9 +1918,12 @@ mod tests {
     /// The server's shed log names the link by it as answered.
     #[test]
     fn the_endpoint_is_each_server_without_its_credentials() {
-        let url = "nats://user:pw-one@a:4222?token=pw-two, tls://u:pw-three@b:4222#pw-four,nats://pw-five@c:4222";
+        let url = "nats://user:pw-one@a:4222, tls://u:pw-three@b:4222,nats://pw-five@c:4222";
         let endpoint = Link::endpoint(&Nats::url(url)).expect("an endpoint");
         assert_eq!(endpoint, "nats://a:4222,tls://b:4222,nats://c:4222");
+        let url = "nats://user:pw-one@a:4222?token=pw-two, tls://u:pw-three@b:4222#pw-four,nats://pw-five@c:4222";
+        let endpoint = Link::endpoint(&Nats::url(url)).expect("an endpoint");
+        assert_eq!(endpoint, "nats://a:4222,[unreadable],[unreadable]", "an element after a query or fragment could continue its value");
         assert!(!endpoint.contains("pw"), "a credential reached the endpoint: {endpoint}");
     }
 

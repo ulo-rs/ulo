@@ -58,17 +58,17 @@ pub fn setting_url(url: &str) -> String {
 /// An element holding no `@` is `[unreadable]` when any later element holds one, even one opening
 /// with a scheme or `//`, because `uZ:1234,//x` may be one password. The cost is the first host of
 /// a list where only a later URL carries credentials; an element holding an `@` of its own is
-/// exempt. Beyond that, until an element opens with a scheme or `//`, an element is `[unreadable]`
-/// when a later one holds an `@` or an earlier one a `?` or `#`: what it keeps could be part of
-/// either.
+/// exempt. An element after any element holding a `?` or `#` is `[unreadable]` too, its scheme
+/// included, because a query or fragment value may hold a comma and what follows it may read as a
+/// scheme. The cost is every element after the first `?` or `#`. Beyond that, until an element opens with a
+/// scheme or `//`, an element is `[unreadable]` when a later one holds an `@`: what it keeps could
+/// be part of a userinfo.
 ///
-/// Three readings still print text the list's writer may have meant as a secret. An element
-/// opening with a scheme token and `://` is reported under that scheme, as [`setting_url`] reads
-/// it, also where the token is part of a password running on from the element before:
-/// `u:12,ab://x@h:1` is `[unreadable],ab://h:1`. A password holding an `@` and then `,//` or
-/// `,scheme://` leaves an element holding an `@` of its own, exempt from the rule above:
-/// `P@Q,//R@h` is `Q,//h`. A query or fragment value holding a comma and then `//` or a scheme
-/// token and `://` is read as the next URL: `nats://h:4222?token=a,//b:1` is `nats://h:4222,//b:1`.
+/// Two readings still print text the list's writer may have meant as a secret. An element opening
+/// with a scheme token and `://` is reported under that scheme, as [`setting_url`] reads it, also
+/// where the token is part of a password running on from the element before: `u:12,ab://x@h:1` is
+/// `[unreadable],ab://h:1`. A password holding an `@` and then `,//` or `,scheme://` leaves an
+/// element holding an `@` of its own, exempt from the rule above: `P@Q,//R@h` is `Q,//h`.
 ///
 /// ```
 /// use ulo::secrets::setting_url_list;
@@ -80,10 +80,13 @@ pub fn setting_url(url: &str) -> String {
 /// assert_eq!(setting_url_list("uZ:1234,//x@broker1:9092"), "[unreadable],//broker1:9092");
 /// // The cost: the first host, whose element carries no credential of its own, is lost.
 /// assert_eq!(setting_url_list("nats://a:4222,nats://u:p@b:4222"), "nats://[unreadable],nats://b:4222");
+/// // A query's tail, and every element after a query, is not reported.
+/// assert_eq!(setting_url_list("nats://h:4222?token=K,//K:1"), "nats://h:4222,[unreadable]");
+/// assert_eq!(setting_url_list("nats://h:4222?token=a,K://b"), "nats://h:4222,[unreadable]");
+/// assert_eq!(setting_url_list("nats://h:4222?x=1,nats://g:4222"), "nats://h:4222,[unreadable]");
 /// // The readings that still print part of a secret.
 /// assert_eq!(setting_url_list("u:12,ab://x@h:1"), "[unreadable],ab://h:1");
 /// assert_eq!(setting_url_list("P@Q,//R@h"), "Q,//h");
-/// assert_eq!(setting_url_list("nats://h:4222?token=a,//b:1"), "nats://h:4222,//b:1");
 /// ```
 pub fn setting_url_list(list: &str) -> String {
     crate::redact::setting_url_list(list)
