@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::net::Ipv6Addr;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -173,10 +174,16 @@ impl Drop for State {
 }
 
 impl Kafka {
-    /// The link on `brokers`, a comma-separated `host:port` list, connected lazily. An entry
-    /// written `ssl://host:port` selects `security.protocol=SSL`, which the crate's `tls` feature
-    /// compiles in. An entry holding `@` is refused where a client takes the link and by a
-    /// server's `prepare`: a broker carries no credentials, and the link sets no SASL option.
+    /// The link on `brokers`, a comma-separated list of `[scheme://]host:port` entries, connected
+    /// lazily. The scheme is `plaintext`, the same as none, or `ssl`, which selects
+    /// `security.protocol=SSL` and which the crate's `tls` feature compiles in; either is read in
+    /// any case. The host is a DNS name of ASCII letters, digits, `-` and `_`, an IPv4 address,
+    /// or an IPv6 address in brackets, `[::1]` or `[fe80::1%en0]`. The port is required, though
+    /// librdkafka defaults it, and `host:port` with the port's leading zeros dropped is at most 255
+    /// bytes, past which librdkafka cuts it. Space around an entry and an empty entry are ignored.
+    ///
+    /// Any other entry is refused where a client takes the link and by a server's `prepare`, and
+    /// so is one holding `@`: a broker carries no credentials, and the link sets no SASL option.
     pub fn brokers(brokers: impl Into<String>) -> Self {
         Kafka {
             brokers: brokers.into(),
@@ -436,8 +443,9 @@ impl Link for Kafka {
     }
 
     /// Refuses, besides a link with no runtime, brokers naming no broker, an entry that is not
-    /// `host:port` or holds `@`, or `ssl://` entries mixed with plaintext ones or without the
-    /// `tls` feature; and a `reply_topic(..)` Kafka names no topic, by the rule a pattern follows,
+    /// `[scheme://]host:port` as [`brokers`](Kafka::brokers) reads one or holds `@`, or `ssl://`
+    /// entries mixed with plaintext ones or without the `tls` feature; and a `reply_topic(..)`
+    /// Kafka names no topic, by the rule a pattern follows,
     /// as `NameInvalid` or `NameTooLong`. `RpcClient::new` refuses the client as `UnusableLink`
     /// and `RpcClientModule`'s init hook fails the app's `connect`, so a client that could never
     /// connect or create its reply topic fails at startup. A server's `prepare` reports it too.
@@ -758,21 +766,16 @@ struct Brokers {
 
 impl Brokers {
     fn parse(text: &str) -> Result<Brokers, BoxError> {
-        // librdkafka logs `bootstrap.servers`. Checked ahead of the split into entries, and quoting
-        // none of the setting: a userinfo may hold a comma, `//` or `://`, and `setting_url_list`
-        // reads the part before it as a URL of its own, `ssl://user:1234,ssl://..@broker:9092`
-        // as `ssl://user:1234`.
+        // librdkafka logs `bootstrap.servers`. No refusal here quotes the setting: a userinfo may
+        // hold a comma, `//` or `://`, and `setting_url_list` reads the part before it as a URL of
+        // its own, `ssl://user:1234,ssl://..@broker:9092` as `ssl://user:1234`. `@` is checked
+        // ahead of the split into entries, so such a list is refused for its credentials.
         if text.contains('@') {
             return Err("the Kafka link's brokers hold an `@`: a broker is `host:port` and carries no credentials".into());
         }
-        // An entry is quoted as the list reports it: a `?` or `#` in an earlier entry may open a
-        // value the entry continues.
-        let reported = ulo::secrets::setting_url_list(text);
-        let mut reported = reported.split(',');
         let mut entries = Vec::new();
         let mut ssl = None;
-        for entry in text.split(',') {
-            let shown = reported.next().unwrap_or("[unreadable]");
+        for (position, entry) in (1..).zip(text.split(',')) {
             let entry = entry.trim();
             if entry.is_empty() {
                 continue;
@@ -788,9 +791,12 @@ impl Brokers {
             if *ssl.get_or_insert(secure) != secure {
                 return Err("the Kafka link's brokers mix `ssl://` and plaintext entries".into());
             }
-            let port = address.rsplit_once(':').map(|(_, port)| port);
-            if port.is_none_or(|port| port.parse::<u16>().is_err()) {
-                return Err(format!("the Kafka link's broker `{shown}` is not `host:port`").into());
+            if !is_host_port(address) {
+                return Err(format!(
+                    "entry {position} of the Kafka link's brokers is not `[scheme://]host:port`: a scheme is `plaintext` or `ssl`, \
+                     and a host a DNS name, an IPv4 address or a bracketed IPv6 address"
+                )
+                .into());
             }
             entries.push(address.to_owned());
         }
@@ -811,6 +817,33 @@ impl Brokers {
             config.set("security.protocol", "ssl");
         }
         config
+    }
+}
+
+/// Whether `address` is `host:port`. librdkafka takes more and reads it otherwise: a missing port
+/// as 9092, an empty host as `localhost`, an unbracketed IPv6 address as a host with no port, and
+/// `h:9092?x=y:1` or `h/x:9092` as a host name, which it logs.
+fn is_host_port(address: &str) -> bool {
+    let Some((host, port)) = address.rsplit_once(':') else { return false };
+    // `u16::from_str` takes a leading `+`.
+    if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+        return false;
+    }
+    // librdkafka writes `host:port` into 255 bytes, the port without leading zeros, and cuts the
+    // rest, the port first: a 250-byte host on port 65535 is dialled on port 6553.
+    if host.len() + 1 + port.trim_start_matches('0').len().max(1) > 255 {
+        return false;
+    }
+    // `_` is in no DNS host name, and container and service names hold it.
+    let word = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.strip_suffix(']').is_some_and(|inner| {
+            // `Ipv6Addr` reads no zone, which `getaddrinfo` does: an interface's name or index.
+            let (address, zone) = inner.split_once('%').map_or((inner, None), |(address, zone)| (address, Some(zone)));
+            address.parse::<Ipv6Addr>().is_ok() && zone.is_none_or(|zone| zone.split('.').all(word))
+        }),
+        // An IPv4 address is such a name too. A trailing dot is a fully qualified name's.
+        None => host.strip_suffix('.').unwrap_or(host).split('.').all(word),
     }
 }
 
@@ -2126,9 +2159,11 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         runtime.block_on(async {
             let handed: Arc<dyn Runtime> = Arc::new(Tokio::current());
-            for (brokers, refusal) in
-                [("user:pw@127.0.0.1:9", "hold an `@`"), ("127.0.0.1", "`127.0.0.1` is not `host:port`"), (" , ", "names no broker")]
-            {
+            for (brokers, refusal) in [
+                ("user:pw@127.0.0.1:9", "hold an `@`"),
+                ("127.0.0.1", "entry 1 of the Kafka link's brokers is not `[scheme://]host:port`"),
+                (" , ", "names no broker"),
+            ] {
                 let refused = match ulo_rpc::RpcClient::new(Kafka::brokers(brokers), Arc::clone(&handed)) {
                     Ok(_) => panic!("a client on the brokers `{brokers}` was built"),
                     Err(refused) => refused,
@@ -2169,23 +2204,120 @@ mod tests {
         assert_eq!(split, "[unreadable],h:9092", "a password holding a comma leaves its start unreported");
     }
 
-    /// The connect timeout and the malformed-broker refusal are shown whole, and neither carries
-    /// a credential, written as userinfo or as a query, one an earlier entry's `?` opens included.
-    /// Planted breaks: the timeout naming the setting as written; the refusal quoting the entry as
-    /// written, or as `setting_url` reports it alone.
+    /// The connect timeout is shown whole and carries no credential. Planted break: the timeout
+    /// naming the setting as written.
     #[test]
-    fn the_broker_errors_carry_no_credentials() {
+    fn the_connect_timeout_carries_no_credentials() {
         let link = Kafka::brokers("user:hunter2-sentinel@broker1:9092");
         let timed_out = link.connect_timed_out();
         let shown = format!("{timed_out} {timed_out:?} {}", timed_out.address());
         assert!(shown.contains("broker1:9092"), "{shown}");
         assert!(!shown.contains("hunter2-sentinel"), "{shown}");
-        let refusal = Brokers::parse("broker1?password=hunter2-sentinel").err().expect("a broker with no port is refused").to_string();
-        assert!(refusal.contains("`broker1` is not `host:port`"), "{refusal}");
-        assert!(!refusal.contains("hunter2-sentinel"), "{refusal}");
-        let continued = Brokers::parse("broker1?password=abc:9092,hunter2-sentinel").err().expect("an entry with no port is refused").to_string();
-        assert!(continued.contains("`[unreadable]` is not `host:port`"), "{continued}");
-        assert!(!continued.contains("hunter2-sentinel"), "{continued}");
+    }
+
+    /// An entry that is not `[scheme://]host:port` is refused by its place in the list. The whole
+    /// message is compared, so none of the setting is in it. Planted breaks: the port checked
+    /// alone, which takes a query, a path or `%40` before it; the port left to `u16::from_str`,
+    /// which takes `+9092`; any bracketed text, or any zone, taken as an IPv6 host; an empty
+    /// label taken; a `host:port` over 255 bytes taken; the refusal quoting the entry.
+    #[test]
+    fn an_entry_that_is_not_host_port_is_refused_quoting_none_of_the_setting() {
+        let refused = |brokers: &str, position: u32| {
+            let refusal = Brokers::parse(brokers).err().unwrap_or_else(|| panic!("`{brokers}` was accepted")).to_string();
+            let expected = format!(
+                "entry {position} of the Kafka link's brokers is not `[scheme://]host:port`: a scheme is `plaintext` or `ssl`, and a \
+                 host a DNS name, an IPv4 address or a bracketed IPv6 address"
+            );
+            assert_eq!(refusal, expected, "`{brokers}`");
+        };
+        for entry in [
+            "broker1",
+            "broker1:",
+            "broker1:port",
+            "broker1:65536",
+            "broker1:+9092",
+            "broker1:-1",
+            ":9092",
+            ".:9092",
+            "a..b:9092",
+            ".broker1:9092",
+            "broker 1:9092",
+            "broker1 :9092",
+            "broker1:9092?pw=x:9093",
+            "broker1:9092#x:1",
+            "broker1?pw=x:9092",
+            "broker1#x:9092",
+            "broker1/x:9092",
+            "broker1:9092/",
+            "user%40broker1:9092",
+            "user:pw%40broker1:9092",
+            "caf\u{e9}:9092",
+            "::1:9092",
+            "2001:db8::7",
+            "[::1]",
+            "[::1:9092",
+            "::1]:9092",
+            "[]:9092",
+            "[broker1]:9092",
+            "[127.0.0.1]:9092",
+            "[::1]x:9092",
+            "[fe80::1%]:9092",
+            "[fe80::1%en0/x]:9092",
+            "[fe80::1%25%40]:9092",
+            "sasl_ssl://broker1:9092",
+            "sasl_plaintext://broker1:9092",
+            "kafka://broker1:9092",
+            "plaintext://plaintext://broker1:9092",
+            "plaintext://broker1:9092/",
+            "plaintext://",
+        ] {
+            refused(entry, 1);
+            refused(&format!("broker0:9092,{entry}"), 2);
+        }
+        refused("broker0:9092,,broker1", 3);
+        refused("broker1?password=abc:9092,hunter2-sentinel", 1);
+        refused(&format!("{}:65535", "a".repeat(250)), 1);
+        refused(&format!("{}:000", "a".repeat(254)), 1);
+        refused(&format!("[fe80::1%{}]:9092", "e".repeat(241)), 1);
+    }
+
+    /// Every `[scheme://]host:port` form is taken and handed to librdkafka without its scheme.
+    /// Planted breaks: no `_` in a name; no trailing dot; no bracketed host; no zone; the scheme
+    /// read in lower case alone; the entries untrimmed, or the empty one refused; a port's leading
+    /// zeros counted toward `host:port`'s 255 bytes, or the bound off by one.
+    #[test]
+    fn each_host_port_entry_is_taken_without_its_scheme() {
+        for (written, taken) in [
+            ("broker1:9092", "broker1:9092"),
+            ("localhost:0", "localhost:0"),
+            ("kafka-1.default.svc.cluster.local:65535", "kafka-1.default.svc.cluster.local:65535"),
+            ("broker1.example.com.:9092", "broker1.example.com.:9092"),
+            ("my_project_kafka_1:9092", "my_project_kafka_1:9092"),
+            ("xn--caf-dma:9092", "xn--caf-dma:9092"),
+            ("10.0.0.7:9092", "10.0.0.7:9092"),
+            ("[::1]:9092", "[::1]:9092"),
+            ("[2001:DB8::7]:9092", "[2001:DB8::7]:9092"),
+            ("[::ffff:10.0.0.7]:9092", "[::ffff:10.0.0.7]:9092"),
+            ("[fe80::1%en0]:9092", "[fe80::1%en0]:9092"),
+            ("[fe80::1%eth0.100]:9092", "[fe80::1%eth0.100]:9092"),
+            ("[fe80::1%4]:9092", "[fe80::1%4]:9092"),
+            ("plaintext://broker1:9092", "broker1:9092"),
+            ("PlainText://[::1]:9092", "[::1]:9092"),
+            (" broker1:9092 , plaintext://broker2:9093,, ", "broker1:9092,broker2:9093"),
+        ] {
+            let brokers = Brokers::parse(written).unwrap_or_else(|refusal| panic!("`{written}` was refused: {refusal}"));
+            assert_eq!((brokers.list.as_str(), brokers.ssl), (taken, false), "`{written}`");
+        }
+        for written in [format!("{}:65535", "a".repeat(249)), format!("{}:0009", "a".repeat(252)), format!("{}:0", "a".repeat(253))] {
+            let brokers = Brokers::parse(&written).unwrap_or_else(|refusal| panic!("a {}-byte entry was refused: {refusal}", written.len()));
+            assert_eq!(brokers.list, written);
+        }
+        let secure = Brokers::parse("SSL://broker1:9093,ssl://[::1]:9093").map(|brokers| (brokers.list, brokers.ssl));
+        match (cfg!(feature = "tls"), secure) {
+            (true, Ok(taken)) => assert_eq!(taken, ("broker1:9093,[::1]:9093".to_owned(), true)),
+            (false, Err(refusal)) => assert!(refusal.to_string().contains("which needs the crate's `tls` feature"), "{refusal}"),
+            (tls, answer) => panic!("`ssl://` entries, the `tls` feature {tls}: {answer:?}"),
+        }
     }
 
     /// An entry holding `@` is refused, `host:port` after it or not, and the refusal quotes none
