@@ -113,7 +113,9 @@ handshake with no `Host`, with two `Host` lines or with `Transfer-Encoding`, or 
 `GatewayTable::handshake`'s `Connection: close`, fails the
 scenario that names the case: `handshake_refuses_a_missing_host`,
 `handshake_refuses_two_host_lines`, `handshake_refuses_transfer_encoding` or
-`handshake_refuses_content_length_beside_transfer_encoding`.
+`handshake_refuses_content_length_beside_transfer_encoding`. A WebSocket server over TLS whose
+connection ends after a close handshake with no `close_notify` fails
+`close_ends_the_stream_with_an_end_of_file`.
 
 ## Reading a failure
 

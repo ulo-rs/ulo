@@ -50,7 +50,7 @@ use crate::close::{CloseCode, CloseCodeError, by_kind, check_reason, truncated};
 use crate::gateway::{ConnectRefused, DisconnectReason, GatewayRuntime, GatewaySettings, Instance, Messages, Overflow, Refuse};
 use crate::rooms::{BroadcastError, Hub};
 use crate::session::SessionHandle;
-use crate::table::{AnswerHold, MessagesRead};
+use crate::table::{AnswerHold, CLOSE_GRACE, MessagesRead};
 use crate::trace;
 use crate::transport::{ConnectCx, ConnectInner, ConnectReply, ConnectionInfo, CxInner, NoHandler, Reply, UpgradeHead, Ws, WsConnect, WsCx};
 
@@ -616,9 +616,9 @@ impl Switch {
     /// none is free), then `OnConnect`. It then reads messages until it closes. Once the WebSocket
     /// has ended, served or refused after the 101, the driver closes the upgraded stream through
     /// its `poll_close`, which over TLS sends `close_notify`, and drops it when that close
-    /// completes or when what is left of the close handshake's `pong_timeout` has passed, a whole
-    /// `pong_timeout` for a connection that ended with no close handshake under way. Then
-    /// `on_disconnect` runs for a connection whose `OnConnect` ran.
+    /// completes or at the shorter of what is left of the close handshake's `pong_timeout`, a whole
+    /// `pong_timeout` for a connection that ended with no close handshake under way, and half a
+    /// second. Then `on_disconnect` runs for a connection whose `OnConnect` ran.
     ///
     /// `upgraded` may resolve only once the 101 has been written, as hyper's upgrade does; a
     /// server holding the stream already passes `async move { Ok(io) }`. An `Err` ends the
@@ -777,19 +777,27 @@ where
 /// without it, the stream closes the socket with no `close_notify`.
 ///
 /// It waits under `deadline`, what is left of the close handshake's wait for the peer's Close, and
-/// for at most `pong_timeout` on a connection that ended without one. A deadline already spent
-/// still gives the close one poll, which writes `close_notify` wherever the socket has room.
+/// for at most `pong_timeout` on a connection that ended without one, and in no case past
+/// [`CLOSE_GRACE`], so a close that stays pending, the peer having stopped reading once the
+/// WebSocket's own frames were written, never holds the socket under `pong_timeout = Unbounded`.
+/// A peer that stops reading earlier holds the connection in the read loop's write, which neither
+/// bound reaches. A deadline already spent still gives the close one poll, which writes
+/// `close_notify` wherever the socket has room.
 async fn shut<Io>(mut ws: WebSocketStream<Io>, deadline: Option<BoxFuture<'static, ()>>, accept: &Accept)
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut deadline = deadline.or_else(|| accept.gateway.limits.pong_timeout.map(|after| accept.runtime.sleep(after)));
+    let mut grace = Some(accept.runtime.sleep(CLOSE_GRACE));
     let io = ws.get_mut();
     let closed = poll_fn(|cx| {
         if let Poll::Ready(closed) = Pin::new(&mut *io).poll_close(cx) {
             return Poll::Ready(Some(closed));
         }
-        poll_sleep(&mut deadline, cx).map(|()| None)
+        if poll_sleep(&mut deadline, cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        poll_sleep(&mut grace, cx).map(|()| None)
     })
     .await;
     match closed {
