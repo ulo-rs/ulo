@@ -27,7 +27,7 @@ use ulo_runtime_tokio::Tokio;
 use ulo_rpc::link::ClientProbe;
 use ulo_rpc::link::{HoldUntil, Inbound, TaskPanics};
 use ulo_transport::sync::ordered;
-use ulo_transport::{Count, Details, ErrorKind, SHUTDOWN_MESSAGE};
+use ulo_transport::{CUT_GRACE, Count, Details, ErrorKind, SHUTDOWN_MESSAGE};
 use ulo_rpc::{
     Ack, CallHeaders, Capabilities, Codec, ConnectTimedOut, Data, Delivery, DeliveryMode, ErrorBody, Frame, Instances, Link, NameTooLong,
     NoDestination, NoTimer, Ordering as Order, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
@@ -175,9 +175,6 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 /// among this many the writer has not taken.
 const WRITE_QUEUE: usize = 64;
 
-/// How long a server's `close` waits, from its first poll, for its writer to publish the answers
-/// queued before it and for the broker to close the connection (transports DESIGN §5.2).
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The RabbitMQ link.
 ///

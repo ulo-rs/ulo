@@ -20,7 +20,7 @@ use ulo_net::{Activation, BindError, BoundListener, Endpoint, EndpointSpec, Host
 use ulo_rpc::link::Inbound;
 use ulo_rpc::{Ack, CallerGone, Capabilities, Codec, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, NoTimer, Outbound, Pattern, ReplyPath, ReplyTo};
 use ulo_transport::sync::{Watch, ordered};
-use ulo_transport::{Count, Detail, Details, ErrorKind, TaskSet};
+use ulo_transport::{CUT_GRACE, Count, Detail, Details, ErrorKind, TaskSet};
 
 use crate::leading::{self, Calling};
 
@@ -56,14 +56,6 @@ const REPLY_QUEUE: usize = 64;
 
 /// Reads a connection makes between the turns it gives the runtime's other tasks.
 const READS_PER_TURN: usize = 32;
-
-/// How long, at most, a connection outlives the end of a `close`, completed or cut, the link's
-/// drop, or, on a client, its reply lane's drop: its writer delivering what was queued before the
-/// end, its reader discarding what the peer still sends (transports DESIGN §5.2, "A cut
-/// `close`"). Measured with the app's `Timer` on a server, and on a client with the clock of the
-/// runtime its client hands `connect`, the app's inside an app. A clock that refuses the grace,
-/// its runtime shut down, bounds no linger: the connection drops at once.
-pub const CUT_GRACE: Duration = Duration::from_secs(2);
 
 const RUNNING: u8 = 0;
 const DRAINING: u8 = 1;

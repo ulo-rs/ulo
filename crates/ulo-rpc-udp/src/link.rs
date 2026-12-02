@@ -20,7 +20,7 @@ use ulo_rpc::{
     Ack, Capabilities, Codec, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, Link, NoTimer, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
 };
 use ulo_transport::sync::{Watch, ordered};
-use ulo_transport::{Details, ErrorKind};
+use ulo_transport::{CUT_GRACE, Details, ErrorKind};
 
 /// The largest UDP payload over IPv4: 65,535 less the IP and UDP headers. One frame is one
 /// datagram, envelope included.
@@ -36,10 +36,6 @@ const REPLY_QUEUE: usize = 64;
 /// Datagrams queued for one socket's writer ahead of the next send's wait: each send is queued at its call and waits until it is
 /// among this many the writer has not taken.
 const WRITE_QUEUE: usize = 64;
-
-/// How long the server's writer keeps the socket after the link drops, to send what was queued
-/// before it (transports DESIGN §5.2, "A cut `close`"), measured with the app's `Timer`.
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The UDP link: a server binds its endpoint, a client sends to it.
 ///
