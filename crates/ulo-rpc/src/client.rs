@@ -22,6 +22,7 @@
 //! call made after [`RpcClient::close`], or after `RpcClientModule`'s destroy hook, fails
 //! `Unavailable` with "client closed" and opens no connection.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
@@ -34,6 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use futures_core::Stream;
 use futures_core::stream::BoxStream;
 use futures_util::{FutureExt, StreamExt};
@@ -605,7 +607,8 @@ impl RpcClient {
         StreamCall::new(Spec::new(self, pattern, Shape::ServerStreaming, Request::One(payload)))
     }
 
-    /// A streamed request answered by one reply.
+    /// A streamed request answered by one reply. Items of type `Bytes` on a link that carries no
+    /// binary payload fail the call `binary_unsupported` before it connects.
     pub fn send_stream<S, Res>(&self, pattern: &str, items: S) -> Call<Res>
     where
         S: Stream + Send + 'static,
@@ -615,7 +618,8 @@ impl RpcClient {
         Call { _res: PhantomData, spec: Spec::new(self, pattern, Shape::ClientStreaming, self.items(items)) }
     }
 
-    /// A streamed request answered by a stream of replies.
+    /// A streamed request answered by a stream of replies. Items of type `Bytes` on a link that
+    /// carries no binary payload fail the call `binary_unsupported` before it connects.
     pub fn duplex<S, Res>(&self, pattern: &str, items: S) -> StreamCall<Res>
     where
         S: Stream + Send + 'static,
@@ -631,6 +635,10 @@ impl RpcClient {
         S::Item: Serialize,
     {
         let codec = self.inner.codec;
+        // The server refuses `Inbound<Bytes>` on a JSON link the same way, by type, in `prepare`.
+        if TypeId::of::<S::Item>() == TypeId::of::<Bytes>() && !codec.binary() {
+            return Request::One(Err(binary_unsupported()));
+        }
         Request::Stream(Box::pin(items.map(move |item| encode(codec, &item))))
     }
 }
@@ -639,14 +647,15 @@ impl RpcClient {
 /// that writes them is refused here, before any I/O.
 fn encode<T: Serialize + ?Sized>(codec: Codec, value: &T) -> Result<Data, RpcError> {
     match codec.encode_checked(value) {
-        Ok((_, true)) if !codec.binary() => Err(RpcError::new(
-            ErrorKind::BadRequest,
-            "a binary payload cannot travel on a JSON link; set `.codec(Codec::Cbor)` on the link",
-        )
-        .with_reason("binary_unsupported")),
+        Ok((_, true)) if !codec.binary() => Err(binary_unsupported()),
         Ok((data, _)) => Ok(data),
         Err(err) => Err(RpcError::new(ErrorKind::BadRequest, format!("the payload could not be encoded: {err}"))),
     }
+}
+
+fn binary_unsupported() -> RpcError {
+    RpcError::new(ErrorKind::BadRequest, "a binary payload cannot travel on a JSON link; set `.codec(Codec::Cbor)` on the link")
+        .with_reason("binary_unsupported")
 }
 
 /// What every builder carries.
@@ -1688,7 +1697,9 @@ impl<Res> Stream for RpcStream<Res> {
 /// event's pattern over 241 bytes among them, `BadRequest` with `reason: "name_too_long"`, and a
 /// pattern holding what the link cannot carry, a Kafka pattern holding `/` among them,
 /// `BadRequest` with `reason: "name_invalid"`, each before it is sent; a binary payload on a JSON link `BadRequest`
-/// with `reason: "binary_unsupported"`, before any I/O; a call of a shape the link's
+/// with `reason: "binary_unsupported"`, before any I/O for one payload and for a streamed request
+/// whose item type is `Bytes`, and for a streamed item of another type that writes raw bytes when
+/// the client encodes it, after the call's `open`; a call of a shape the link's
 /// `Capabilities::shapes` leave out `Unimplemented` with `reason: "shape_unsupported"`, before any
 /// I/O, and a streamed reply a server on such a link cannot write the same; a stream whose caller
 /// left more reply items unread than the client's `max_queued_items`, or more bytes than its
@@ -2674,9 +2685,23 @@ mod tests {
     struct FedLink {
         lane: Arc<Mutex<Option<UnboundedSender<Frame>>>>,
         sent: Arc<Mutex<Vec<Frame>>>,
+        cbor: bool,
     }
 
     impl FedLink {
+        /// The same link reporting a codec that carries raw bytes.
+        fn cbor() -> Self {
+            FedLink { cbor: true, ..FedLink::default() }
+        }
+
+        fn kinds(&self) -> Vec<&'static str> {
+            self.sent().iter().map(Frame::kind).collect()
+        }
+
+        fn connected(&self) -> bool {
+            self.lane.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+        }
+
         fn reply(&self, frame: Frame) {
             let lane = self.lane.lock().unwrap_or_else(PoisonError::into_inner);
             lane.as_ref().expect("the client connected").unbounded_send(frame).expect("the reply lane is open");
@@ -2700,7 +2725,7 @@ mod tests {
         const NAME: &'static str = "fed";
 
         fn capabilities(&self) -> Capabilities {
-            Capabilities::new(DeliveryMode::Addressed).codec(Codec::Json)
+            Capabilities::new(DeliveryMode::Addressed).codec(if self.cbor { Codec::Cbor } else { Codec::Json })
         }
 
         async fn listen(&self, _patterns: &[Subscription]) -> Result<Inbound, BoxError> {
@@ -2885,6 +2910,95 @@ mod tests {
         let err = answer.expect_err("a binary payload on a JSON link must fail");
         assert_eq!((err.kind(), err.reason()), (ErrorKind::BadRequest, Some("binary_unsupported")), "got: {err:?}");
         assert!(err.message().contains("`.codec(Codec::Cbor)`"), "the refusal should name the codec that carries bytes, got: {err:?}");
+    }
+
+    type Chunk = Bytes;
+
+    fn chunks<T: Serialize + Send + 'static>(item: T) -> impl Stream<Item = T> + Send + 'static {
+        futures_util::stream::iter([item])
+    }
+
+    fn blob() -> Bytes {
+        Bytes::from_static(&[0x00, 0xfe, 0xff])
+    }
+
+    fn assert_refused(err: RpcError, what: &str) {
+        assert_eq!((err.kind(), err.reason()), (ErrorKind::BadRequest, Some("binary_unsupported")), "{what}: {err:?}");
+        assert!(err.message().contains("`.codec(Codec::Cbor)`"), "{what}: the refusal names the codec that carries bytes, got: {err:?}");
+    }
+
+    fn fed_client(link: &FedLink) -> RpcClient {
+        RpcClient::of_module(Arc::new(link.clone()), Bound::Default, Bound::Unbounded, Arc::new(ulo_runtime_tokio::Tokio::current()))
+    }
+
+    /// A stream of `Bytes` items on a JSON link is refused as a unary `Bytes` payload is: before
+    /// the link connects and before `open`, whichever of the two streamed shapes carries it, the
+    /// item type spelled as `Bytes`, an alias of it or a type parameter resolved to it.
+    #[tokio::test]
+    async fn a_streamed_request_of_bytes_on_a_json_link_is_refused_before_anything_is_sent() {
+        let link = FedLink::default();
+        let client = fed_client(&link);
+        let refused = [
+            ("send_stream of `Bytes`", client.send_stream::<_, ()>("files.put", chunks(blob())).await.err()),
+            ("duplex of `Bytes`", client.duplex::<_, ()>("files.put", chunks(blob())).await.err()),
+            ("send_stream of an alias of `Bytes`", client.send_stream::<_, ()>("files.put", chunks::<Chunk>(blob())).await.err()),
+            ("duplex of an alias of `Bytes`", client.duplex::<_, ()>("files.put", chunks::<Chunk>(blob())).await.err()),
+            ("send_stream of a type parameter resolved to `Bytes`", client.send_stream::<_, ()>("files.put", chunks::<_>(blob())).await.err()),
+            ("an empty stream of `Bytes`", client.send_stream::<_, ()>("files.put", futures_util::stream::empty::<Bytes>()).await.err()),
+        ];
+        for (what, err) in refused {
+            assert_refused(err.unwrap_or_else(|| panic!("{what} on a JSON link must fail")), what);
+        }
+        assert!(!link.connected(), "the link connected for a call refused before any I/O");
+        assert!(link.sent().is_empty(), "a frame was sent: {:?}", link.kinds());
+    }
+
+    /// A link whose codec carries bytes opens the call and sends each item as a CBOR byte string.
+    #[tokio::test]
+    async fn a_streamed_request_of_bytes_on_a_cbor_link_is_sent() {
+        let link = FedLink::cbor();
+        let client = fed_client(&link);
+        let _stream = client.duplex::<_, ()>("files.put", chunks(blob())).await.expect("a CBOR link carries a stream of `Bytes`");
+        until("the item reached the link", || link.kinds().contains(&"in")).await;
+        let Some(Frame::In { data, .. }) = link.sent().into_iter().find(|frame| frame.kind() == "in") else { panic!("an `in` frame was sent") };
+        assert_eq!(Codec::Cbor.decode::<Bytes>(&data).expect("the item is a CBOR byte string"), blob());
+        let call = tokio::spawn(client.send_stream::<_, ()>("files.put", chunks(blob())).into_future());
+        until("the second call opened", || link.kinds().iter().filter(|kind| **kind == "open").count() == 2).await;
+        call.abort();
+    }
+
+    /// The check reads the item type and nothing else: `Vec<u8>` and a user's own type named
+    /// `Bytes` are not refused by it, and `Option<Bytes>`, a wrapper, is caught only where an item
+    /// writes raw bytes, after `open`, which `cancel` then follows.
+    #[tokio::test]
+    async fn only_an_item_type_of_bytes_is_refused_before_open() {
+        #[derive(serde::Serialize)]
+        struct Bytes(Vec<u8>);
+
+        let link = FedLink::default();
+        let client = fed_client(&link);
+        let _vec = client.duplex::<_, ()>("files.vec", chunks(vec![0u8, 254, 255])).await.expect("`Vec<u8>` opens on a JSON link");
+        let _own = client.duplex::<_, ()>("files.own", chunks(Bytes(vec![1]))).await.expect("a user's `Bytes` opens on a JSON link");
+        until("both items were sent", || link.kinds().iter().filter(|kind| **kind == "in").count() == 2).await;
+        assert!(link.kinds().iter().all(|kind| *kind != "cancel"), "nothing was refused: {:?}", link.kinds());
+
+        let mut wrapped = client.duplex::<_, ()>("files.wrapped", chunks(Some(super::Bytes::from_static(&[0xff])))).await.expect("a wrapper opens before its item is encoded");
+        let id = link.opened();
+        let refused = wrapped.next().await.expect("the stream yields the refusal").expect_err("the item writes raw bytes");
+        assert_refused(refused, "an item of `Option<Bytes>`");
+        drop(wrapped);
+        assert_eq!(link.cancels(id), 1, "the refused call sent cancel after its open: {:?}", link.kinds());
+    }
+
+    /// A `Bytes` event or server-streamed request is a unary payload, refused before any I/O as
+    /// a `request` is.
+    #[tokio::test]
+    async fn an_event_or_a_stream_request_of_bytes_on_a_json_link_is_refused_before_any_io() {
+        let link = FedLink::default();
+        let client = fed_client(&link);
+        assert_refused(client.emit("files.event", &blob()).await.expect_err("an event of `Bytes` on a JSON link must fail"), "emit");
+        assert_refused(client.stream::<_, ()>("files.watch", &blob()).await.err().expect("a stream request of `Bytes` must fail"), "stream");
+        assert!(!link.connected() && link.sent().is_empty(), "frames were sent: {:?}", link.kinds());
     }
 
     /// Each streamed shape on a link declaring unary calls alone is refused `Unimplemented` with
