@@ -51,6 +51,7 @@ members = [
     "crates/ulo-codegen-tests",
     "crates/ulo-grpc-interop",
     "crates/ulo-bench-overhead",
+    "crates/ulo-capability-table",
     "crates/ulo-macro-lints",
     "crates/ulo-graphql",
     "crates/ulo-graphql-http",

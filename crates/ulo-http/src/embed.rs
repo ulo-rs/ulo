@@ -292,6 +292,38 @@ impl EmbedLimits {
         self.pending_reset
     }
 
+    /// Each capability a `bool` accessor names, in declaration order, with the reason the host is
+    /// without it: `None` where it has it. The enum fields are not listed.
+    pub fn abilities(&self) -> Vec<(&'static str, Option<&'static str>)> {
+        // The pattern names every field, so a field added to the struct fails to compile here
+        // until it is listed or ignored.
+        let EmbedLimits {
+            peer_addr,
+            upgrades,
+            forward_miss,
+            host_extensions,
+            tls_info,
+            strips_prefix,
+            pending_close,
+            pending_reset,
+            request_body: _,
+            disconnect: _,
+            drain_pending: _,
+            drain_abandoned: _,
+            drain_http2: _,
+        } = *self;
+        vec![
+            ("peer_addr", peer_addr),
+            ("upgrades", upgrades),
+            ("forward_miss", forward_miss),
+            ("host_extensions", host_extensions),
+            ("tls_info", tls_info),
+            ("strips_prefix", strips_prefix),
+            ("pending_close", pending_close),
+            ("pending_reset", pending_reset),
+        ]
+    }
+
     pub const fn request_body(self, body: RequestBody) -> Self {
         EmbedLimits { request_body: body, ..self }
     }

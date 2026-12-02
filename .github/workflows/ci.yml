@@ -96,7 +96,10 @@ jobs:
       # compile to nothing here: the broker conformance suites carry
       # `#![cfg(feature = "integration")]` and run in `broker integration`,
       # and `compile_fail` reports itself ignored off rustc 1.98.1 and runs in
-      # `macro diagnostics`.
+      # `macro diagnostics`. The workspace run also holds
+      # `docs/experiments/di-redesign/transports/DECLARED_CAPABILITIES.md` to the hosts', backends'
+      # and links' declarations (`ulo-capability-table`); a changed declaration fails it until
+      # `ULO_CAPABILITIES=overwrite cargo test -p ulo-capability-table` regenerates the file.
       - run: cargo test --workspace --locked
       # A harness declares a scenario not applicable by name, and the suite then reports it ignored
       # and passes. Tokio's runtime can shut down while a value of it is held, so the two scenarios
