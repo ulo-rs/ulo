@@ -18,7 +18,7 @@
 //! `goaway` at the drain, a connection registered after it included; the inbound stream ending
 //! once the draining server holds no call, the link answering later requests `unavailable`; and
 //! every connection, a server's and a client's, ending at `close` and reading what its peer still
-//! sends until the peer closes its half, the whole connection dropped [`CUT_GRACE`] after `close`
+//! sends until the peer closes its half, the whole connection dropped [`CUT_GRACE`](ulo_transport::CUT_GRACE) after `close`
 //! ends; a client connection ends the same way at the link's drop or its reply lane's, its grace
 //! counted from the drop. A link supplies its sockets: a listener adopted from `ulo-net`'s
 //! [`BoundListener`](ulo_net::BoundListener) behind [`Accept`], each accepted connection's TLS
@@ -29,4 +29,4 @@
 mod leading;
 mod link;
 
-pub use link::{ACCEPT_BACKOFF, Accept, CUT_GRACE, Core, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_FRAME, Incoming, Reader, Writer};
+pub use link::{ACCEPT_BACKOFF, Accept, Core, DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_FRAME, Incoming, Reader, Writer};

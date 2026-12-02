@@ -5,7 +5,7 @@
 //! ([`decode_json`], [`Misfit`]), declarative validation ([`Valid`], [`Validate`]),
 //! declared metadata ([`Metadata`]), load shedding ([`Admission`]), the count a server setting
 //! bounds ([`Count`]), call spans ([`span`]), stream-end tracking ([`Tracked`]), the tasks a
-//! server spawns ([`TaskSet`]), the one way a server builds its `prepare` failure
+//! server spawns ([`TaskSet`]), how long a link's connection outlives `close` ([`CUT_GRACE`]), the one way a server builds its `prepare` failure
 //! ([`prepare`]), and the runtime-free primitives a link or host is built from ([`sync`]).
 //!
 //! Each transport says only how these look on its wire. A transport's `Cx` implements
@@ -17,6 +17,7 @@ mod decode;
 mod details;
 mod error;
 mod extract;
+mod grace;
 mod reply;
 mod task_set;
 mod tracked;
@@ -51,6 +52,7 @@ pub use decode::{DecodeFailure, Misfit, ParsedValue, decode_json};
 pub use details::{Detail, Details, FieldViolation, Link};
 pub use error::{CallError, Classify, ErrorBounds, ErrorKind, SHUTDOWN_MESSAGE};
 pub use extract::{ExtractError, FromCall, Injected, ParamNotes};
+pub use grace::CUT_GRACE;
 pub use reply::{IntoReply, IntoReplyError};
 pub use task_set::TaskSet;
 pub use tracked::Tracked;

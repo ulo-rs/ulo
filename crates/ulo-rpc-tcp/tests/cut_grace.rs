@@ -25,7 +25,7 @@ use ulo::{App, BoxFuture, FailureReason, Module, ModuleDef, ModuleIdentity, Runt
 use ulo_conformance_support::ScriptedTimer;
 use ulo_rpc::{CallHeaders, Codec, Data, Frame, Link, Pattern, Payload, ReplyTo};
 use ulo_rpc_tcp::Tcp;
-use ulo_rpc_tcp_core::CUT_GRACE;
+use ulo_transport::CUT_GRACE;
 use ulo_runtime_tokio::Tokio;
 use ulo_transport::{Classify, ErrorKind as Kind};
 

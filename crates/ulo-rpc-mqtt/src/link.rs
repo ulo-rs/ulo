@@ -27,7 +27,7 @@ use ulo_rpc::{
     Ack, CallHeaders, Capabilities, Codec, ConnectTimedOut, Data, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, Link, Misconfigured,
     NoTimer, Instances, Ordering as Order, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
 };
-use ulo_transport::{Detail, Details, ErrorKind, SHUTDOWN_MESSAGE, Turns};
+use ulo_transport::{CUT_GRACE, Detail, Details, ErrorKind, SHUTDOWN_MESSAGE, Turns};
 
 /// The user property naming a message's frame kind where the message alone does not tell it:
 /// `open` on the request lane, `in`, `in_end` and `cancel` on the control lane, `opened` on the
@@ -67,12 +67,6 @@ const RECEIVE_MAXIMUM: u16 = u16::MAX;
 /// stops reading or acknowledging, or when replies are queued faster than the broker acknowledges
 /// them until this many wait. rumqttc's channel allocates as it fills.
 const SERVER_REQUESTS: usize = 65_536;
-
-/// How long a connection's event loop, a server's or a client's, outlives `close`, completed or
-/// cut, to read until the broker closes the connection (transports DESIGN §5.2). Dropping the
-/// socket with the broker's packets unread resets the connection, and Mosquitto then discards what
-/// it received and had not yet read, the DISCONNECT and what was queued ahead of it among them.
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// How long a server's `listen` and a client's connect wait for the broker, unless
 /// [`Mqtt::connect_within`] says otherwise.

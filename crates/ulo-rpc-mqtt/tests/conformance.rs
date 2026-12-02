@@ -32,7 +32,7 @@ use ulo_rpc_conformance::relay::{Relay, reachable, unshadowed};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::{CallHeaders, Data, Frame, Link, Pattern};
 use ulo_rpc_mqtt::Mqtt;
-use ulo_transport::{Detail, ErrorKind, SHUTDOWN_MESSAGE};
+use ulo_transport::{CUT_GRACE, Detail, ErrorKind, SHUTDOWN_MESSAGE};
 
 /// The runtime a client hands its link: the test's tokio runtime, which a tokio link ignores.
 fn client_runtime() -> Arc<dyn Runtime> {
@@ -649,10 +649,6 @@ async fn the_broker_holds_back_no_request_for_flow_control() {
     client.close().await.expect("the client's link closes");
     server.close().await.expect("the server's link closes");
 }
-
-/// How long a link keeps its connection after `close` to read until the broker closes it,
-/// transports DESIGN §5.2's `CUT_GRACE`.
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// A server's link keeps its connection past `close` only until the broker closes it or for
 /// `CUT_GRACE`: through a relay that forwards nothing the server writes once muted, the broker

@@ -31,7 +31,7 @@ use ulo_rpc::{
     Instances, Misconfigured, NoTimer, Ordering as Order, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
 };
 use ulo_transport::prepare::{Failure, Failures, zero_bound};
-use ulo_transport::{Detail, Details, ErrorKind, SHUTDOWN_MESSAGE};
+use ulo_transport::{CUT_GRACE, Detail, Details, ErrorKind, SHUTDOWN_MESSAGE};
 
 /// The header naming a message's frame kind where the message alone does not tell it: `open` on
 /// the request lane, `in`, `in_end` and `cancel` on the control lane, `opened` on the reply lane.
@@ -52,10 +52,6 @@ const CONTROL: &str = "ulo.rpc.control";
 
 /// The `ErrorInfo` domain of the `no_destination` error this link writes for no-responders.
 const DOMAIN: &str = "ulo.rpc";
-
-/// How long a server's connection outlives `close`, completed or cut, to write what was queued
-/// before it (transports DESIGN §5.2), timed on the app's `Timer`.
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The NATS link.
 ///

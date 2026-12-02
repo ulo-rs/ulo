@@ -16,12 +16,11 @@ use futures_util::StreamExt;
 use ulo::{App, BoxFuture, Module, ModuleDef, ModuleIdentity, Timer};
 use ulo_rpc::{CallHeaders, Codec, Data, Frame, Link, Pattern};
 use ulo_rpc_udp::Udp;
+use ulo_transport::CUT_GRACE;
 
 /// How long the drop has to show at the address.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The link's `CUT_GRACE` (transports DESIGN §5.2).
-const CUT_GRACE: Duration = Duration::from_secs(2);
 
 /// An app clock that records the length of each sleep asked of it; no sleep ends.
 #[derive(Clone, Default)]

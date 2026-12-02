@@ -24,7 +24,8 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use ulo::{BoxFuture, Spawn, TaskHandle, Timer};
 use ulo_conformance_support::ScriptedTimer;
 use ulo_rpc::{CallHeaders, Codec, Data, Frame};
-use ulo_rpc_tcp_core::{Accept, CUT_GRACE, Core, Incoming};
+use ulo_rpc_tcp_core::{Accept, Core, Incoming};
+use ulo_transport::CUT_GRACE;
 use ulo_runtime_tokio::Tokio;
 
 /// The size of each answer the server writes: near the 1 MiB `max_frame`, so [`CALLS`] of them
