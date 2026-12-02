@@ -91,25 +91,49 @@ fn decode<T: DeserializeOwned>(cx: &RpcCx, data: &Data) -> Result<T, ExtractErro
 /// A payload decoded as `T` by `codec`. A JSON payload that fails reads as HTTP's `Json` reads a
 /// body (`ulo_transport::decode_json`). CBOR's decode and parse are one step, and its failures are
 /// `Malformed`, the message built as JSON's is, from the payload parsed again as a `ParsedValue`,
-/// or naming the category alone when the payload does not parse as one; the decoder's own error
-/// stays on the source.
+/// or naming the category alone when the payload does not parse as one, or is past
+/// `ParsedValue::DESCRIBED_UP_TO`, followed by the byte offset when `ciborium` reports one; the
+/// decoder's own error stays on the source.
 fn decode_in<T: DeserializeOwned>(codec: Codec, data: &Data) -> Result<T, DecodeFailure> {
     match codec {
         Codec::Json => {
             let bytes: &[u8] = if data.is_empty() { b"null" } else { data.as_bytes() };
             decode_json(bytes)
         }
-        Codec::Cbor => codec.decode(data).map_err(|raw| {
+        Codec::Cbor => {
             let bytes: &[u8] = if data.is_empty() { &CBOR_NULL } else { data.as_bytes() };
-            let parsed = (bytes.len() <= ParsedValue::DESCRIBED_UP_TO).then(|| ciborium::from_reader::<ParsedValue, _>(bytes).ok()).flatten();
-            let message = match parsed.and_then(|parsed| parsed.misfit::<T>()) {
-                Some(misfit) => misfit.to_string(),
-                None => "it does not decode as the expected type".to_owned(),
-            };
-            DecodeFailure::malformed(raw, message)
-        }),
+            ciborium::from_reader::<T, _>(bytes).map_err(|raw| {
+                let parsed = (bytes.len() <= ParsedValue::DESCRIBED_UP_TO).then(|| ciborium::from_reader::<ParsedValue, _>(bytes).ok()).flatten();
+                let message = match parsed.and_then(|parsed| parsed.misfit::<T>()) {
+                    Some(misfit) => misfit.to_string(),
+                    None => cbor_category(&raw),
+                };
+                DecodeFailure::malformed(Box::new(raw), message)
+            })
+        }
     }
 }
+
+/// The category of a CBOR failure no `Misfit` describes, with the byte offset `ciborium` carries:
+/// on a syntax error, at the header it refused or at the start of a text whose UTF-8 does not
+/// decode, and on the two semantic errors it raises at an item, a value where a `bool` is read and
+/// an item where an enum's tag is read. Every other semantic error carries none: a wrong type
+/// anywhere else, which `ciborium` reports through serde's `invalid_type`, a missing field and a
+/// type's own refusal, all three raised through `custom`; nor do a read that ended early and
+/// nesting past `ciborium`'s limit. The offset counts the payload as the server holds it, from
+/// its first byte, and a link that carries the frame whole holds `d` re-encoded, so a payload
+/// written in a longer form than CBOR's shortest is counted in the shortest. The offset is a
+/// count, never a byte of the payload, and the error's own text, which may quote one, is not
+/// read.
+fn cbor_category(raw: &ciborium::de::Error<std::io::Error>) -> String {
+    use ciborium::de::Error;
+    match raw {
+        Error::Syntax(offset) | Error::Semantic(Some(offset), _) => format!("{CBOR_CATEGORY} at byte {offset}"),
+        Error::Semantic(None, _) | Error::Io(_) | Error::RecursionLimitExceeded => CBOR_CATEGORY.to_owned(),
+    }
+}
+
+const CBOR_CATEGORY: &str = "it does not decode as the expected type";
 
 /// A streamed request's items, `in` frames until `in_end`, each decoded as `T`: a parameter of
 /// this type makes the handler's shape a streamed request. An item that does not decode yields
@@ -130,12 +154,17 @@ pub struct Inbound<T> {
     pub(crate) items: BoxStream<'static, Result<T, ExtractError>>,
 }
 
-/// Notes a streamed request, which makes its handler's shape client-streaming or bidi.
+/// Notes a streamed request, which makes its handler's shape client-streaming or bidi, and
+/// `Inbound<Bytes>` notes [`PayloadKind::Binary`] as `Payload<Bytes>` does, so a JSON link refuses
+/// it when the server prepares.
 impl<T: DeserializeOwned + Send + 'static> FromCall<Rpc> for Inbound<T> {
     const CONSUMES_BODY: bool = true;
 
     fn notes(notes: &mut ParamNotes) {
         notes.note(StreamedRequest);
+        if TypeId::of::<T>() == TypeId::of::<Bytes>() {
+            notes.note(PayloadKind::Binary);
+        }
     }
 
     async fn from_call(cx: &RpcCx) -> Result<Self, ExtractError> {
@@ -224,6 +253,101 @@ mod tests {
         let mut cbor = Vec::new();
         ciborium::into_writer(&"four", &mut cbor).expect("CBOR encodes");
         assert!(!misfit::<u32>(Codec::Cbor, &cbor), "a CBOR string into a `u32`");
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Flag {
+        ok: bool,
+    }
+
+    /// `{"pad": "xxx..", "ok": <ok>}` as CBOR, the pad pushing the payload past the described bound.
+    fn padded(pad: usize, ok: &[u8]) -> Vec<u8> {
+        let mut cbor = vec![0xa2, 0x63];
+        cbor.extend_from_slice(b"pad");
+        cbor.push(0x7a);
+        cbor.extend_from_slice(&u32::try_from(pad).expect("a pad that fits").to_be_bytes());
+        cbor.extend(std::iter::repeat_n(b'x', pad));
+        cbor.extend_from_slice(&[0x62]);
+        cbor.extend_from_slice(b"ok");
+        cbor.extend_from_slice(ok);
+        cbor
+    }
+
+    fn cbor_message<T: DeserializeOwned>(bytes: Vec<u8>) -> String {
+        let data = Data::new(bytes);
+        decode_in::<T>(Codec::Cbor, &data).err().expect("the payload does not decode").message().to_owned()
+    }
+
+    /// Past the described bound a CBOR failure is not parsed again, and names the byte offset
+    /// `ciborium` reports. Planted break: the offset dropped from the message.
+    #[test]
+    fn a_cbor_failure_past_the_described_bound_carries_the_offset() {
+        let pad = ParsedValue::DESCRIBED_UP_TO;
+        // A header CBOR does not define (0x1c): a syntax error at the byte it stopped on.
+        let syntax = padded(pad, &[0x1c]);
+        assert!(syntax.len() > ParsedValue::DESCRIBED_UP_TO);
+        let at = syntax.len() - 1;
+        assert_eq!(cbor_message::<Flag>(syntax), format!("it does not decode as the expected type at byte {at}"));
+
+        // A type refused at an item: a semantic error at the item's start.
+        let wrong = padded(pad, &[0x01]);
+        let at = wrong.len() - 1;
+        assert_eq!(cbor_message::<Flag>(wrong), format!("it does not decode as the expected type at byte {at}"));
+    }
+
+    /// Under the bound a payload that does not parse as a `ParsedValue` names the offset too.
+    /// Planted break: the offset kept for a payload past the bound alone.
+    #[test]
+    fn a_cbor_payload_under_the_bound_that_does_not_parse_carries_the_offset() {
+        assert_eq!(cbor_message::<(u32, u32)>(vec![0x82, 0x01, 0x1c]), "it does not decode as the expected type at byte 2");
+    }
+
+    /// A failure `ciborium` reports without an offset names the category alone: a wrong type it
+    /// reports through serde's `invalid_type`, which reaches `custom`, past the bound, and a read
+    /// that ends early. Planted break: an offset invented for them.
+    #[test]
+    fn a_cbor_failure_without_an_offset_names_the_category_alone() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Aged {
+            age: u32,
+        }
+        let mut long = vec![0xa2, 0x63];
+        long.extend_from_slice(b"pad");
+        long.push(0x7a);
+        long.extend_from_slice(&u32::try_from(ParsedValue::DESCRIBED_UP_TO).expect("a pad that fits").to_be_bytes());
+        long.extend(std::iter::repeat_n(b'x', ParsedValue::DESCRIBED_UP_TO));
+        long.extend_from_slice(&[0x63]);
+        long.extend_from_slice(b"age");
+        long.extend_from_slice(&[0x63]);
+        long.extend_from_slice(b"old");
+        assert_eq!(cbor_message::<Aged>(long), "it does not decode as the expected type");
+
+        let mut cut = vec![0x78, 0x40];
+        cut.extend_from_slice(b"planted");
+        assert_eq!(cbor_message::<String>(cut), "it does not decode as the expected type");
+    }
+
+    /// The text `ciborium` carries on a semantic error, which a type's own `Deserialize` writes
+    /// and may quote the input in, is not in the message. Planted break: that text printed.
+    #[test]
+    fn a_cbor_failure_message_holds_no_text_of_the_input() {
+        struct Quoting;
+
+        impl<'de> serde::Deserialize<'de> for Quoting {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = String::deserialize(deserializer)?;
+                Err(serde::de::Error::custom(format!("refused {text}")))
+            }
+        }
+
+        let mut cbor = Vec::new();
+        let text = format!("hunter2-planted{}", "x".repeat(ParsedValue::DESCRIBED_UP_TO));
+        ciborium::into_writer(&text, &mut cbor).expect("CBOR encodes");
+        let message = cbor_message::<Quoting>(cbor);
+        assert!(!message.contains("planted"), "{message}");
+        assert_eq!(message, "it does not decode as the expected type");
     }
 }
 

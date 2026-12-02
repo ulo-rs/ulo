@@ -159,6 +159,17 @@ async fn a_message_s_data_that_does_not_fit_names_the_path_and_never_the_value()
         assert_eq!(checked(&answer), format!("`data` could not be decoded: {said}"));
         assert_eq!(answer.pointer("/error/kind"), Some(&json!("bad_request")), "{answer}");
     }
+
+    // Past the described bound the frame is not parsed again, and `rmp_serde` reports no position
+    // to name in place of a path: the message names the category alone.
+    PRINTED.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    let long = json!({ "age": "hunter2-planted", "pad": "x".repeat(ulo_transport::ParsedValue::DESCRIBED_UP_TO) });
+    let message = rmp_serde::to_vec_named(&json!({ "event": "set", "id": 99, "data": long })).expect("a MessagePack envelope");
+    assert!(message.len() > ulo_transport::ParsedValue::DESCRIBED_UP_TO);
+    socket.send(Message::binary(message)).await.expect("the message is sent");
+    let Message::Binary(bytes) = next_message(&mut socket).await else { panic!("a MessagePack gateway answers in binary frames") };
+    let answer: Value = rmp_serde::from_slice(&bytes).expect("a MessagePack answer");
+    assert_eq!(checked(&answer), "`data` could not be decoded: it does not decode as the expected type");
     hang_up(socket).await;
     app.stop().await;
 }

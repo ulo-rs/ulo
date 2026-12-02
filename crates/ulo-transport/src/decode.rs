@@ -221,8 +221,10 @@ enum Node {
 impl ParsedValue {
     /// The longest input a codec parses a second time to describe why it does not fit. The tree
     /// costs about ten times the input in memory and a full parse in time, where the failed decode
-    /// may have stopped at its first byte, so a longer JSON input's failure is located by line and
-    /// column alone, and a longer CBOR or MessagePack one names its category alone.
+    /// may have stopped at its first byte, so a longer input's failure is located by what its codec
+    /// reports of where the decoder stopped, and names no type and no path: JSON by line and
+    /// column, CBOR by byte offset where `ciborium` carries one, MessagePack by none, so its
+    /// failure names its category alone. A position is a count and never a byte of the input.
     pub const DESCRIBED_UP_TO: usize = 256 * 1024;
 
     /// Why `T` does not decode from this value, or `None` when it does: deserialized through a
@@ -720,7 +722,9 @@ impl DecodeFailure {
 
     /// What was wrong. [`decode_json`]'s is, for JSON that does not fit, the path, the kind of
     /// value found and what the type expected, as [`Misfit`] prints them, and for bytes that are
-    /// not JSON, where the syntax broke, by line and column. Never the input.
+    /// not JSON, where the syntax broke, by line and column. A codec of an extractor's own writes
+    /// its own, and the framework's CBOR payload decoder ends a failure it cannot describe with
+    /// the byte offset, `at byte N`, where `ciborium` reports one. Never the input.
     pub fn message(&self) -> &str {
         &self.message
     }
