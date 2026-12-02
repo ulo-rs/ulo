@@ -313,7 +313,8 @@ impl Kafka {
     /// [`ScramSha256`](SaslMechanism::ScramSha256) and [`ScramSha512`](SaslMechanism::ScramSha512)
     /// need librdkafka built with OpenSSL, which the `tls` feature does; without it they are
     /// refused where a client takes the link and by a server's `prepare`, naming the feature, and
-    /// `Plain` needs nothing. A user or a password holding a NUL byte is refused there too.
+    /// `Plain` needs nothing. A user or a password holding a NUL byte is refused there too, and so
+    /// is one starting with white space, which librdkafka strips from the front of every setting.
     ///
     /// The user and the password are never printed: not by `Debug`, not by an error the link
     /// reports. Register the password with the app (`m.secret(..)`) so a message an application
@@ -907,6 +908,15 @@ impl Sasl {
         }
         if self.password.expose().contains('\0') {
             return Err("the Kafka link's SASL password holds a NUL byte".into());
+        }
+        // librdkafka left-trims a string setting by C's `isspace`, so the broker would be sent
+        // another login than the one given.
+        let trimmed = |value: &str| value.bytes().next().is_some_and(|first| matches!(first, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'));
+        if trimmed(self.user.expose()) {
+            return Err("the Kafka link's SASL user starts with white space, which librdkafka drops".into());
+        }
+        if trimmed(self.password.expose()) {
+            return Err("the Kafka link's SASL password starts with white space, which librdkafka drops".into());
         }
         Ok(())
     }
@@ -2724,6 +2734,22 @@ mod tests {
                 let refusal = link.config().map(drop).expect_err("a NUL was accepted").to_string();
                 assert!(refusal.contains(wanted) && !refusal.contains("sentinel"), "{refusal}");
             }
+        }
+
+        /// librdkafka would send `user` and `password` without their leading white space. Planted
+        /// break: the check removed.
+        #[test]
+        fn a_user_or_password_starting_with_white_space_is_refused_quoting_neither() {
+            for (user, password, wanted) in [
+                (format!(" {SENTINEL_USER}"), SENTINEL_PASSWORD.to_owned(), "SASL user starts with white space"),
+                (SENTINEL_USER.to_owned(), format!("\t{SENTINEL_PASSWORD}"), "SASL password starts with white space"),
+            ] {
+                let link = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, user, Secret::new(password));
+                let refusal = link.config().map(drop).expect_err("a leading space was accepted").to_string();
+                assert!(refusal.contains(wanted) && !refusal.contains("sentinel"), "{refusal}");
+            }
+            let trailing = Kafka::brokers("127.0.0.1:9").sasl(SaslMechanism::Plain, format!("{SENTINEL_USER} "), Secret::new(format!("{SENTINEL_PASSWORD} ")));
+            trailing.config().expect("librdkafka keeps trailing white space");
         }
 
         /// Planted break: `Debug` over the plain strings.
