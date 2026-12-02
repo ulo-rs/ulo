@@ -197,6 +197,9 @@ ulo-reexport-facade           runtime-free
 # The framework-overhead benchmark: a bare hyper server and ulo's, on tokio, driven by one load loop.
 ulo-bench-overhead            tokio-bound
 
+# The generated table of declared abilities, reaching every host, backend and link through dev-dependencies alone.
+ulo-capability-table          runtime-free           --all-features
+
 # The interop `TestService` the gRPC interop client is run against, on `ulo-grpc`.
 ulo-grpc-interop              tokio-bound
 

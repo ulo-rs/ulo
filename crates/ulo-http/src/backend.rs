@@ -151,6 +151,21 @@ impl BackendLimits {
     pub const fn why_not_tls(&self) -> Option<&'static str> {
         self.tls
     }
+
+    /// Each capability, in declaration order, with the reason the backend is without it: `None`
+    /// where it has it.
+    pub fn abilities(&self) -> Vec<(&'static str, Option<&'static str>)> {
+        // The pattern names every field, so a field added to the struct fails to compile here
+        // until it is listed.
+        let BackendLimits { upgrades, h2c, inherited_sockets, port_zero, tls } = *self;
+        vec![
+            ("upgrades", upgrades),
+            ("h2c", h2c),
+            ("inherited_sockets", inherited_sockets),
+            ("port_zero", port_zero),
+            ("tls", tls),
+        ]
+    }
 }
 
 /// The server's settings a backend reads, from `ulo_http::Server`'s builder.

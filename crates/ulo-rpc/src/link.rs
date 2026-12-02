@@ -670,6 +670,38 @@ impl Capabilities {
     pub const fn why_not_every_instance(&self) -> Option<&'static str> {
         self.every_instance
     }
+
+    /// Each ability a `bool` accessor names, in declaration order, with the reason the link is
+    /// without it: `None` where it has it. The public fields are not listed.
+    pub fn abilities(&self) -> Vec<(&'static str, Option<&'static str>)> {
+        // The pattern names every field, so a field added to the struct fails to compile here
+        // until it is listed or ignored.
+        let Capabilities {
+            binary: _,
+            max_frame: _,
+            ordering: _,
+            shapes: _,
+            delivery: _,
+            native_backpressure,
+            miss_signal,
+            unserved_hold,
+            durable_replies,
+            confirmed_drain,
+            ordered_control,
+            single_delivery,
+            every_instance,
+        } = *self;
+        vec![
+            ("native_backpressure", native_backpressure),
+            ("miss_signal", miss_signal),
+            ("unserved_hold", unserved_hold),
+            ("durable_replies", durable_replies),
+            ("confirmed_drain", confirmed_drain),
+            ("ordered_control", ordered_control),
+            ("single_delivery", single_delivery),
+            ("every_instance", every_instance),
+        ]
+    }
 }
 
 /// How a request reaches two server instances listening on one pattern; an event's reach is its
