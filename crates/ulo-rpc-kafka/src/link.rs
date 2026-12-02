@@ -792,9 +792,8 @@ struct Brokers {
 impl Brokers {
     fn parse(text: &str) -> Result<Brokers, BoxError> {
         // librdkafka logs `bootstrap.servers`. No refusal here quotes the setting: a userinfo may
-        // hold a comma, `//` or `://`, and `setting_url_list` reads the part before it as a URL of
-        // its own, `ssl://user:1234,ssl://..@broker:9092` as `ssl://user:1234`. `@` is checked
-        // ahead of the split into entries, so such a list is refused for its credentials.
+        // hold a comma, and `@` is checked ahead of the split into entries, so such a list is
+        // refused for its credentials without being quoted.
         if text.contains('@') {
             return Err("the Kafka link's brokers hold an `@`: a broker is `host:port` and carries no credentials, which `Kafka::sasl` takes".into());
         }
@@ -2436,7 +2435,7 @@ mod tests {
     /// An entry holding `@` is refused, `host:port` after it or not, and the refusal quotes none
     /// of the setting, a userinfo holding a comma, `//` or `://` included. Planted breaks: no
     /// refusal; the refusal quoting the setting as written, or as `setting_url_list` reports it,
-    /// which keeps `user:1234` of the sixth list and `user` of the last; the check made entry by
+    /// which keeps every list's `broker1` and the last list's `user`; the check made entry by
     /// entry, which quotes the part before the comma as a malformed broker.
     #[test]
     fn a_broker_entry_holding_an_at_is_refused_quoting_none_of_the_setting() {
