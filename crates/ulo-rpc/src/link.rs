@@ -422,10 +422,12 @@ pub enum Instances {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// The link's codec carries raw bytes: the server and client speak CBOR on the link, and JSON
-    /// where it is `false`. A handler with a binary payload on a JSON link is refused in
-    /// `prepare`, and a client call with one fails with `binary_unsupported` before any I/O: a call
-    /// carrying one payload, and a streamed request whose item type is `Bytes`. A streamed request
-    /// of another type that writes raw bytes in an item fails at that item, after its `open`.
+    /// where it is `false`. `Bytes` is the binary payload and `Vec<u8>` a JSON array of numbers.
+    /// A handler with a binary payload on a JSON link, read or answered, is refused in `prepare`,
+    /// and a client call with one fails with `binary_unsupported` before any I/O: a call carrying
+    /// one payload, a streamed request whose item type is `Bytes`, and a call whose reply type, or
+    /// reply item type, is `Bytes`. A streamed request of another type that writes raw bytes in an
+    /// item fails at that item, after its `open`.
     pub binary: bool,
     /// The largest frame the link carries, `None` for no limit of its own.
     pub max_frame: Option<u64>,
