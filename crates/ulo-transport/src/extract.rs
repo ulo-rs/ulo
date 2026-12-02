@@ -1,5 +1,6 @@
 //! Handler parameters built from the call (transports DESIGN §2.2).
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
@@ -31,6 +32,14 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
     /// What it reads from the container, if anything, for the wiring pass.
     fn dependencies(_d: &mut Dependencies) {}
 
+    /// What it tells its transport when its handler mounts: HTTP's `Path<T>` notes the check of
+    /// `T` against the route and `Host<T>` the value its host must supply, RPC's `Bytes` and
+    /// `Payload<Bytes>` a binary payload and `Inbound<T>` a streamed request. A handler's
+    /// attribute collects every parameter's notes, and the transport reads them off its handler
+    /// value. Nothing by default. An extractor built on another forwards that one's notes, as
+    /// `Option<P>` and `Valid<P>` do, and is then checked as the extractor it wraps.
+    fn notes(_notes: &mut ParamNotes) {}
+
     /// Reads the parameter from the call. A failure is an [`ExtractError`]: every variant but
     /// `Dependency` classifies as `BadRequest`, `Unprocessable`, `Internal` or `Unavailable`, and
     /// none names `Unauthorized`, `Forbidden` or `NotFound`. `Dependency` takes the kind of the
@@ -45,12 +54,16 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
 /// [`ExtractError::HostMissing`]: a header, query field or body the call does not carry, or a
 /// value its host did not supply. Every other failure propagates, [`ExtractError::BodyTaken`]
 /// among them: a body the server took before the extractor ran is not one the call lacks. Forwards
-/// `CONSUMES_BODY` and the dependencies.
+/// `CONSUMES_BODY`, the dependencies and the notes.
 impl<T: Transport, P: FromCall<T>> FromCall<T> for Option<P> {
     const CONSUMES_BODY: bool = P::CONSUMES_BODY;
 
     fn dependencies(d: &mut Dependencies) {
         P::dependencies(d);
+    }
+
+    fn notes(notes: &mut ParamNotes) {
+        P::notes(notes);
     }
 
     // `+ Send` in the signature rather than an `async fn`, for the reason `Param::extract` gives
@@ -65,6 +78,32 @@ impl<T: Transport, P: FromCall<T>> FromCall<T> for Option<P> {
                 Err(other) => Err(other),
             }
         }
+    }
+}
+
+/// What a handler's parameters note for their transport through [`FromCall::notes`], collected
+/// when the handler mounts. A note is a value of any type, and each transport reads the types it
+/// defines with [`of`](Self::of). A transport keeping its note types private accepts them only
+/// from its own extractors and from extractors forwarding theirs.
+#[derive(Default)]
+pub struct ParamNotes {
+    notes: Vec<Box<dyn Any + Send + Sync>>,
+}
+
+impl ParamNotes {
+    pub fn note<N: Any + Send + Sync>(&mut self, note: N) {
+        self.notes.push(Box::new(note));
+    }
+
+    /// Every note of type `N`, in the order the parameters noted them.
+    pub fn of<N: Any>(&self) -> impl Iterator<Item = &N> + '_ {
+        self.notes.iter().filter_map(|note| note.downcast_ref::<N>())
+    }
+}
+
+impl fmt::Debug for ParamNotes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParamNotes").field("count", &self.notes.len()).finish()
     }
 }
 

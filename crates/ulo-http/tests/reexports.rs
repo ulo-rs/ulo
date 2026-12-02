@@ -30,6 +30,7 @@ fn the_transport_neutral_types_are_ulo_transports() {
     assert!(same::<ulo_http::CallError, ulo_transport::CallError>());
     assert!(same::<ulo_http::ErrorKind, ulo_transport::ErrorKind>());
     assert!(same::<ulo_http::ExtractError, ulo_transport::ExtractError>());
+    assert!(same::<ulo_http::ParamNotes, ulo_transport::ParamNotes>());
     assert!(same::<ulo_http::IntoReplyError, ulo_transport::IntoReplyError>());
     assert!(same::<ulo_http::Valid<Path<u64>>, ulo_transport::Valid<Path<u64>>>());
     extracts::<Path<u64>>();

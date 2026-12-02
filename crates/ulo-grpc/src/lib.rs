@@ -124,7 +124,7 @@ pub use prost_types;
 pub use tonic;
 pub use ulo_grpc_macros::method;
 pub use ulo_transport::{
-    CallError, Classify, Detail, Details, ErrorBounds, ErrorKind, ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, Valid, Validate,
+    CallError, Classify, Detail, Details, ErrorBounds, ErrorKind, ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, ParamNotes, Valid, Validate,
 };
 
 /// The code `ulo-build` generated for the protobuf package `$package`: its messages, its clients

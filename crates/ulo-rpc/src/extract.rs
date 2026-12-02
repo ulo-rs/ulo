@@ -1,6 +1,7 @@
 //! The RPC extractors: [`Payload<T>`] and [`Inbound<T>`], each consuming the call's payload, a bare
 //! `Bytes` read as `Payload<Bytes>` is, and `CallHeaders` (in `transport`).
 
+use std::any::TypeId;
 use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
@@ -12,10 +13,10 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use ulo::CancelReason;
-use ulo_transport::{DecodeFailure, ExtractError, FieldViolation, FromCall, ParsedValue, Validate, decode_json};
+use ulo_transport::{DecodeFailure, ExtractError, FieldViolation, FromCall, ParamNotes, ParsedValue, Validate, decode_json};
 
 use crate::codec::{CBOR_NULL, Codec};
-use crate::frame::Data;
+use crate::frame::{Data, PayloadKind};
 use crate::queue::{Cut, Overflow};
 use crate::transport::{Body, Rpc, RpcCx};
 
@@ -36,8 +37,16 @@ impl<T> Payload<T> {
     }
 }
 
+/// `Payload<Bytes>` notes [`PayloadKind::Binary`], which `prepare` refuses on a link that
+/// carries no binary payload; any other `Payload<T>` notes nothing.
 impl<T: DeserializeOwned + Send + 'static> FromCall<Rpc> for Payload<T> {
     const CONSUMES_BODY: bool = true;
+
+    fn notes(notes: &mut ParamNotes) {
+        if TypeId::of::<T>() == TypeId::of::<Bytes>() {
+            notes.note(PayloadKind::Binary);
+        }
+    }
 
     async fn from_call(cx: &RpcCx) -> Result<Self, ExtractError> {
         let data = take_data(cx)?;
@@ -52,9 +61,13 @@ impl<T: Validate> Validate for Payload<T> {
     }
 }
 
-/// The payload as raw bytes, the same read as `Payload<Bytes>`.
+/// The payload as raw bytes, the same read and the same note as `Payload<Bytes>`.
 impl FromCall<Rpc> for Bytes {
     const CONSUMES_BODY: bool = true;
+
+    fn notes(notes: &mut ParamNotes) {
+        notes.note(PayloadKind::Binary);
+    }
 
     async fn from_call(cx: &RpcCx) -> Result<Self, ExtractError> {
         let data = take_data(cx)?;
@@ -117,8 +130,13 @@ pub struct Inbound<T> {
     pub(crate) items: BoxStream<'static, Result<T, ExtractError>>,
 }
 
+/// Notes a streamed request, which makes its handler's shape client-streaming or bidi.
 impl<T: DeserializeOwned + Send + 'static> FromCall<Rpc> for Inbound<T> {
     const CONSUMES_BODY: bool = true;
+
+    fn notes(notes: &mut ParamNotes) {
+        notes.note(StreamedRequest);
+    }
 
     async fn from_call(cx: &RpcCx) -> Result<Self, ExtractError> {
         let Some(Body::Stream(receiver)) = cx.take_body() else {
@@ -153,6 +171,9 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Rpc> for Inbound<T> {
         Ok(Inbound { items: Box::pin(items) })
     }
 }
+
+/// What an `Inbound<T>` parameter notes.
+pub(crate) struct StreamedRequest;
 
 /// How the caller of a call whose streamed request was cut left: the source of the request's
 /// `Cancelled`.

@@ -14,7 +14,6 @@ use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
 
-use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -22,59 +21,22 @@ use ulo::{BoxError, Shape};
 use ulo_transport::{CallError, ErrorKind, IntoReply};
 
 pub use ulo_transport as transport;
+pub use ulo_transport::ParamNotes;
 pub use ulo_transport::__private::{Param, ViaCall, ViaContainer, controller};
 
-use crate::extract::{Inbound, Payload};
+use crate::extract::StreamedRequest;
 use crate::frame::PayloadKind;
 use crate::handler::RpcHandler;
 use crate::transport::{Reply, Rpc, RpcCx};
 
-/// The shape a handler's signature declares: `streams_request` from the `Inbound<T>` probe over
-/// its parameters, `streams_reply` from the [`ReplyShapeProbe`] over its output.
+/// The shape a handler's signature declares: `streams_request` from its parameters' notes
+/// ([`streams_request`]), `streams_reply` from the [`ReplyShapeProbe`] over its output.
 pub fn shape(streams_request: bool, streams_reply: bool) -> Shape {
     match (streams_request, streams_reply) {
         (false, false) => Shape::Unary,
         (false, true) => Shape::ServerStreaming,
         (true, false) => Shape::ClientStreaming,
         (true, true) => Shape::Bidi,
-    }
-}
-
-/// `(&&InboundProbe::<P>::new()).__ulo_streams()`: `true` for an `Inbound<T>` parameter, `false`
-/// for any other, ranked by autoref at the concrete parameter type, so an alias of `Inbound`
-/// counts. Every probe method here is named `__ulo_*`, so it does not meet a user trait's method of
-/// a common name at the call (`ulo::__private`).
-pub struct InboundProbe<P>(PhantomData<fn() -> P>);
-
-impl<P> InboundProbe<P> {
-    pub fn new() -> Self {
-        InboundProbe(PhantomData)
-    }
-}
-
-impl<P> Default for InboundProbe<P> {
-    fn default() -> Self {
-        InboundProbe::new()
-    }
-}
-
-pub trait ViaInbound {
-    fn __ulo_streams(&self) -> bool;
-}
-
-impl<T> ViaInbound for &InboundProbe<Inbound<T>> {
-    fn __ulo_streams(&self) -> bool {
-        true
-    }
-}
-
-pub trait NotInbound {
-    fn __ulo_streams(&self) -> bool;
-}
-
-impl<P> NotInbound for InboundProbe<P> {
-    fn __ulo_streams(&self) -> bool {
-        false
     }
 }
 
@@ -296,56 +258,14 @@ impl ItemError<ItemBoxed> for BoxError {
     }
 }
 
-/// `(&&&PayloadKindProbe::<P>::new()).__ulo_payload(handler)`: `handler.payload(Binary)` for
-/// `Payload<Bytes>` and `Bytes`, `handler.payload(Serde)` for any other `Payload<T>`, `handler`
-/// unchanged for a parameter that is not a payload, ranked by autoref at the concrete parameter
-/// type.
-pub struct PayloadKindProbe<P>(PhantomData<fn() -> P>);
-
-impl<P> PayloadKindProbe<P> {
-    pub fn new() -> Self {
-        PayloadKindProbe(PhantomData)
-    }
+/// `handler` reading a binary payload when a parameter noted [`PayloadKind::Binary`], `Bytes` or
+/// `Payload<Bytes>`, and as built otherwise: what the attributes write around the handler value,
+/// `notes` collected by `ulo_handler_codegen::emit::notes`.
+pub fn noted(handler: RpcHandler, notes: &ParamNotes) -> RpcHandler {
+    if notes.of::<PayloadKind>().any(|kind| *kind == PayloadKind::Binary) { handler.payload(PayloadKind::Binary) } else { handler }
 }
 
-impl<P> Default for PayloadKindProbe<P> {
-    fn default() -> Self {
-        PayloadKindProbe::new()
-    }
-}
-
-pub trait ViaBinary {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler;
-}
-
-impl ViaBinary for &&PayloadKindProbe<Payload<Bytes>> {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler {
-        handler.payload(PayloadKind::Binary)
-    }
-}
-
-impl ViaBinary for &&PayloadKindProbe<Bytes> {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler {
-        handler.payload(PayloadKind::Binary)
-    }
-}
-
-pub trait ViaSerde {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler;
-}
-
-impl<T> ViaSerde for &PayloadKindProbe<Payload<T>> {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler {
-        handler.payload(PayloadKind::Serde)
-    }
-}
-
-pub trait NotPayload {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler;
-}
-
-impl<P> NotPayload for PayloadKindProbe<P> {
-    fn __ulo_payload(&self, handler: RpcHandler) -> RpcHandler {
-        handler
-    }
+/// Whether a parameter noted a streamed request, an `Inbound<T>`: the request side of [`shape`].
+pub fn streams_request(notes: &ParamNotes) -> bool {
+    notes.of::<StreamedRequest>().next().is_some()
 }
