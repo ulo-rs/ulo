@@ -75,7 +75,7 @@ impl Broker for NatsServer {
 }
 
 ulo_rpc_conformance::conformance_suite!(NatsServer; not_applicable {
-    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the NATS broker does not tell a server that its caller left",
+    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: a reply is published with no reply subject, so the NATS server sends no no-responders status for an inbox nobody subscribes",
     a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item: "the frame bound is the NATS server's `max_payload`, enforced on the publisher, so no item over it reaches the server's link",
 });
 

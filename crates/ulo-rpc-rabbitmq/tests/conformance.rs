@@ -83,7 +83,7 @@ impl Broker for RabbitMqBroker {
 }
 
 ulo_rpc_conformance::conformance_suite!(RabbitMqBroker; not_applicable {
-    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: a reply is published without `mandatory`, so the broker returns none it cannot route",
+    a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: a reply goes to a direct reply-to name, which RabbitMQ 4.1 returns to a `mandatory` publish whether or not its requester is connected and which the 4.4 documentation counts as routed either way",
     a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item: "the link declares no frame bound, so no item is refused for its size",
 });
 
