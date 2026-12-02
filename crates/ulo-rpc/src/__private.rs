@@ -16,6 +16,7 @@ use std::marker::PhantomData;
 
 use futures_core::Stream;
 use futures_util::StreamExt;
+use bytes::Bytes;
 use serde::Serialize;
 use ulo::{BoxError, Shape};
 use ulo_transport::{CallError, ErrorKind, IntoReply};
@@ -119,6 +120,69 @@ impl<R> StreamsNot for ReplyShapeProbe<R> {
     }
 
     fn __ulo_event_reply(&self) {}
+}
+
+/// `(&&__ulo_reply).__ulo_binary_value()`: whether a handler's output, its `Result` unwrapped, is
+/// `Bytes`, read at the type the handler returns. `Result<V, E>` on `&ReplyShapeProbe`, any other
+/// output on `ReplyShapeProbe`. A `Result` whose `Ok` side is a stream is read by
+/// [`BinaryStreamInResult`] instead; `Option<Bytes>` and a user type holding `Bytes` are ordinary
+/// serde values, as `Payload<Option<Bytes>>` is on the request side.
+pub trait BinaryValueInResult {
+    fn __ulo_binary_value(&self) -> bool;
+}
+
+impl<V: 'static, E> BinaryValueInResult for &ReplyShapeProbe<Result<V, E>> {
+    fn __ulo_binary_value(&self) -> bool {
+        TypeId::of::<V>() == TypeId::of::<Bytes>()
+    }
+}
+
+pub trait BinaryValueBare {
+    fn __ulo_binary_value(&self) -> bool;
+}
+
+impl<R: 'static> BinaryValueBare for ReplyShapeProbe<R> {
+    fn __ulo_binary_value(&self) -> bool {
+        TypeId::of::<R>() == TypeId::of::<Bytes>()
+    }
+}
+
+/// `(&&&__ulo_reply).__ulo_binary_stream()`: whether a handler's output is a stream of `Bytes`
+/// items, bare or behind a `Result`, ranked as [`StreamsInResult`] ranks them.
+pub trait BinaryStreamInResult {
+    fn __ulo_binary_stream(&self) -> bool;
+}
+
+impl<S, U: 'static, E, E2> BinaryStreamInResult for &&ReplyShapeProbe<Result<S, E>>
+where
+    S: Stream<Item = Result<U, E2>>,
+{
+    fn __ulo_binary_stream(&self) -> bool {
+        TypeId::of::<U>() == TypeId::of::<Bytes>()
+    }
+}
+
+pub trait BinaryStreamBare {
+    fn __ulo_binary_stream(&self) -> bool;
+}
+
+impl<S, U: 'static, E2> BinaryStreamBare for &ReplyShapeProbe<S>
+where
+    S: Stream<Item = Result<U, E2>>,
+{
+    fn __ulo_binary_stream(&self) -> bool {
+        TypeId::of::<U>() == TypeId::of::<Bytes>()
+    }
+}
+
+pub trait BinaryStreamNot {
+    fn __ulo_binary_stream(&self) -> bool;
+}
+
+impl<R> BinaryStreamNot for ReplyShapeProbe<R> {
+    fn __ulo_binary_stream(&self) -> bool {
+        false
+    }
 }
 
 /// The reply probe the generated call names:
@@ -263,6 +327,12 @@ impl ItemError<ItemBoxed> for BoxError {
 /// the handler value, `notes` collected by `ulo_handler_codegen::emit::notes`.
 pub fn noted(handler: RpcHandler, notes: &ParamNotes) -> RpcHandler {
     if notes.of::<PayloadKind>().any(|kind| *kind == PayloadKind::Binary) { handler.payload(PayloadKind::Binary) } else { handler }
+}
+
+/// `handler` answering with a binary payload when `binary` holds, the reply side of [`noted`]:
+/// what the attributes write around a `#[message]` handler, `binary` read off the reply probe.
+pub fn replying(handler: RpcHandler, binary: bool) -> RpcHandler {
+    if binary { handler.reply_payload(PayloadKind::Binary) } else { handler }
 }
 
 /// Whether a parameter noted a streamed request, an `Inbound<T>`: the request side of [`shape`].

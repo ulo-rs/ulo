@@ -268,6 +268,18 @@ impl<L: Link> ulo::Server for Server<L> {
                     )
                 }));
             }
+            if rpc.reply == PayloadKind::Binary && rpc.kind == Kind::Message && !capabilities.binary {
+                let pattern = Arc::clone(&pattern);
+                let who = who.clone();
+                failures.push(Failure::naming(vec![who.controller], move |names| {
+                    format!(
+                        "{} (pattern `{pattern}`) answers with a binary payload, which the {} link's JSON codec cannot carry; \
+                         set `.codec(Codec::Cbor)` on the link",
+                        who.text(names),
+                        L::NAME
+                    )
+                }));
+            }
             match routes.entry(pattern.to_string()) {
                 Entry::Occupied(taken) => {
                     let other = Who::of(&taken.get().handler);

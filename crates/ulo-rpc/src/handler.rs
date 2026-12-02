@@ -36,7 +36,7 @@ pub(crate) enum Kind {
 /// no pattern or an empty one, a pattern holding whitespace or a control character, an event of
 /// any shape but `Unary`, a request handler declared [`every_instance`](Self::every_instance), an
 /// event declared so on a link without the `every_instance` capability, and a shape or a binary
-/// payload the link does not carry.
+/// payload, read or answered, the link does not carry.
 ///
 /// The call runs once per call, after every guard admits, and inside the interceptors. It reads
 /// its parameters through [`FromCall`](crate::FromCall), its controller through
@@ -47,7 +47,8 @@ pub(crate) enum Kind {
 ///
 /// Written by hand, the handler states what the attributes read off its signature's types: the
 /// shape on the spec, set from an `Inbound<T>` parameter and a stream reply, and the payload kind
-/// through [`payload`](Self::payload), set from a `Payload<Bytes>` or an `Inbound<Bytes>`. A shape
+/// through [`payload`](Self::payload), set from a `Payload<Bytes>` or an `Inbound<Bytes>`, and the
+/// reply's through [`reply_payload`](Self::reply_payload), set from a return type of `Bytes`. A shape
 /// that does not match the reply is refused per call rather than at compile time. The costs every
 /// transport shares are on [`HandlerSpec`](ulo::HandlerSpec).
 ///
@@ -87,6 +88,7 @@ pub struct RpcHandler {
     pub(crate) kind: Kind,
     pub(crate) call: HandlerFn,
     pub(crate) payload: PayloadKind,
+    pub(crate) reply: PayloadKind,
     pub(crate) instances: Instances,
 }
 
@@ -117,7 +119,7 @@ impl RpcHandler {
         Fut: Future<Output = Result<Reply, BoxError>> + Send + 'static,
     {
         let call: HandlerFn = Arc::new(move |cx| Box::pin(call(cx)));
-        RpcHandler { kind, call, payload: PayloadKind::Serde, instances: Instances::One }
+        RpcHandler { kind, call, payload: PayloadKind::Serde, reply: PayloadKind::Serde, instances: Instances::One }
     }
 
     /// The payload the call reads: [`PayloadKind::Binary`] for a `Payload<Bytes>`, `Bytes` or
@@ -125,6 +127,16 @@ impl RpcHandler {
     /// anything else.
     pub fn payload(mut self, kind: PayloadKind) -> Self {
         self.payload = kind;
+        self
+    }
+
+    /// The payload the call answers with: [`PayloadKind::Binary`] for a reply of `Bytes`, bare, as
+    /// the `Ok` side of a `Result`, or as the items of a reply stream, which a link whose codec is
+    /// JSON cannot carry; `Serde`, the default, for anything else. The server refuses a request
+    /// handler declaring `Binary` when it prepares on such a link; an event answers nothing, so
+    /// the declaration is not read there. `#[ulo_rpc::message]` sets it from the return type.
+    pub fn reply_payload(mut self, kind: PayloadKind) -> Self {
+        self.reply = kind;
         self
     }
 

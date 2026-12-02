@@ -10,7 +10,9 @@
 //! ```
 //!
 //! with `<notes>` every parameter's notes (`ulo_handler_codegen::emit::notes`), from which
-//! `noted` sets the payload kind; the pattern `"invoices.create"` as `HandlerSpec::route`, which
+//! `noted` sets the payload kind, and, for `#[message]`, `replying` wrapped around it, which sets
+//! the reply's payload kind from the same reply probe the shape reads (`Bytes`, bare or in a
+//! `Result`, or a stream of `Bytes` items); the pattern `"invoices.create"` as `HandlerSpec::route`, which
 //! the server reads; and the shape
 //! `::ulo_rpc::__private::shape(::ulo_rpc::__private::streams_request(&<notes>), (&&&__ulo_reply).__ulo_streams())`,
 //! the request side read from the parameters' notes and the reply side at the type the handler
@@ -165,8 +167,24 @@ fn handler_value(kind: Kind, every_instance: bool, sig: &HandlerSig, paths: &Pat
     };
     let reach = every_instance.then(|| quote!(.every_instance()));
     let notes = emit::notes(sig, paths);
+    let noted = quote!(#this::__private::noted(#constructor(#call)#reach, &#notes));
+    if kind == Kind::Event {
+        return noted;
+    }
+    let reply = Ident::new("__ulo_reply", Span::mixed_site());
+    let probe = reply_probe(sig, &reply, paths);
     quote! {
-        #this::__private::noted(#constructor(#call)#reach, &#notes)
+        {
+            #[allow(unused_imports)]
+            use #this::__private::{
+                BinaryStreamBare as _, BinaryStreamInResult as _, BinaryStreamNot as _, BinaryValueBare as _, BinaryValueInResult as _,
+            };
+            #probe
+            #this::__private::replying(
+                #noted,
+                (&&#reply).__ulo_binary_value() || (&&&#reply).__ulo_binary_stream(),
+            )
+        }
     }
 }
 
