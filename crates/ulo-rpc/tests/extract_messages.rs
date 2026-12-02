@@ -273,5 +273,18 @@ async fn a_payload_that_does_not_fit_names_the_path_and_never_the_value_in_the_f
     let mut cut = vec![0x78, 0x40];
     cut.extend_from_slice(b"hunter2-planted");
     assert_eq!(server.refused(cut).await, "`payload` could not be decoded: it does not decode as the expected type");
+
+    // A payload past the described bound is not parsed again: its message names the category and
+    // the byte offset `ciborium` reports for the header it refused.
+    let mut long = vec![0xa2, 0x63];
+    long.extend_from_slice(b"pad");
+    long.push(0x7a);
+    long.extend_from_slice(&u32::try_from(ulo_transport::ParsedValue::DESCRIBED_UP_TO).expect("a pad that fits").to_be_bytes());
+    long.extend(std::iter::repeat_n(b'x', ulo_transport::ParsedValue::DESCRIBED_UP_TO));
+    long.extend_from_slice(&[0x63]);
+    long.extend_from_slice(b"age");
+    long.push(0x1c);
+    let at = long.len() - 1;
+    assert_eq!(server.refused(long).await, format!("`payload` could not be decoded: it does not decode as the expected type at byte {at}"));
     server.stop().await;
 }

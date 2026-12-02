@@ -258,9 +258,9 @@ impl ItemError<ItemBoxed> for BoxError {
     }
 }
 
-/// `handler` reading a binary payload when a parameter noted [`PayloadKind::Binary`], `Bytes` or
-/// `Payload<Bytes>`, and as built otherwise: what the attributes write around the handler value,
-/// `notes` collected by `ulo_handler_codegen::emit::notes`.
+/// `handler` reading a binary payload when a parameter noted [`PayloadKind::Binary`], `Bytes`,
+/// `Payload<Bytes>` or `Inbound<Bytes>`, and as built otherwise: what the attributes write around
+/// the handler value, `notes` collected by `ulo_handler_codegen::emit::notes`.
 pub fn noted(handler: RpcHandler, notes: &ParamNotes) -> RpcHandler {
     if notes.of::<PayloadKind>().any(|kind| *kind == PayloadKind::Binary) { handler.payload(PayloadKind::Binary) } else { handler }
 }
