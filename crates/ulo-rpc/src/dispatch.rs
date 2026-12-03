@@ -290,7 +290,8 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
         shared.calls().insert(id, Live { serial, exec: handle.clone(), inbound: incoming.feed });
         Registered { shared: Arc::clone(shared), id, serial }
     });
-    let cx = context(shared, handle, &incoming.pattern, incoming.headers, link, incoming.body);
+    let answers = answered.is_some() && route.kind == Kind::Message;
+    let cx = context(shared, handle, &incoming.pattern, incoming.headers, link, incoming.body, answers);
     let call_span = call_span(shared, &exec, incoming.arrived, &incoming.pattern, Some(&route.handler));
     let call = Call {
         shared: Arc::clone(shared),
@@ -308,7 +309,7 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
     tasks.spawn(shared.turns.track(call.run().instrument(call_span)));
 }
 
-fn context(shared: &Shared, exec: ExecutionRef, pattern: &str, headers: CallHeaders, link: LinkInfo, body: Body) -> RpcCx {
+fn context(shared: &Shared, exec: ExecutionRef, pattern: &str, headers: CallHeaders, link: LinkInfo, body: Body, answers: bool) -> RpcCx {
     RpcCx::new(CxInner {
         exec,
         pattern: Pattern::from(pattern),
@@ -317,6 +318,7 @@ fn context(shared: &Shared, exec: ExecutionRef, pattern: &str, headers: CallHead
         app: shared.app.clone(),
         timer: Arc::clone(&shared.timer),
         codec: shared.codec,
+        answers,
         body: Mutex::new(Some(body)),
     })
 }
@@ -341,7 +343,7 @@ fn unhandled(shared: &Arc<Shared>, incoming: Incoming, link: LinkInfo, reply: Op
     let error = CallError::new(ErrorKind::Unavailable, format!("no handler for pattern `{}`", incoming.pattern))
         .with_details(Details::new().with(reason("pattern_unhandled")))
         .with_source(NoHandler::new(&incoming.pattern));
-    let cx = context(shared, exec.handle(), &incoming.pattern, incoming.headers, link, incoming.body);
+    let cx = context(shared, exec.handle(), &incoming.pattern, incoming.headers, link, incoming.body, true);
     let shared = Arc::clone(shared);
     let call_span = call_span(&shared, &exec, incoming.arrived, cx.pattern(), None);
     let turns = shared.turns.clone();

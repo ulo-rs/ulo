@@ -6,6 +6,7 @@ use std::fmt;
 
 use ulo::{BoxError, Transport};
 
+use crate::details::Details;
 use crate::error::{Classify, ErrorKind};
 
 /// A handler's answer on transport `T`: `()`, a value, a stream. A handler returning a `Result`
@@ -26,13 +27,21 @@ pub trait IntoReply<T: Transport>: Send + 'static {
 /// `Internal`, with the cause kept as its source.
 pub struct IntoReplyError {
     source: BoxError,
+    details: Details,
 }
 
 const _: () = assert!(size_of::<IntoReplyError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl IntoReplyError {
     pub fn new(source: impl Into<BoxError>) -> Self {
-        IntoReplyError { source: source.into() }
+        IntoReplyError { source: source.into(), details: Details::default() }
+    }
+
+    /// The same error with `details` for the caller to read beside the withheld message: a
+    /// transport's reason for a refusal the caller can act on.
+    pub fn with_details(mut self, details: Details) -> Self {
+        self.details = details;
+        self
     }
 }
 
@@ -44,7 +53,7 @@ impl fmt::Display for IntoReplyError {
 
 impl fmt::Debug for IntoReplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IntoReplyError").field("source", &self.source).finish()
+        f.debug_struct("IntoReplyError").field("source", &self.source).field("details", &self.details).finish()
     }
 }
 
@@ -62,5 +71,9 @@ impl Classify for IntoReplyError {
 
     fn public_message(&self) -> Cow<'_, str> {
         Cow::Borrowed("internal error")
+    }
+
+    fn details(&self) -> Details {
+        self.details.clone()
     }
 }

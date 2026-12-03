@@ -8,7 +8,7 @@ use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
 use serde::Serialize;
 use ulo::{AppHandle, BoxError, ExecutionRef, Ext, Extensions, Inputs, LookupError, Timer, Transport};
-use ulo_transport::{CallError, ExtractError, FromCall, IntoReply, IntoReplyError};
+use ulo_transport::{CallError, Details, ExtractError, FromCall, IntoReply, IntoReplyError};
 
 use crate::codec::Codec;
 use crate::frame::Data;
@@ -47,6 +47,9 @@ pub(crate) struct CxInner {
     pub(crate) timer: Arc<dyn Timer>,
     /// The link's codec, which decodes the payload and encodes the reply.
     pub(crate) codec: Codec,
+    /// Whether the reply reaches the caller: `false` for an event handler and for a call sent as
+    /// `evt`, whose reply the dispatcher drops unwritten.
+    pub(crate) answers: bool,
     /// The payload, taken once by the one parameter that consumes it.
     pub(crate) body: Mutex<Option<Body>>,
 }
@@ -112,7 +115,9 @@ impl RpcCx {
 
     /// `value` encoded by the link's codec as the call's one `res`, as a handler returning a
     /// `Serialize` value is answered: what an error handler claiming an error answers with a value
-    /// of its own. `Reply::None` is the empty answer.
+    /// of its own. `Reply::None` is the empty answer. On a call whose reply reaches its caller, a value
+    /// that writes raw bytes, `Bytes`, `Some(Bytes)` or `BytesMut` among them, fails with the
+    /// reason `binary_unsupported` on a link whose codec is JSON.
     ///
     /// ```
     /// # use ulo::BoxError;
@@ -130,7 +135,7 @@ impl RpcCx {
     /// }
     /// ```
     pub fn reply<T: Serialize + ?Sized>(&self, value: &T) -> Result<Reply, IntoReplyError> {
-        self.codec().encode(value).map(Reply::One).map_err(IntoReplyError::new)
+        encode_reply(self.codec(), self.inner.answers, value).map(Reply::One)
     }
 
     /// `items` as the call's reply stream, as a handler returning a stream is answered: each `Ok`
@@ -155,10 +160,26 @@ impl RpcCx {
         U: Serialize + Send + 'static,
     {
         let codec = self.codec();
+        let answers = self.inner.answers;
         let items: BoxStream<'static, Result<Data, BoxError>> = Box::pin(items.map(move |item| {
-            item.and_then(|value| codec.encode(&value).map_err(|err| BoxError::from(CallError::from(IntoReplyError::new(err)))))
+            item.and_then(|value| encode_reply(codec, answers, &value).map_err(|err| BoxError::from(CallError::from(err))))
         }));
         Reply::Many(items)
+    }
+}
+
+/// `value` as a reply payload, refused where it writes raw bytes on a link whose codec carries none
+/// and the reply reaches its caller; an event's value is dropped unwritten and not read. A handler
+/// declaring a binary reply is refused at `prepare` there; this catches one that answers raw bytes
+/// without declaring it.
+fn encode_reply<T: Serialize + ?Sized>(codec: Codec, answers: bool, value: &T) -> Result<Data, IntoReplyError> {
+    match codec.encode_checked(value) {
+        Ok((_, true)) if answers && !codec.binary() => Err(IntoReplyError::new(
+            "the reply writes raw bytes, which a JSON link carries only as an array of numbers; set `.codec(Codec::Cbor)` on the link",
+        )
+        .with_details(Details::new().with(crate::dispatch::reason("binary_unsupported")))),
+        Ok((data, _)) => Ok(data),
+        Err(err) => Err(IntoReplyError::new(err)),
     }
 }
 

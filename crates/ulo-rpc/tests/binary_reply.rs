@@ -1,8 +1,9 @@
 //! A reply of `Bytes` is a binary payload, as a request of `Bytes` is: a handler answering one, bare,
 //! as the `Ok` side of a `Result`, or as the items of a reply stream, is refused when the server
 //! prepares on a link whose codec is JSON, and a JSON client reading `Bytes` is refused before it
-//! connects. `Vec<u8>`, `Option<Bytes>` and a user's own type named `Bytes` are ordinary serde
-//! values. A CBOR link carries each of them as a byte string.
+//! connects. `Vec<u8>` and a user's own type named `Bytes` are ordinary serde values; `Option<Bytes>`
+//! mounts, and a call whose reply writes raw bytes fails on a JSON link. A CBOR link carries each of
+//! them as a byte string.
 
 use std::future::IntoFuture;
 use std::sync::Arc;
@@ -126,6 +127,16 @@ impl Ordinary {
 
     #[ulo_rpc::message("ord.optional")]
     fn optional(&self) -> Option<Bytes> {
+        Some(blob())
+    }
+
+    #[ulo_rpc::message("ord.optional_stream")]
+    fn optional_stream(&self) -> impl Stream<Item = Result<Option<Bytes>, CallError>> + use<> {
+        stream::iter([Ok(Some(blob()))])
+    }
+
+    #[ulo_rpc::event("ord.optional_event")]
+    fn optional_event(&self) -> Option<Bytes> {
         Some(blob())
     }
 
@@ -330,6 +341,76 @@ async fn a_vec_of_u8_reply_is_a_json_array_of_numbers() {
     .expect("in time");
     assert_eq!(items, [BLOB.to_vec()]);
     app.stop().await;
+}
+
+/// A reply that writes raw bytes without declaring a binary reply, `Some(Bytes)` or a hand-written
+/// handler's `cx.reply(&bytes)`, mounts on a JSON link and fails its call `Internal` with reason
+/// `binary_unsupported`.
+#[tokio::test]
+async fn an_undeclared_raw_bytes_reply_fails_its_call_on_a_json_link() {
+    fn undeclared(m: &mut ModuleDef<'_>) {
+        m.controller::<Ordinary>();
+        m.controller::<Undeclared>();
+    }
+    let app = start(undeclared, Codec::Json).await;
+    for pattern in ["ord.optional", "hand.undeclared"] {
+        let answer = tokio::time::timeout(PATIENCE, app.client.request::<_, serde_json::Value>(pattern, &())).await.expect("in time");
+        let error = answer.expect_err(pattern);
+        assert_eq!(error.kind(), ErrorKind::Internal, "{pattern}: {error:?}");
+        assert_eq!(error.reason(), Some("binary_unsupported"), "{pattern}: {error:?}");
+    }
+    let refused = tokio::time::timeout(PATIENCE, async {
+        match app.client.stream::<_, serde_json::Value>("ord.optional_stream", &()).await {
+            Err(error) => error,
+            Ok(items) => std::pin::pin!(items).next().await.expect("an item or the call's error").expect_err("the item is refused"),
+        }
+    })
+    .await
+    .expect("in time");
+    assert_eq!((refused.kind(), refused.reason()), (ErrorKind::Internal, Some("binary_unsupported")), "{refused:?}");
+    app.stop().await;
+}
+
+/// An event handler's value is dropped unwritten, so one that writes raw bytes does not fail the
+/// event, sent as an event or as a request.
+#[tokio::test]
+async fn an_events_raw_bytes_value_is_dropped_not_refused_on_a_json_link() {
+    let app = start(|m| { m.controller::<Ordinary>(); }, Codec::Json).await;
+    let answer = tokio::time::timeout(PATIENCE, app.client.request::<_, ()>("ord.optional_event", &())).await.expect("in time");
+    answer.expect("the request to an event is answered empty");
+    tokio::time::timeout(PATIENCE, app.client.emit("ord.optional_event", &())).await.expect("in time").expect("the event is sent");
+    app.stop().await;
+}
+
+/// The same undeclared reply is a byte string on a CBOR link.
+#[tokio::test]
+async fn an_undeclared_raw_bytes_reply_is_accepted_on_a_cbor_link() {
+    let app = start(|m| { m.controller::<Ordinary>(); }, Codec::Cbor).await;
+    let reply = tokio::time::timeout(PATIENCE, app.client.request::<_, Option<Bytes>>("ord.optional", &())).await.expect("in time");
+    assert_eq!(reply.expect("answered"), Some(blob()));
+    app.stop().await;
+}
+
+struct Undeclared;
+
+impl Construct for Undeclared {
+    type Scope = Auto;
+
+    fn dependencies(d: &mut Dependencies) {
+        d.mark::<Self>();
+    }
+
+    async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> {
+        Ok(Undeclared)
+    }
+}
+
+impl Controller for Undeclared {}
+
+impl Handlers for Undeclared {
+    fn mount(m: &mut Mount<'_>) {
+        m.handler(HandlerSpec::<Rpc, _>::new("undeclared", RpcHandler::message(raw)).route("hand.undeclared"));
+    }
 }
 
 /// The call's error, `None` when it answers or is still waiting after `PATIENCE`.
