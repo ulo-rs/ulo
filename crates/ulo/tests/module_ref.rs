@@ -1,9 +1,9 @@
 //! `ModuleRef`: the handle to one module, whose lookups are limited to what that module sees.
 //!
-//! Capabilities pinned (CAPABILITIES.md ids): 37 (a handle to the current or a named module for
-//! runtime lookups limited to what the module sees), with the typed errors of capability 47 that
-//! such a lookup can answer (`NotFound`, `Ambiguous`, `AmbiguousModule`, `ExecutionRequired`).
-//! The full `LookupError` table belongs to `lookup.rs`; `NotReady` during `connect` is B3's.
+//! Pinned here: a handle to the current or a named module looks up at run time only what the module
+//! sees, and answers the typed errors such a lookup can meet (`NotFound`, `Ambiguous`,
+//! `AmbiguousModule`, `ExecutionRequired`). The full set of `LookupError` variants is in
+//! `lookup.rs`, as is `NotReady` during `connect`.
 
 #[macro_use]
 mod common;

@@ -1,8 +1,8 @@
-//! Modules importing one another (sections 8.2, 8.6, 9.2). An import is a visibility fact, so a
-//! cycle of imports wires, connects and serves: a binding reads an export across the cycle in
-//! either direction, a re-export passes one on, each member contributes once, hooks keep the order
-//! the bindings give them, a lazy load brings a cycle of its own into a graph that holds one, and a
-//! module inside a cycle reads its qualifier by the rule a module two importers share follows.
+//! Modules importing one another. An import is a visibility fact, so a cycle of imports wires,
+//! connects and serves: a binding reads an export across the cycle in either direction, a re-export
+//! passes one on, each member contributes once, hooks keep the order the bindings give them, a lazy
+//! load brings a cycle of its own into a graph that holds one, and a module inside a cycle reads
+//! its qualifier by the rule a module two importers share follows.
 //!
 //! A module importing itself is refused; `wiring_modules.rs` pins that refusal.
 

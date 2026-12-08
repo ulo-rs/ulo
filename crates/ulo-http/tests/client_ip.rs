@@ -1,9 +1,8 @@
-//! `HttpCx::client_ip` behind the server's `behind_proxy`, on a backend and on an embedding
-//! (transports DESIGN §3.6, §3.8): unset the peer is the client, set the walk over the named
-//! header alone answers its first untrusted hop from the right behind a trusted peer, and a text
-//! that is not a CIDR range is refused at `listen()` naming it. The walk's cases are the unit
-//! table in `src/client_ip.rs`; these pin the setting reaching the handler's context on both
-//! servers.
+//! `HttpCx::client_ip` behind the server's `behind_proxy`, on a backend and on an embedding: unset
+//! the peer is the client, set the walk over the named header alone answers its first untrusted hop
+//! from the right behind a trusted peer, and a text that is not a CIDR range is refused at
+//! `listen()` naming it. The walk's cases are the unit table in `src/client_ip.rs`; these pin the
+//! setting reaching the handler's context on both servers.
 
 mod common;
 

@@ -1,8 +1,21 @@
-//! The standalone WebSocket server for gateways declared `port = own` (transports DESIGN §3.5),
-//! as `ulo-http-hyper` is the HTTP server for `ulo-http`: `ulo-ws` knows the protocol, and this
-//! crate the sockets. An HTTP/1.1 server over hyper and `ulo-server-hyper`'s accept loop, which
+//! The standalone WebSocket server for gateways declared `port = own`, serving them on a port of
+//! their own rather than the HTTP server's.
+//!
+//! `ulo-ws` knows the protocol and this crate the sockets, as `ulo-http-hyper` is the HTTP server
+//! for `ulo-http`. It is an HTTP/1.1 server over hyper and `ulo-server-hyper`'s accept loop: it
 //! answers each upgrade request with `ulo-ws`'s handshake decision and hands each upgraded
-//! connection to its driver, which runs it on the app's runtime.
+//! connection to `ulo-ws`'s driver, which runs it on the app's runtime. A gateway declared
+//! `port = http`, the default, is served by the HTTP server instead, and needs no crate beyond
+//! `ulo-ws`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-ws = "=0.1.0-alpha.3"
+//! ulo-ws-hyper = "=0.1.0-alpha.3"
+//! ```
+//!
+//! Bind it beside the HTTP server, or alone when every gateway is `port = own`:
 //!
 //! ```
 //! # use ulo::{App, Connected};
@@ -13,8 +26,20 @@
 //! ```
 //!
 //! The runtime is the listener's: [`Server`] accepts on tokio's sockets through
-//! `ulo-listener-tokio`, the default `tokio` feature, and [`ServerOn`] on any other listener, smol's
-//! through `ulo-listener-smol`: `ulo_ws_hyper::ServerOn::<ulo_listener_smol::SmolListener>::new(..)`.
+//! `ulo-listener-tokio`, and [`ServerOn`] on any other listener, smol's through
+//! `ulo-listener-smol`: `ulo_ws_hyper::ServerOn::<ulo_listener_smol::SmolListener>::new(..)`.
+//!
+//! # Features
+//!
+//! - `tokio` (default): the tokio listener, `ulo-listener-tokio`, and the [`Server`] alias over
+//!   it. Without it the server takes the listener its caller names through [`ServerOn`], and
+//!   `ulo-listener-tokio` is not built; `tokio` itself still is, as a dependency of hyper.
+//! - `conformance-probe`: for this workspace's conformance tests, not for applications.
+//!
+//! The limits set on the server are the defaults of the gateways it serves: a gateway's own
+//! setting on its attribute wins, and one left unset takes the server's.
+
+#![warn(missing_docs)]
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -161,13 +186,16 @@ impl<L: Listener> ServerOn<L> {
         self
     }
 
+    /// Connections per gateway: unbounded at `Count::Default`. Over it a connection is refused as
+    /// `Unavailable`, closed with 1013 after the upgrade, or under `refuse = handshake` answered
+    /// 503 with `Retry-After` before it. `Count::Max(0)` is refused in `prepare`.
     pub fn max_connections(mut self, connections: Count) -> Self {
         self.defaults = self.defaults.max_connections(connections);
         self
     }
 
     /// Messages in flight per connection, over which the connection stops reading: 64 at
-    /// `Count::Default`, none at `Count::Unlimited`.
+    /// `Count::Default`, none at `Count::Unlimited`. `Count::Max(0)` is refused in `prepare`.
     /// Answers to different messages, a stream's items among them, may interleave, each carrying
     /// its message's `id`; only unary answers (one frame, a `complete` or an error) under a bound
     /// of one come back in the order their messages arrived.
@@ -177,24 +205,32 @@ impl<L: Listener> ServerOn<L> {
     }
 
     /// Messages in flight across every connection of this server, over which every connection
-    /// stops reading until a place frees: 1,024 at `Count::Default` (`Count::DEFAULT_MAX_INFLIGHT`),
-    /// none at `Count::Unlimited`. As
+    /// stops reading until a place frees: 1,024 at `Count::Default`
+    /// (`Count::DEFAULT_MAX_INFLIGHT`), none at `Count::Unlimited`. As
     /// [`GatewayDefaults::server_max_inflight`](ulo_ws::GatewayDefaults::server_max_inflight).
     pub fn server_max_inflight(mut self, messages: Count) -> Self {
         self.defaults = self.defaults.server_max_inflight(messages);
         self
     }
 
+    /// Queued outbound messages per connection, over which the gateway's `overflow` applies:
+    /// 1,024 at `Count::Default`, none at `Count::Unlimited`. `Count::Max(0)` is refused in
+    /// `prepare`.
     pub fn max_outbound(mut self, messages: Count) -> Self {
         self.defaults = self.defaults.max_outbound(messages);
         self
     }
 
+    /// The keep-alive Ping's period: 30 seconds at `Bound::Default`; `Bound::Unbounded` sends
+    /// none. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn ping_interval(mut self, interval: Bound) -> Self {
         self.defaults = self.defaults.ping_interval(interval);
         self
     }
 
+    /// How long a Pong may take before the connection ends as `Lost`, and how long the client's
+    /// Close may take after the server's: 30 seconds at `Bound::Default`, no limit at
+    /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.defaults = self.defaults.pong_timeout(timeout);
         self

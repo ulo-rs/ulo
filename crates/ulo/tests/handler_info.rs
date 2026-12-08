@@ -1,6 +1,6 @@
 //! `dispatch` sets the mounted handler's `HandlerInfo` on the execution before the first guard
-//! runs (transports DESIGN §2.5, X3), so a guard reads the declared metadata of the handler it
-//! guards, and so does an error handler offered a guard's refusal.
+//! runs, so a guard reads the declared metadata of the handler it guards, and so does an error
+//! handler offered a guard's refusal.
 //!
 //! The metadata type, route and name are chosen to differ between the two handlers: a guard that
 //! saw the wrong handler's info, or none, writes a different line.

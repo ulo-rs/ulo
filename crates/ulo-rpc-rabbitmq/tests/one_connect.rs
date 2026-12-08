@@ -1,10 +1,10 @@
-//! Q20-P4: a client's calls share the link's one connect, so against a broker that accepts the
+//! A client's calls share the link's one connect, so against a broker that accepts the
 //! connection and never answers the AMQP handshake, a burst of calls each ending at its own
 //! timeout opens one connection and leaves one lapin `lapin-io-loop` thread, and the next connect
 //! starts only once `connect_within` has passed.
 //!
 //! The threads are counted by name across the whole process, and every connect against a silent
-//! broker leaves its thread until the process ends (transports DESIGN §5.2), so this file holds
+//! broker leaves its thread until the process ends, so this file holds
 //! one test.
 //!
 //! Linux only: the names come from `/proc`, which reads in safe Rust. The one thread per connect

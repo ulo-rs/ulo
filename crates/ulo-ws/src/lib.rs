@@ -1,33 +1,124 @@
-//! The WebSocket transport (transports DESIGN §4): gateways, sessions, the connection hooks, the
-//! message envelope, rooms and broadcast.
+//! The WebSocket transport for ulo: gateways, their connection hooks and sessions, the message
+//! envelope, and rooms and broadcast across processes.
 //!
-//! ```ignore
-//! # // reason: names a session type, a guard and message types the caller defines
-//! #[module(imports = [ulo_ws::WsModule::for_root()], controllers = [ChatGateway])]
-//! pub struct ChatModule;
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-ws = "=0.1.0-alpha.3"
+//! # The HTTP server whose port the gateways share; `ulo-ws-hyper` serves a `port = own` gateway.
+//! ulo-http-hyper = "=0.1.0-alpha.3"
+//! # The runtime the example below runs on.
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! serde = { version = "1", features = ["derive"] }
+//! ```
+//!
+//! A gateway is a controller whose `#[handlers]` impl carries
+//! [`#[gateway(..)]`](macro@gateway) and whose methods carry
+//! [`#[message("event")]`](macro@message). Import [`WsModule::for_root()`] once: it serves the
+//! gateways on the HTTP server's port and binds [`Rooms`].
+//!
+//! ```no_run
+//! use serde::{Deserialize, Serialize};
+//! use ulo::{Dep, controller, handlers, module};
+//! use ulo_ws::{BroadcastError, Payload, Rooms, WsCx, WsModule};
+//!
+//! #[derive(Deserialize)]
+//! struct Say {
+//!     room: String,
+//!     text: String,
+//! }
+//!
+//! #[derive(Serialize)]
+//! struct Said {
+//!     text: String,
+//! }
 //!
 //! #[controller]
-//! pub struct ChatGateway;
+//! pub struct ChatGateway {
+//!     rooms: Dep<Rooms>,
+//! }
 //!
 //! #[handlers]
-//! #[ulo_ws::gateway(path = "/chat", namespace = "lobby", session = ChatSession, connect_guards(TokenGuard))]
+//! #[ulo_ws::gateway(path = "/chat")]
 //! impl ChatGateway {
-//!     #[ulo_ws::message("chat.send")]
-//!     async fn send(&self, msg: Payload<ChatMessage>, rooms: Dep<Rooms>) -> Result<Ack, ChatError> { /* .. */ }
+//!     /// `{"event":"join","id":1,"data":"lobby"}` answers `{"id":1,"complete":true}`.
+//!     #[ulo_ws::message("join")]
+//!     async fn join(&self, room: Payload<String>, cx: WsCx) {
+//!         cx.conn().join(room.0).await;
+//!     }
+//!
+//!     /// Sends `{"event":"said","data":{"text":..}}` to every connection in the room.
+//!     #[ulo_ws::message("say")]
+//!     async fn say(&self, msg: Payload<Say>) -> Result<(), BroadcastError> {
+//!         let Say { room, text } = msg.0;
+//!         self.rooms.to_room(room).emit("said", &Said { text }).await
+//!     }
+//! }
+//!
+//! #[module(imports = [WsModule::for_root()], controllers = [ChatGateway])]
+//! pub struct AppModule;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     ulo_runtime_tokio::run(AppModule, ulo_http_hyper::Server::new("127.0.0.1:3000"))?;
+//!     Ok(())
 //! }
 //! ```
 //!
-//! Two transports: [`Ws`] covers message handlers, one execution per message, and [`WsConnect`]
-//! the connection phase, one execution per connection, whose handler `ulo-ws` mounts itself with
-//! the gateway's connect guards. A gateway on the HTTP server's port is reached through the
-//! upgrade hand-off [`WsModule`] registers; one declared `port = own` through a standalone server,
-//! `ulo_ws_hyper::Server`. Both serve through a [`GatewayTable`]: its handshake decision answers
-//! each upgrade request, and [`Switch::serve`] drives each connection on the upgraded stream, so
-//! both run the same steps at the same moments. Every task either starts runs on the app's
-//! runtime: the crate depends on no runtime and owns no socket.
+//! # How the pieces fit
 //!
-//! `#[message]` builds a [`WsHandler`] for each handler and `#[gateway]` mounts the connect handler
-//! through [`GatewayHooks`]; a gateway written without them builds the same values.
+//! - Two transports. [`Ws`] runs one execution per message a `#[message]` handler answers.
+//!   [`WsConnect`] runs one execution per connection, the connection phase: the gateway's
+//!   connect guards, then [`OnConnect`]. Guards, interceptors and error handlers registered for
+//!   the whole application attach to either. On a gateway's impl they reach its message handlers
+//!   alone, and `connect_guards(..)` on the gateway attribute is the spelling for the connection
+//!   phase.
+//! - What a message sees: [`WsCx`], [`Payload<T>`], [`Session<T>`], and the execution inputs
+//!   [`ConnectionInfo`] and [`UpgradeHead`]. What a handler may return: `()`, any `Serialize`
+//!   value, a [`Frame`], a [`Reply`], or a stream of `Result<T, E>` with `E: Into<CallError>`,
+//!   each optionally inside a `Result` whose error is an `Into<CallError>` or an
+//!   `Into<BoxError>`. [The
+//!   envelope](#the-envelope) gives the wire form.
+//! - The connection's life: the hooks [`OnConnect`], [`OnDisconnect`] and [`AfterInit`], the
+//!   handle [`Connection`], the refusal [`ConnectRefused`] and its [`CloseCode`].
+//! - Addressing connections from anywhere: [`Rooms`] through `Dep<Rooms>`, carried between
+//!   processes by a [`BroadcastAdapter`], [`InMemory`] unless [`WsModule::broadcast`] names
+//!   another, such as `ulo_ws_redis::Redis`.
+//! - A protocol that does not fit the envelope, graphql-transport-ws for one: implement
+//!   [`Gateway`] by hand and read every data message raw.
+//! - Where a gateway is served: on the HTTP server's port through the upgrade hand-off
+//!   [`WsModule`] registers (the default), or with `port = own` on a standalone server,
+//!   `ulo_ws_hyper::Server`. Both run the same [`GatewayTable`]; a server of your own calls
+//!   [`GatewayTable::handshake`] and [`Switch::serve`].
+//!
+//! # The envelope
+//!
+//! ```text
+//! → {"event":"chat.send","id":7,"data":{...}}
+//! ← {"id":7,"data":{...}}                                  single answer
+//! ← {"id":7,"data":{...}} ... {"id":7,"complete":true}     streamed answer
+//! ← {"id":7,"complete":true}                               a handler answering nothing
+//! ← {"id":7,"error":{"kind":"forbidden","message":"...","details":[...]}}
+//! → {"event":"cancel","id":7}                              cancels message 7
+//! ← {"event":"said","data":{...}}                          a broadcast
+//! ```
+//!
+//! A message without an `id` is fire-and-forget: a single answer or no answer writes nothing, a
+//! failure writes the `error` envelope without an `id`, and a streamed answer is written, its
+//! frames carrying no `id`. `cancel` is reserved; `id` and `data` cannot be the event
+//! field. The event field's name is `event` unless the gateway's `event` setting names another.
+//! Under `codec = msgpack` the same keys travel as a MessagePack map in a binary frame. An event
+//! no handler answers is `unimplemented`, and a message the envelope cannot read `bad_request`.
+//!
+//! # Runtime
+//!
+//! The crate depends on no async runtime and owns no socket. Every task it starts runs on the
+//! app's runtime, and every clock it reads is the app's `Timer`.
+//!
+//! # Features
+//!
+//! - `conformance-probe`: test support for the conformance suites, not an application feature.
+
+#![warn(missing_docs)]
 
 mod broadcast;
 mod close;
@@ -45,9 +136,9 @@ mod table;
 mod trace;
 mod transport;
 
-/// The types [`WsModule`]'s and [`GatewaySettings`]' builders take that another `ulo` crate
-/// defines, re-exported so an application configuring WebSocket imports them from one place, as
-/// `ulo_http::config` does for HTTP. Each name is the defining crate's type, not a copy.
+/// The limit types [`WsModule`]'s, [`GatewayDefaults`]' and [`GatewaySettings`]' builders take:
+/// [`Count`](config::Count) for a count and [`Bound`](config::Bound) for a duration. Each is the
+/// defining crate's type, re-exported so configuring WebSocket needs no other import.
 pub mod config {
     #[doc(no_inline)]
     pub use ulo::Bound;
@@ -55,8 +146,8 @@ pub mod config {
     pub use ulo_transport::Count;
 }
 
-/// The link a [`Detail::Help`] carries, named by [`Details`] and so re-exported. It sits under a
-/// module, as in `ulo_rpc`, where the crate root has a `Link` trait of its own.
+/// The link a [`Detail::Help`] carries, re-exported so an error's details can be built without
+/// another import.
 pub mod details {
     #[doc(no_inline)]
     pub use ulo_transport::Link;
@@ -96,6 +187,7 @@ pub use table::{AnswerHold, MessagesRead};
 pub use table::{GatewayDefaults, GatewayTable};
 pub use transport::{ConnectCx, ConnectReply, ConnectionInfo, NoHandler, Reply, UpgradeHead, Ws, WsConnect, WsCx};
 pub use bytes::Bytes;
+/// The `http` crate, whose types [`UpgradeHead`], [`Refusal`] and [`Switch`] name.
 pub use http;
 pub use ulo_transport::{
     CallError, Classify, Detail, Details, ErrorBounds, ErrorKind, ExtractError, FieldViolation, FromCall, IntoReply, IntoReplyError, ParamNotes, Valid, Validate,

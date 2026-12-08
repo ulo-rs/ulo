@@ -1,8 +1,9 @@
-//! Executions: one call, or one standalone job (§3.8, §6.3).
+//! Executions: one call, or one standalone job.
 //!
-//! The transport holds the [`Execution`] for a call and `execute` holds it for a standalone one;
-//! everything else holds an [`ExecutionRef`], directly or inside a transport's `Cx`. Three
-//! events are distinct:
+//! An execution is the unit execution-scoped instances live in, the drain waits for, and
+//! cancellation reaches. The transport holds the [`Execution`] for a call and `execute` holds it
+//! for a standalone one; everything else holds an [`ExecutionRef`], directly or inside a
+//! transport's `Cx`. Options for a new one are an [`ExecOptions`]. Three events are distinct:
 //! - **Draining** is the notice: it resolves as the drain begins, after the
 //!   before-shutdown stage and a moment before the servers stop accepting. No execution opens
 //!   from then on, so a request arriving in that moment is refused as the drain refuses one (503
@@ -10,7 +11,7 @@
 //! - **Cancellation** fires while handles are alive: for a call when the client disconnects or
 //!   its deadline passes, for a standalone execution at its deadline, and for either at the end
 //!   of the drain. Completion of `execute` does not fire it. Each fires with a [`CancelReason`]
-//!   that a transport reads back to pick its rendering (transports DESIGN §2.6, X5).
+//!   that a transport reads back to pick its rendering.
 //! - **End of execution** is when the [`Execution`] drops: the per-execution cache is released
 //!   and execution-scoped instances drop then, whatever [`ExecutionRef`]s remain, so an instance
 //!   holding one is no cycle. A transport holds the `Execution` until the reply is written, a
@@ -43,12 +44,18 @@ use crate::transport::handler::HandlerInfo;
 use crate::transport::server::DrainToken;
 
 /// One execution, as its holder owns it. Not `Clone`: anything else takes a
-/// [`handle`](Self::handle). Dropping it ends the execution (§3.8): the execution-scoped
-/// instances drop, the drain stops waiting for it, and every handle's `get` answers
-/// `LookupError::ExecutionEnded`.
+/// [`handle`](Self::handle). Dropping it ends the execution: the execution-scoped instances
+/// drop, the drain stops waiting for it, and every handle's `get` answers
+/// `LookupError::ExecutionEnded`. Dropping it fires no cancellation.
+///
+/// A transport opens one per call with [`open`](Self::open), seeds the call's inputs, and holds
+/// it until the reply is written. Standalone code uses
+/// [`App::execute`](crate::App), [`AppHandle::execute`](crate::AppHandle::execute) or
+/// `ModuleRef::execute`, which open one, lend it to a closure and drop it when the closure ends.
 ///
 /// `Execution: Send + Sync`, and so is the `Resolver` read through it, which is what lets every
-/// read's future be `Send`.
+/// read's future be `Send`. An execution-scoped instance that panics in its `Drop` is caught and
+/// logged at `warn`, and the others still drop.
 pub struct Execution {
     pub(crate) shared: Arc<ExecShared>,
     /// Declared after `shared` and dropped after the cache is released, so the drain sees the end
@@ -71,7 +78,17 @@ pub struct ExecutionRef {
     pub(crate) building: Option<Arc<Building>>,
 }
 
-/// Options for a new execution. Each setter keeps the others, so they compose in any order.
+/// Options for a new execution, handed to `execute` or [`Execution::open`]. Each setter keeps the
+/// others, so they compose in any order; [`ExecOptions::new`] sets none.
+///
+/// ```
+/// use std::time::{Duration, Instant};
+/// use ulo::ExecOptions;
+///
+/// let opts = ExecOptions::new()
+///     .deadline(Instant::now() + Duration::from_secs(5))
+///     .span(tracing::info_span!("nightly-report"));
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct ExecOptions {
     pub(crate) deadline: Option<Instant>,
@@ -80,12 +97,16 @@ pub struct ExecOptions {
 }
 
 impl ExecOptions {
+    /// No deadline, no inbound trace context, no span.
     pub fn new() -> Self {
         ExecOptions::default()
     }
 
-    /// Cancellation fires when `at` passes, read on the app's `Timer`. The core stores the
-    /// deadline; for a call the transport's runtime enforces it.
+    /// Cancellation fires with [`CancelReason::Deadline`] when `at` passes, read on the app's
+    /// `Timer`. A standalone `execute` fires it itself, at once for a deadline already past and
+    /// never on an app without a `Timer`; for an execution a transport opens, the transport
+    /// enforces it. The closure or handler keeps running: cancellation is a signal, and the
+    /// deadline is answered by [`Execution::deadline`] for code that bounds its own waits.
     pub fn deadline(self, at: Instant) -> Self {
         ExecOptions { deadline: Some(at), ..self }
     }
@@ -109,9 +130,9 @@ impl ExecOptions {
     }
 }
 
-/// Why an execution was cancelled (transports DESIGN §2.6, X5). Written once, beside the
-/// cancellation signal: the first `cancel_with` decides it, and a cancelled execution always has
-/// one.
+/// Why an execution was cancelled, read with [`Execution::cancel_reason`]. Written once, beside
+/// the cancellation signal: the first `cancel_with` decides it, and a cancelled execution always
+/// has one. A transport reads it to choose what it renders, if anything, for a cancelled call.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CancelReason {
@@ -207,22 +228,25 @@ impl Execution {
     }
 
     /// Opens a connection's cleanup during the drain: allowed in Draining, counted in the drain
-    /// and bounded by `drain_timeout` like any other execution. The token proves a transport
-    /// opens it; the phase check decides whether it may, so a token used after the drain has
-    /// ended gets `Closed`.
+    /// and bounded by `drain_timeout` like any other execution. The token, handed to
+    /// `Server::drain`, proves a transport opens it; the phase check decides whether it may, so a
+    /// token used after the drain has ended gets `Closed`. A terminal execution refused, or still
+    /// uncommitted when the drain ends, counts in `Shutdown::terminal_skipped`.
     pub fn open_terminal(token: &DrainToken, module: &ModuleRef, opts: ExecOptions) -> Result<Execution, Closed> {
         let _ = token;
         module.app.open(module.module, opts, true, module.building.clone())
     }
 
-    /// Seeds an execution input. Inputs are `Send + Sync`, like everything the execution holds.
+    /// Seeds an execution input, read as `Dep<T>` through the input's key by every resolver of
+    /// this execution. A second seed of the same type replaces the first. Inputs are
+    /// `Send + Sync`, like everything the execution holds.
     pub fn seed<T: Send + Sync + 'static>(&self, input: T) {
         self.shared.inputs.insert(input);
     }
 
-    /// Switches the execution to `module`'s visibility (transports DESIGN §2.10, X8). For a
-    /// transport whose pre-dispatch stage runs before the route is known: it opens at the root,
-    /// runs the unscoped entries, matches the route, then routes here before `dispatch`.
+    /// Switches the execution to `module`'s visibility. For a transport whose pre-dispatch stage
+    /// runs before the route is known: it opens at the root, runs the unscoped entries, matches
+    /// the route, then routes here before `dispatch`.
     ///
     /// Extensions written before the switch survive it. A resolver created before it keeps the
     /// root module, and a key that names a different binding under `module` is a second instance
@@ -237,7 +261,7 @@ impl Execution {
 
     /// Records the execution's own trace context, a `TraceSource`'s answer, marked `Originated`:
     /// from then on [`trace`](Self::trace) answers it, and a client called `.within` this
-    /// execution writes it out as a context originated here (integrations §6.3, I13).
+    /// execution writes it out as a context originated here.
     ///
     /// For whoever holds the execution, before `dispatch`: `ulo_transport::span::call` calls it
     /// between creating the call's span and entering it, and a standalone `execute` given a span
@@ -253,44 +277,50 @@ impl Execution {
         ExecutionRef { shared: Arc::clone(&self.shared), building: None }
     }
 
-    /// Marks the answer committed, for the transport to call immediately before its final write
-    /// (§9.5 step 4): an execution still alive when the drain ends is cancelled whether committed
-    /// or not, and counts in `Shutdown::abandoned` only when not. The execution stays usable while
+    /// Marks the answer committed, for the transport to call immediately before its final write:
+    /// an execution still alive when the drain ends is cancelled whether committed or not, and
+    /// counts in `Shutdown::abandoned` only when not. The execution stays usable while
     /// the write proceeds; a write that then fails is a lost write, not an abandoned call.
     pub fn commit(&self) {
         self.shared.committed.store(true, Ordering::Release);
     }
 
+    /// The execution's typed bag, shared with every handle.
     pub fn extensions(&self) -> &Extensions {
         &self.shared.extensions
     }
 
+    /// Resolves once cancellation fires, borrowing the execution; see [`Cancelled`].
+    /// [`ExecutionRef::cancelled`] answers one that borrows nothing.
     pub fn cancelled(&self) -> Cancelled<'_> {
         self.shared.cancelled()
     }
 
+    /// Whether cancellation has fired.
     pub fn is_cancelled(&self) -> bool {
         self.shared.cancel.is_fired()
     }
 
-    /// Resolves as the drain begins (§9.5), a moment before the servers stop accepting; false
+    /// Resolves as the drain begins, a moment before the servers stop accepting; false
     /// through the before-shutdown stage. No execution opens from then on: a request arriving in
     /// that moment is refused, not served.
     pub fn draining(&self) -> Draining<'_> {
         self.shared.draining()
     }
 
+    /// Whether the drain has begun; [`draining`](Self::draining) has resolved.
     pub fn is_draining(&self) -> bool {
         self.shared.is_draining()
     }
 
+    /// The deadline [`ExecOptions::deadline`] set; `None` with none.
     pub fn deadline(&self) -> Option<Instant> {
         self.shared.deadline
     }
 
     /// The execution's trace context: its own once `set_trace` recorded one, the inbound one
     /// `ExecOptions::trace` seeded before that, and `None` when neither exists. A client called
-    /// `.within` this execution forwards it, as it forwards the deadline (integrations §6.1).
+    /// `.within` this execution forwards it, as it forwards the deadline.
     pub fn trace(&self) -> Option<&TraceContext> {
         self.shared.trace()
     }
@@ -317,7 +347,7 @@ impl Execution {
     /// A reply that never streams never runs it. A panic in `f` is caught and dropped wherever it
     /// runs; the callbacks after it still run.
     ///
-    /// It reports the reply actually written; a stream discarded before the response is sent is
+    /// It reports the reply as written; a stream discarded before the response is sent is
     /// not a reply and reports nothing. The first report an execution receives is the one kept.
     pub fn on_stream_end(&self, f: impl FnOnce(StreamOutcome) + Send + 'static) {
         self.shared.on_stream_end(Box::new(f));
@@ -330,7 +360,7 @@ impl Execution {
     }
 
     /// True while the error handlers run on the late path: the error arrived after the reply
-    /// began streaming, so no status can change (transports DESIGN §2.3, X7).
+    /// began streaming, so no status can change.
     pub fn is_late(&self) -> bool {
         self.shared.late.load(Ordering::Acquire)
     }
@@ -349,6 +379,7 @@ impl Execution {
 }
 
 impl ExecutionRef {
+    /// A clone, for code written against both [`Execution::handle`] and this type.
     pub fn handle(&self) -> ExecutionRef {
         self.clone()
     }
@@ -358,30 +389,34 @@ impl ExecutionRef {
         self.shared.committed.store(true, Ordering::Release);
     }
 
+    /// The execution's typed bag, readable past the execution's end.
     pub fn extensions(&self) -> &Extensions {
         &self.shared.extensions
     }
 
-    /// Owned, unlike [`Execution::cancelled`]: the future borrows nothing from the handle, so a
+    /// Resolves once cancellation fires; see [`Cancelled`]. Owned, unlike [`Execution::cancelled`]: the future borrows nothing from the handle, so a
     /// stream built from a handle the handler took by value can carry it.
     pub fn cancelled(&self) -> Cancelled<'static> {
         Cancelled::new(self.shared.cancel.listen_owned())
     }
 
+    /// Whether cancellation has fired.
     pub fn is_cancelled(&self) -> bool {
         self.shared.cancel.is_fired()
     }
 
-    /// Owned, like [`cancelled`](Self::cancelled):
+    /// Resolves as the drain begins; see [`Draining`]. Owned, like [`cancelled`](Self::cancelled):
     /// `stream.take_until(exec.draining())` ends a reply stream at the drain.
     pub fn draining(&self) -> Draining<'static> {
         Draining::new(self.shared.app.draining.listen_owned())
     }
 
+    /// Whether the drain has begun.
     pub fn is_draining(&self) -> bool {
         self.shared.is_draining()
     }
 
+    /// The deadline [`ExecOptions::deadline`] set; `None` with none.
     pub fn deadline(&self) -> Option<Instant> {
         self.shared.deadline
     }
@@ -391,6 +426,8 @@ impl ExecutionRef {
         self.shared.trace()
     }
 
+    /// [`Execution::cancel`]: fires with [`CancelReason::Explicit`] unless a reason is already
+    /// written. Idempotent.
     pub fn cancel(&self) {
         self.shared.cancel_with(CancelReason::Explicit);
     }
@@ -401,10 +438,12 @@ impl ExecutionRef {
         self.shared.cancel_with(reason);
     }
 
+    /// The reason cancellation fired with; `None` while it has not.
     pub fn cancel_reason(&self) -> Option<CancelReason> {
         self.shared.cancel_reason.get().copied()
     }
 
+    /// See [`Execution::on_stream_end`].
     pub fn on_stream_end(&self, f: impl FnOnce(StreamOutcome) + Send + 'static) {
         self.shared.on_stream_end(Box::new(f));
     }
@@ -417,10 +456,12 @@ impl ExecutionRef {
         self.shared.report_stream_end(outcome);
     }
 
+    /// See [`Execution::handler`].
     pub fn handler(&self) -> Option<&HandlerInfo> {
         self.shared.handler.get().map(|info| &**info)
     }
 
+    /// See [`Execution::is_late`].
     pub fn is_late(&self) -> bool {
         self.shared.late.load(Ordering::Acquire)
     }

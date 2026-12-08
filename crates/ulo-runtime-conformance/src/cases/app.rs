@@ -62,6 +62,9 @@ fn address<T: ?Sized>(value: &T) -> *const () {
     value as *const T as *const ()
 }
 
+/// An app given the runtime binds it once: `Dep<dyn Runtime>`, `Dep<dyn Timer>`,
+/// `AppHandle::runtime` and `AppHandle::timer` all point at one object, and a task spawned through
+/// it finishes.
 pub async fn one_object<R: Runtime>(rt: R) {
     let app = App::builder(Empty)
         .runtime(rt)

@@ -1,7 +1,6 @@
-//! Keys no section read (integrations DESIGN §2.4): `connect` warns about each, and
-//! `.deny_unread()` refuses instead, naming every one with its path and the origin that supplied
-//! it. `wire()` cannot do either, since a module loaded later may still read a key, so these run
-//! through `connect`.
+//! Keys no section read: `connect` warns about each, and `.deny_unread()` refuses instead, naming
+//! every one with its path and the origin that supplied it. `wire()` cannot do either, since a
+//! module loaded later may still read a key, so these run through `connect`.
 
 mod common;
 

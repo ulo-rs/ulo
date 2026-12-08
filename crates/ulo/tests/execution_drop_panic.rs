@@ -1,5 +1,5 @@
-//! An execution-scoped instance whose `Drop` panics (section 3.8): the execution still ends, every
-//! other instance still drops, and the first panic is logged once at `warn`, redacted.
+//! An execution-scoped instance whose `Drop` panics: the execution still ends, every other instance
+//! still drops, and the first panic is logged once at `warn`, redacted.
 //!
 //! The file is its own test binary because it installs the process's global `tracing` subscriber.
 

@@ -1,9 +1,9 @@
-//! `ModuleDef::controller_with`: a controller's handlers mounted by a closure its module builds,
-//! in place of a `Handlers` impl (transports DESIGN §2.5, X3). The closure reads what the module
-//! value holds; a `Handlers` impl the type has is not called for that registration; and two
-//! registrations of one controller type, in two modules, each mount what their own closure mounts,
-//! `HandlerInfo` and the wiring reports naming each by its module. A read a closure declares
-//! through `Dependencies::handler_param` is labelled after the parameter.
+//! `ModuleDef::controller_with`: a controller's handlers mounted by a closure its module builds, in
+//! place of a `Handlers` impl. The closure reads what the module value holds; a `Handlers` impl the
+//! type has is not called for that registration; and two registrations of one controller type, in
+//! two modules, each mount what their own closure mounts, `HandlerInfo` and the wiring reports
+//! naming each by its module. A read a closure declares through `Dependencies::handler_param` is
+//! labelled after the parameter.
 
 #[macro_use]
 mod common;

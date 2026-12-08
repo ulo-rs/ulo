@@ -1,7 +1,7 @@
-//! The gRPC server's in-flight bounds (transports DESIGN §2.8): a call over `max_inflight` or
-//! over `max_per_connection` is refused at once with UNAVAILABLE carrying `grpc-retry-pushback-ms`
-//! (gRFC A6), the server's `shed_retry_after`, and never reaches a handler, the place of a finished
-//! call is free again, and a zero bound is refused at `listen()`. Capability: gRPC admission (G19).
+//! The gRPC server's in-flight bounds: a call over `max_inflight` or over `max_per_connection` is
+//! refused at once with UNAVAILABLE carrying `grpc-retry-pushback-ms` (gRFC A6), the server's
+//! `shed_retry_after`, and never reaches a handler, the place of a finished call is free again,
+//! and a zero bound is refused at `listen()`.
 
 use std::time::Duration;
 

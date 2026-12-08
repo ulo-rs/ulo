@@ -1,5 +1,4 @@
-//! Premise check R3: no secret value appears in a rendered problem, under `flatten` and
-//! `untagged` included.
+//! No secret value appears in a rendered problem, under `flatten` and `untagged` included.
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 use ulo::Secret;
@@ -141,8 +140,8 @@ mod beyond_the_values {
         assert_eq!(problem.message(), "invalid value");
     }
 
-    /// Serde's buffered content gives a flattened field's error no key. It was reported against
-    /// the sibling `name`'s origin with an empty path; it is now the containing struct's, marked.
+    /// Serde's buffered content gives a flattened field's error no key, so the problem is marked
+    /// flattened and names the containing struct, not the sibling `name`.
     #[test]
     fn a_flattened_problem_is_marked_and_names_the_containing_struct() {
         let config = Config::builder().source(Values::new().set("name", "n").set("password", SENTINEL)).load();

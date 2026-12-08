@@ -4,6 +4,9 @@ use crate::tree::Origin;
 
 /// One finding about the configuration: a missing, ill-typed or invalid value, a failed source, or
 /// a finding of a validation hook.
+///
+/// Read through [`ConfigError::problems`](crate::ConfigError::problems). It renders as
+/// `path at origin: message`, dropping whichever of path and origin is absent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Problem {
     pub(crate) path: String,
@@ -14,16 +17,24 @@ pub struct Problem {
 }
 
 impl Problem {
-    /// The dotted path of the value, `database.url`.
+    /// The dotted path of the value, `database.url`, with `[n]` for an array element. Empty for a
+    /// failure of a source as a whole and for the truncation notice.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// Where the value came from, when the problem is about a value that was supplied.
+    /// Where the value came from, when the problem is about a value that was supplied. A missing
+    /// value has the origin of the table it is missing from, unless that table came from
+    /// [`Defaults`](crate::Defaults); a validation finding has none.
     pub fn origin(&self) -> Option<&Origin> {
         self.origin.as_ref()
     }
 
+    /// What is wrong, written from the kind of the value found and never the value: `expected
+    /// u16, found a string`, `missing required field`. A leaf type's own `Error::custom` message is
+    /// kept as written, with two exceptions: under a secret's path it reads `invalid value, found`
+    /// and the kind, and a message containing the text of a secret of four characters or more
+    /// reads `invalid value`.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -51,10 +62,20 @@ impl Problem {
 /// gives the same problems in the same order on every load. No particular order is promised, so a
 /// caller that needs one sorts.
 ///
-/// A validation hook, `Store::validate` and a section read all report through it, so one `wire()`
-/// error lists them together. The `Display` is a header line and one problem per line, each with
-/// its path and origin. A problem under a path recorded as a secret's renders from path and kind
-/// alone.
+/// A validation hook ([`ConfigModule::validate`](crate::ConfigModule::validate)), a store's
+/// `Store::validate` in `ulo-db` and a section read all report through it, so one `wire()` error
+/// lists them together. The `Display` is the header line `configuration is invalid (N problems)`
+/// and one problem per line, each with its path and origin. A problem under a path recorded as a
+/// secret's renders from path and kind alone.
+///
+/// ```
+/// use ulo_config::Problems;
+///
+/// let mut problems = Problems::new();
+/// problems.at("max_connections", "must be at least 1");
+/// assert_eq!(problems.to_string(), "configuration is invalid (1 problem)\nmax_connections: must be at least 1");
+/// assert!(problems.into_result().is_err());
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Problems {
     pub(crate) list: Vec<Problem>,
@@ -63,29 +84,39 @@ pub struct Problems {
 const _: () = assert!(size_of::<Problems>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl Problems {
+    /// An empty list.
     pub fn new() -> Self {
         Problems { list: Vec::new() }
     }
 
-    /// Records a problem at `path`. Inside a section the path is relative to the section, and the
-    /// section read prefixes it.
+    /// Records a problem at the dotted `path`, with no origin.
+    ///
+    /// Whether the path is absolute depends on the reader. `ConfigModule::validate` reads the
+    /// whole tree, so its paths are absolute. A `Store::validate` in `ulo-db` writes paths relative
+    /// to the store's options, and the store module prefixes them with the section's path: `url`
+    /// becomes `database.url`, `[0]` becomes `database[0]`, and the empty path the section itself.
+    /// The message is printed as written, so it must not quote a secret.
     pub fn at(&mut self, path: impl Into<String>, message: impl Into<String>) {
         self.list.push(Problem { path: path.into(), origin: None, message: message.into(), flattened: false, truncated: false });
     }
 
+    /// Whether nothing was recorded.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
 
+    /// The number of problems, the truncation notice included when the report was cut.
     pub fn len(&self) -> usize {
         self.list.len()
     }
 
+    /// Every problem, in the order found.
     pub fn iter(&self) -> impl Iterator<Item = &Problem> {
         self.list.iter()
     }
 
-    /// `Ok` when nothing was recorded.
+    /// `Ok` when nothing was recorded, the list itself otherwise: the shape `Store::validate`
+    /// answers.
     pub fn into_result(self) -> Result<(), Problems> {
         if self.list.is_empty() { Ok(()) } else { Err(self) }
     }

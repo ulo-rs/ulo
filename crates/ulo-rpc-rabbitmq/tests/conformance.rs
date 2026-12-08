@@ -104,7 +104,7 @@ async fn released(relay: &Relay, what: &str) {
     }
 }
 
-/// F428: a server's link dropped without `close`, as it is when its app drops before the close
+/// A server's link dropped without `close`, as it is when its app drops before the close
 /// step, closes its connection: the tasks consuming its queues each hold a channel, which keeps the
 /// connection open, and a spawned task runs on with no handle. The link reaches the broker through
 /// a relay of its own, which counts the connections the broker still holds.
@@ -120,7 +120,7 @@ async fn a_server_link_dropped_without_close_closes_its_connection() {
     released(&relay, "the server's link dropped without `close`").await;
 }
 
-/// F428: a client's link dropped without `close`, with the outbound it answered, as a dropped
+/// A client's link dropped without `close`, with the outbound it answered, as a dropped
 /// `RpcClient` whose spawned close never ran drops them, closes its connection: the reply router
 /// holds the reply consumer and a channel, and ends only when the connection does.
 #[tokio::test(flavor = "multi_thread")]
@@ -138,7 +138,7 @@ async fn a_client_link_dropped_without_close_closes_its_connection() {
 /// How long a request has to reach the server's link.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// F429: a server's link dropped holding a call whose delivery nobody answers closes its
+/// A server's link dropped holding a call whose delivery nobody answers closes its
 /// connection, undrained and drained. A held call's reply path holds the writer's queue and the
 /// table the call is held in, and the table holds the path; the writer holds a channel, which
 /// keeps the connection open. The side's drop clears the table, and the drain's watcher, which
@@ -192,7 +192,7 @@ async fn rabbitmqctl(broker: &RabbitMqBroker, args: &[&str]) -> String {
     String::from_utf8_lossy(&stdout).into_owned()
 }
 
-/// Q17-P3: the server's link checks the broker on a connection without lapin's auto-recovery,
+/// The server's link checks the broker on a connection without lapin's auto-recovery,
 /// closes it, and serves on one that recovers. Once `listen` returns the broker holds the server's
 /// one connection, and after the broker closes every connection the same inbound stream takes a
 /// request on a connection it had not held before and the delivery's reply path answers it.
@@ -281,7 +281,7 @@ const LOST_WITHIN: Duration = Duration::from_secs(3);
 /// How long past [`LOST_WITHIN`] the failure may take to arrive.
 const LOST_MARGIN: Duration = Duration::from_secs(5);
 
-/// Q19-P2: a broker lost after the server's first connection, which checks it and is closed, and
+/// A broker lost after the server's first connection, which checks it and is closed, and
 /// before the serving one, fails `listen` as `Bind` at `connect_within`, carrying
 /// `ConnectTimedOut`, rather than holding it while lapin retries the serving connection's connect
 /// on its backoff. The relay carries the first connection to the broker and refuses the second.
@@ -373,7 +373,7 @@ impl Gate {
 /// How long the first call waits before it gives up, the gate still holding its connection.
 const GIVES_UP: Duration = Duration::from_millis(500);
 
-/// Q20-P4: a call whose own timeout ends it while the client connects leaves the connect running,
+/// A call whose own timeout ends it while the client connects leaves the connect running,
 /// and the next call is answered on the connection it opens. The gate holds the client's
 /// connection unanswered until the first call has timed out, then relays it to the broker; it
 /// accepts one connection, and the second call's request, which no queue takes, comes back from
@@ -459,7 +459,7 @@ async fn emitted(outbound: &ulo_rpc::Outbound, pattern: &str) -> Result<(), ulo:
     (outbound.send)(Pattern::from(pattern), event, None).await
 }
 
-/// Q29-9: the broker takes a name of exactly AMQP's 255 bytes. A 241-byte pattern reaching one
+/// The broker takes a name of exactly AMQP's 255 bytes. A 241-byte pattern reaching one
 /// instance has a 255-byte event exchange and a 208-byte one declared `every_instance` a 255-byte
 /// queue of the instance's own: the server listens on both and receives an event on each.
 #[tokio::test(flavor = "multi_thread")]
@@ -534,7 +534,7 @@ async fn a_client_frame_on_a_pattern_amqp_cannot_name_fails_alone() {
 
 mod tasks;
 
-/// Q22-P10: a panic in each of the server's tasks, a request lane, the control lane and the
+/// A panic in each of the server's tasks, a request lane, the control lane and the
 /// writer, ends the server as a transport failure naming the link and the task, the panic
 /// redacted.
 #[tokio::test]
@@ -546,7 +546,7 @@ async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
     }
 }
 
-/// Q22-P10: a panic in each of the client's tasks, its reply router and its writer, fails the
+/// A panic in each of the client's tasks, its reply router and its writer, fails the
 /// call waiting on it holding the panic.
 #[tokio::test]
 async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_panic() {
@@ -557,7 +557,7 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
     }
 }
 
-/// F585: the link's lanes, writers and reply routers end with their owner, closed or dropped.
+/// The link's lanes, writers and reply routers end with their owner, closed or dropped.
 #[tokio::test]
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = RabbitMqBroker::start().await;

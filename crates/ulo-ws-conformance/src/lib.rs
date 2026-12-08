@@ -1,13 +1,14 @@
+#![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
 //!
 //! ## What the scenarios assert
 //!
-//! The suite is the WebSocket conformance suite of transports DESIGN §3.5 and §4: one scenario
-//! list, stamped per server by [`ws_conformance_suite!`] from a [`Host`] the server's crate
-//! implements in its `tests/`. `ulo-ws-hyper`'s standalone server is the reference; the upgrade
-//! hand-off on the HTTP server's port runs the same list, served by `ulo-http-hyper` and inside
-//! each framework an `Embed` adapter hosts the app in, which serves the app on its own listener
-//! through [`Host::serve`].
+//! One scenario list, stamped per server by [`ws_conformance_suite!`] from a [`Host`] the server's
+//! crate implements in its `tests/`. `ulo-ws-hyper`'s standalone server runs it, and so does the
+//! upgrade hand-off on the HTTP server's port, served by `ulo-http-hyper` and inside each framework
+//! an `Embed` adapter hosts the app in, which serves the app on its own listener through
+//! [`Host::serve`]. Unlike the HTTP suite, no scenario compares a server's answer with another
+//! server's: each asserts the answer itself.
 //!
 //! The suite names no runtime and depends on none. A scenario runs inside [`Host::block_on`] on
 //! the app's runtime, [`Host::runtime`], whose `Timer` bounds every wait, and speaks to the server
@@ -25,9 +26,12 @@
 //! silence. A wait that runs out fails the scenario after [`PATIENCE`], and a scenario about an
 //! absence first waits for a positive signal that the moment has passed: a stream that reports
 //! nothing is read once its execution has ended, and a message the server must not read yet is
-//! checked after a round trip on another connection. A scenario that cannot apply to a host is
-//! declared not applicable in [`ws_conformance_suite!`] and reported as ignored; run on that host,
-//! it fails.
+//! checked after a round trip on another connection.
+//!
+//! A scenario that cannot apply to a host is declared not applicable in [`ws_conformance_suite!`]
+//! and reported as ignored. `handshake_refuses_during_the_drain` fails at once on a host whose
+//! [`Host::connections_read`] answers `None`; any other declared scenario, run with `--ignored`,
+//! passes or fails on what the server does.
 //!
 //! A host short of memory bounds how many scenarios of one suite run at once by setting
 //! [`PARALLEL_VAR`], `ULO_CONFORMANCE_PARALLEL`, to a positive integer, as the HTTP and RPC suites
@@ -50,17 +54,25 @@ pub use ulo_conformance_support::{PARALLEL_VAR, Slots, failures_dir, report, ski
 /// What [`Host::PORT`] names, so a host's crate writes it without depending on `ulo-ws`.
 pub use ulo_ws::Port;
 
-/// How long a scenario waits for anything it expects before failing.
+/// How long a scenario waits for anything it expects before failing: five seconds, on the app's
+/// clock.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The suite app's drain window: long enough for a scenario to act while the drain runs.
+/// The suite app's drain window, four seconds: long enough for a scenario to act while the drain
+/// runs.
 pub const DRAIN: Duration = Duration::from_secs(4);
 
-/// One WebSocket server as the suite drives it.
+/// One WebSocket server as the suite drives it. A server crate implements it in
+/// `tests/conformance.rs` and passes the type to [`ws_conformance_suite!`]; the crate root shows a
+/// complete one over `ulo-ws-hyper`'s standalone server.
 ///
 /// Each scenario builds its own app, binds it through [`bind`], which hands back the host value
 /// that scenario reads the server through, runs `listen()`, serves the app through [`serve`], and
-/// connects through [`connect`] to the addresses `serve` answered.
+/// connects through [`connect`] to the addresses `serve` answered. At its end the scenario closes
+/// the app and waits for [`Serving::until_closed`].
+///
+/// A setup failure is reported through [`startup_failed!`], which writes it to a file before it
+/// panics.
 ///
 /// [`bind`]: Host::bind
 /// [`serve`]: Host::serve
@@ -142,13 +154,16 @@ pub trait Host: Sized + 'static {
         std::future::ready(Serving { addresses, until_closed })
     }
 
-    /// Opens a connection to the server: `addresses` holds what [`serve`](Host::serve) answered.
+    /// Opens a connection to the server: `addresses` holds what [`serve`](Host::serve) answered,
+    /// never empty. Every request and frame of a scenario goes over a stream this opens; the
+    /// suite writes the upgrade request on it itself.
     fn connect(addresses: &[BoundAddr]) -> impl Future<Output = io::Result<Self::Stream>>;
 }
 
 /// Where a client reaches a served app, and the serving, as [`Host::serve`] answers them.
 pub struct Serving {
     /// Every address a client may connect to, the first the one a request's `Host` header names.
+    /// An empty list fails the scenario through [`startup_failed!`].
     pub addresses: Vec<BoundAddr>,
     /// Ends once the app's serving has ended, after a close; the suite runs it on the app's
     /// runtime and awaits it when it stops the app.
@@ -158,14 +173,25 @@ pub struct Serving {
 /// Stamps one `#[test]` per scenario in [`cases`] for the host type `$host`, each running its
 /// scenario through [`Host::block_on`].
 ///
+/// Written once, at module level, in a server crate's `tests/conformance.rs`:
+///
+/// - `ws_conformance_suite!(MyServer)`, or
+/// - `ws_conformance_suite!(MyServer; not_applicable { scenario: "reason", .. })`.
+///
+/// `$host` is a type implementing [`Host`], named as the invoking module names it. Each scenario
+/// becomes a test named after it at the invoking module's level. The macro also defines a
+/// `static`, a local `macro_rules!` and two modules named `__ulo_ws_conformance_*`, so it is
+/// written once per module. The scenarios a test binary runs at once are bounded by
+/// `ULO_CONFORMANCE_PARALLEL`, read through [`Slots`].
+///
 /// A scenario that cannot apply to a host is declared with its reason, and stamped
 /// `#[ignore = "<reason>"]`, so the test report counts it as ignored rather than passed and prints
-/// the reason beside it:
+/// the reason beside it. The reason is a string literal:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the server crate's own tests/conformance.rs
 /// ulo_ws_conformance::ws_conformance_suite!(SmolServer; not_applicable {
-///     subprotocol_choice: "F999: the server drops `Sec-WebSocket-Protocol` from the 101",
+///     subprotocol_choice: "the server drops `Sec-WebSocket-Protocol` from the 101",
 /// });
 /// ```
 ///
@@ -202,9 +228,9 @@ pub struct Serving {
 /// });
 /// ```
 ///
-/// A scenario run on a host it does not apply to fails rather than passing, so a host leaving out
-/// a declaration it needs fails too; `cargo test -- --ignored` runs the declared ones, which then
-/// fail the same way.
+/// `cargo test -- --ignored` runs the declared scenarios. `handshake_refuses_during_the_drain`
+/// fails at once there on a host whose [`Host::connections_read`] answers `None`; any other
+/// scenario passes or fails on what the server does.
 ///
 /// On a host whose [`Host::why_not_upgrades`] names a reason, every scenario but
 /// `handshake_upgrades_as_the_host_declares`, which requires `listen()`'s refusal of the suite's
@@ -347,7 +373,8 @@ macro_rules! ws_conformance_suite {
 /// Whether the stamped `scenario` is skipped on a host whose [`Host::why_not_upgrades`] answered
 /// `why_not`, writing the skip's line through [`skipped`] when it is: on such a host every
 /// scenario is skipped but `declaration`, the one asserting the declaration itself.
-/// [`ws_conformance_suite!`] calls it at the start of every scenario.
+/// [`ws_conformance_suite!`] calls it at the start of every scenario; a host crate has no reason to
+/// call it.
 pub fn skips(scenario: &str, declaration: &str, why_not: Option<&'static str>) -> bool {
     match why_not {
         Some(reason) if scenario != declaration => {

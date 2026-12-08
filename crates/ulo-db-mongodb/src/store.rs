@@ -8,7 +8,9 @@ use ulo_db::Store;
 
 use crate::options::MongoOptions;
 
-/// The MongoDB store.
+/// The MongoDB store; the client is `mongodb::Client`, configured by [`MongoOptions`].
+///
+/// The ping is `{ ping: 1 }` against the `admin` database.
 ///
 /// `create` parses the URI, which resolves a `mongodb+srv` host's DNS, and builds the client, which
 /// connects nothing. A `mongodb+srv://` URI therefore answers

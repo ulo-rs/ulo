@@ -53,17 +53,20 @@ use crate::{body, keys, reply, shared};
 
 /// One handler's three owed items.
 pub struct MountFn<'a> {
+    /// What [`protocol::take_handler_attr`](crate::protocol::take_handler_attr) parsed.
     pub tokens: &'a HandlerTokens,
+    /// What [`params::analyze`](crate::params::analyze) read off the method.
     pub sig: &'a HandlerSig,
     /// The transport's key as a literal, which `__enhancer_specs!` filters scoped entries by. It
     /// equals `<Marker as Transport>::KEY`; the transport crate keeps the two in step.
     pub key: &'a str,
+    /// The crate paths the generated code names.
     pub paths: &'a Paths,
     /// An expression evaluating to the transport's handler value, the `H` of `HandlerSpec<T, H>`.
     /// It may name [`call_ident`], bound by the mount function to the call closure, and
     /// [`mount_param_ident`], the mount function's `&mut Mount<'_>`: a WebSocket message handler's
     /// value is a block that first calls `<m>.once::<Self>(..)` to mount its gateway's connect
-    /// handler (transports DESIGN §4.1, X15).
+    /// handler.
     pub handler_value: TokenStream,
     /// `.route(..)`'s argument, when the transport has one.
     pub route: Option<TokenStream>,
@@ -327,7 +330,7 @@ pub fn dependencies(sig: &HandlerSig, paths: &Paths) -> TokenStream {
 /// syntax on the owned `Metadata` would reach a user trait's `controller(&self)` implemented for
 /// every type one autoref step before the inherent `&mut self` method.
 ///
-/// Each value first passes the transport probe (X24), spanned at the value and under the same
+/// Each value first passes the transport probe, spanned at the value and under the same
 /// gates, so a metadata type naming another transport fails E0308 where it is written:
 ///
 /// ```text

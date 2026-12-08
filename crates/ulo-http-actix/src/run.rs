@@ -26,6 +26,12 @@ use crate::Handle;
 ///
 /// The bounds are the ones actix-web puts on `disable_signals` and `shutdown_timeout`, which
 /// `run` calls; they are `HttpServer::new`'s, so a server built by `HttpServer::new` meets them.
+///
+/// # Errors
+///
+/// Without serving, after closing the app, when `handle` already has a host future or its
+/// embedding is closed or dropped. Otherwise what `app.serve(signal)` answers: a shutdown that
+/// recorded failures, a host server that ended before the shutdown began among them.
 pub fn run<F, I, S, B, Sig>(
     app: App<Bound>,
     handle: &Handle,

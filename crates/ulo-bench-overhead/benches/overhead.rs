@@ -11,6 +11,9 @@
 //! Settings come from the environment: `ULO_BENCH_WORKERS` (server and client worker threads, 4),
 //! `ULO_BENCH_CONNECTIONS` (keep-alive connections, 64), `ULO_BENCH_SECONDS` (measured seconds per
 //! round, 5) and `ULO_BENCH_ROUNDS` (rounds, 5). Warm-up is one second per round.
+//!
+//! The crate holds this one benchmark and is never published. `cargo bench -p ulo-bench-overhead`
+//! runs it and prints each round, then a table of medians.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;

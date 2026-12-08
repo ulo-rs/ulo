@@ -23,7 +23,7 @@ const HOLD: Duration = Duration::from_secs(1);
 /// flight, each holding its place for a second. A link declaring `native_backpressure` stops
 /// taking requests from its broker at the bound, so every call waits there and is answered, never
 /// more than two running at once, across both patterns. Any other link refuses what is over the
-/// bound: two calls are answered and four refused `unavailable`, each with a `RetryAfter` detail.
+/// bound: two calls are answered and four refused `Unavailable`, each with a `RetryAfter` detail.
 pub async fn over_the_bound<B: Broker>() {
     let fixture = Fixture::<B>::start_bounded(Count::Max(BOUND)).await;
     let capabilities = fixture.capabilities();

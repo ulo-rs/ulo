@@ -1,3 +1,7 @@
+//! `ulo generate`: one new file under the project's `src/`, from the templates under
+//! `src/templates/generate/`, and the lines that declare and register it, printed for the user to
+//! paste. No existing file is edited.
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +15,7 @@ use super::{is_keyword, render};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The arguments of `ulo generate`.
 #[derive(clap::Args)]
 pub struct GenerateArgs {
     /// What to generate
@@ -65,6 +70,9 @@ struct Generated {
     registration: Vec<String>,
 }
 
+/// Writes the file into the nearest project at or above the current directory and prints what to
+/// add by hand. Fails when `--transport` is given for a kind other than `controller`, when the name
+/// is no Rust identifier or is a keyword, when no project is found, or when the file exists.
 pub async fn execute(args: GenerateArgs) -> Result<()> {
     if args.transport.is_some() && args.kind != Kind::Controller {
         bail!("`--transport` applies to `controller` alone");

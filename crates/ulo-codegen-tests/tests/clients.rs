@@ -340,7 +340,7 @@ fn signed_millis(a: Instant, b: Instant) -> f64 {
     }
 }
 
-/// F410's standing limit on gRPC, pinned so it grows no larger. `outgoing` writes `grpc-timeout`
+/// A standing limit on gRPC, pinned so it grows no larger. `outgoing` writes `grpc-timeout`
 /// before the request reaches tonic's `Channel`, whose connection the request itself drives from
 /// inside the channel, so on a new connection the server is given the connect's length beyond the
 /// caller's deadline. Three rounds, each the first call over a channel of its own whose connector

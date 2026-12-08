@@ -1,6 +1,6 @@
 //! `Valid<Payload<T>>` on a `#[message]` handler: a payload that passes reaches the handler, one
 //! that fails is answered `unprocessable` with a `FieldViolations` detail naming each violated
-//! field, and the handler does not run. Capability: `Valid` on RPC (G20).
+//! field, and the handler does not run.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

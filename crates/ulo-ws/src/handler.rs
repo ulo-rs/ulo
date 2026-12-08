@@ -1,3 +1,6 @@
+//! The values a gateway's mount builds: [`WsHandler`] for each message handler, and
+//! [`GatewayHooks`] for the connect handler and the hooks it runs.
+
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -14,11 +17,11 @@ use crate::transport::{ConnectCx, Reply, WsCx};
 /// `dispatch` after every guard admits.
 pub(crate) type HandlerFn = Arc<dyn Fn(WsCx) -> BoxFuture<'static, Result<Reply, BoxError>> + Send + Sync>;
 
-/// One message handler of an envelope gateway: the value a controller's
-/// [`mount`](ulo::Handlers::mount) passes to [`HandlerSpec::new`](ulo::HandlerSpec::new),
-/// which the hand-off and the standalone server read back when they prepare.
-/// `#[ulo_ws::message("chat.send")]` builds this value, and a gateway written without it builds it
-/// by hand.
+/// One message handler of an envelope gateway, written without the attributes: the value a
+/// controller's [`mount`](ulo::Handlers::mount) passes to
+/// [`HandlerSpec::new`](ulo::HandlerSpec::new), which the hand-off and the standalone server read
+/// back when they prepare. `#[ulo_ws::message("chat.send")]` builds this value, and a gateway
+/// written without it builds it by hand.
 ///
 /// The event is the spec's [`route`](ulo::HandlerSpec::route): a message whose event field names it
 /// reaches the call. A handler mounted with no event, `cancel` (the envelope's own), or an event
@@ -121,7 +124,8 @@ pub struct GatewayHooks<G> {
 }
 
 impl<G> GatewayHooks<G> {
-    /// No hooks: every connection the connect guards admit is accepted.
+    /// No hooks: every connection the connect guards admit is accepted, and nothing runs at
+    /// disconnect or after the server binds.
     pub fn new() -> Self {
         GatewayHooks { on_connect: None, on_disconnect: None, after_init: None, _gateway: PhantomData }
     }
@@ -145,7 +149,7 @@ impl<G> GatewayHooks<G> {
         self
     }
 
-    /// Runs [`AfterInit::after_init`] once, after `listen()`.
+    /// Runs [`AfterInit::after_init`] once per registration, as the gateway's server binds.
     pub fn after_init(mut self) -> Self
     where
         G: AfterInit,
@@ -155,7 +159,8 @@ impl<G> GatewayHooks<G> {
     }
 
     /// Mounts `G`'s connect handler under [`WsConnect`](crate::WsConnect), carrying its settings,
-    /// connect guards, session factory and these hooks. Called inside `Mount::once::<G>`.
+    /// connect guards, session factory and these hooks. Called from
+    /// [`GatewayConfig::mount_gateway`], which `Mount::once::<G>` runs once per controller type.
     pub fn mount(self, m: &mut Mount<'_>)
     where
         G: GatewayConfig,

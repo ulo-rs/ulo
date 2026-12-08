@@ -1,4 +1,4 @@
-//! `ulo_rpc::Server<L>`: the core's `Server` for [`Rpc`] over one link (transports DESIGN §5.3).
+//! `ulo_rpc::Server<L>`: the core's `Server` for [`Rpc`] over one link.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -28,32 +28,58 @@ const DEFAULT_TIMEOUT_GRACE: Duration = Duration::from_secs(1);
 /// `shed_retry_after` unset, the HTTP and gRPC servers'.
 const DEFAULT_SHED_RETRY_AFTER: Duration = Duration::from_secs(1);
 
-/// The RPC server over link `L`: `app.bind(ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new("0.0.0.0:7000")))`.
+/// The RPC server over link `L`: it serves every RPC handler the app mounts, routing each call by
+/// its pattern. Bind one per link with `App::bind`, as in
+/// `app.bind(ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new("0.0.0.0:7000")))`.
 ///
-/// `prepare` calls `Link::prepare`, `Link::max_inflight` and `Link::subscribable`, the last with
-/// every pattern it routes, and refuses two handlers for one
-/// pattern, a handler whose shape the link's capabilities do not carry (a streamed shape on UDP),
-/// an `#[event]` handler with a streamed shape, a request handler declared `every_instance`, an
-/// event declared `every_instance` on a link declaring `without_every_instance` (TCP, UDP), a
-/// `Binary` payload on a JSON link, `max_inflight(Count::Max(0))`,
-/// `max_queued_items(Count::Max(0))`, `max_queued_bytes(0)` and
-/// `timeout_grace(Bound::After(Duration::ZERO))`.
-/// On a link declaring `without_single_delivery` it logs one `warn` naming how many request
-/// patterns and how many one-instance event patterns it mounts and the reason, and refuses
-/// nothing. `bind` calls `Link::listen` with every mounted pattern and the [`Instances`] its
-/// handler declares. Over the in-flight limit a call is answered `err` of kind `unavailable` with
-/// a `RetryAfter` detail, [`shed_retry_after`](Self::shed_retry_after). A pattern is
-/// its own, so a controller's `.at(prefix)` does not apply to it, and `wire()` refuses a prefix on
-/// a controller whose handlers are all RPC handlers.
+/// ```
+/// use std::time::Duration;
+/// use ulo::Bound;
+/// use ulo_rpc::config::Count;
 ///
-/// `serve` runs each call in its own task, spawned on the app's runtime, and keeps serving the
-/// calls in flight once the link's inbound stream ends. `drain` calls `Link::drain`, after which a
-/// new call is answered `err` of kind `unavailable`, and then waits until the inbound stream has
-/// ended and every such refusal has been sent, so the core's drain window covers a call the link
-/// hands over during it; the window's deadline bounds that wait. `close` aborts what is still
-/// running and calls `Link::close`; a refusal not yet sent, or a delivery the inbound stream had
-/// ready and `serve` had not read, is logged at `warn` with how many there were, since its caller
-/// gets no answer from this server.
+/// let server = ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new("0.0.0.0:7000"))
+///     .max_inflight(Count::Max(256))
+///     .timeout_grace(Bound::After(Duration::from_millis(500)));
+/// # drop(server);
+/// ```
+///
+/// # Startup
+///
+/// `prepare`, the first step of the app's `listen()`, calls [`Link::prepare`],
+/// [`Link::max_inflight`] and [`Link::subscribable`], the last with every pattern it routes. It
+/// refuses the following, each reported with every server's configuration failures before any
+/// server binds:
+///
+/// - two handlers for one pattern;
+/// - a handler whose shape the link does not carry, a streamed shape on UDP;
+/// - an `#[event]` handler with a streamed shape, and a request handler declared `every_instance`;
+/// - an event declared `every_instance` on a link without that capability, TCP and UDP;
+/// - a binary payload, read or answered, on a JSON link;
+/// - `max_inflight(Count::Max(0))`, `max_queued_items(Count::Max(0))`, `max_queued_bytes(0)` and
+///   `timeout_grace(Bound::After(Duration::ZERO))`.
+///
+/// On a link without [`single_delivery`](crate::Capabilities::single_delivery) it logs one `warn`
+/// naming how many request patterns and one-instance event patterns it mounts, and refuses
+/// nothing. `bind` calls [`Link::listen`] with every mounted pattern and the [`Instances`] its
+/// handler declares. A pattern is used as written: a controller's `.at(prefix)` does not apply,
+/// and `wire()` refuses a prefix on a controller whose handlers are all RPC handlers.
+///
+/// # Serving
+///
+/// Each call runs in its own task on the app's runtime. Over the in-flight limit a call is
+/// answered `err` of kind `unavailable` with a `RetryAfter` detail,
+/// [`shed_retry_after`](Self::shed_retry_after). Once the drain has begun, the server keeps serving
+/// the calls in flight after the link's inbound stream ends. An inbound stream that ends before
+/// the drain is a link failure: `serve` returns an error, which shuts the app down, and the calls
+/// in flight are aborted at once, their callers sent no answer.
+///
+/// # Shutdown
+///
+/// The drain calls [`Link::drain`], after which a new call is answered `err` of kind
+/// `unavailable`, then waits until the inbound stream has ended and every such refusal has been
+/// sent, bounded by the app's drain deadline. `close` aborts what is still running and calls
+/// [`Link::close`]. A refusal not yet sent, or a delivery the inbound stream had ready and the
+/// server had not read, is logged at `warn` with the count, since its caller gets no answer.
 pub struct Server<L> {
     pub(crate) link: L,
     pub(crate) max_inflight: Count,
@@ -72,6 +98,8 @@ pub struct Server<L> {
 }
 
 impl<L: Link> Server<L> {
+    /// A server over `link` with the defaults: 1,024 calls in flight, 1,024 items or 4 MiB queued
+    /// per streamed request, a one-second timeout grace and a one-second retry hint when shedding.
     pub fn new(link: L) -> Self {
         Server {
             link,

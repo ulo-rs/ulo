@@ -1,6 +1,6 @@
-//! The `:path` dispatcher (transports DESIGN §6.1): one service routing each call to its marker's
-//! handler by path. A path off the table answers UNIMPLEMENTED, offered to no error handler.
-//! `grpc-timeout` is parsed here into the execution's deadline.
+//! The `:path` dispatcher: one service routing each call to its marker's handler by path. A path
+//! off the table answers UNIMPLEMENTED, offered to no error handler. `grpc-timeout` is parsed here
+//! into the execution's deadline.
 //!
 //! Per call, in order:
 //! 1. A `grpc-timeout` off the specification's grammar: INTERNAL, as grpc-go answers it, the
@@ -659,8 +659,7 @@ impl Writer {
     }
 }
 
-/// The one phrase every refusal of a call because the server is draining or closing carries
-/// (transports DESIGN decision 56).
+/// The one phrase every refusal of a call because the server is draining or closing carries.
 const SHUTTING_DOWN: &str = ulo_transport::SHUTDOWN_MESSAGE;
 
 /// `pipeline` until it answers, or until the drain's end cancels the call with
@@ -747,7 +746,7 @@ const QUOTED: usize = 64;
 /// The caller's `grpc-timeout`: `Ok(None)` when absent, and INTERNAL, grpc-go's code for the same
 /// value, when it is off the grammar of gRPC over HTTP/2, at most eight ASCII digits followed by one
 /// of `H`, `M`, `S`, `m`, `u` and `n`. A zero amount is on the grammar's digits and read as
-/// `Duration::ZERO`, which `Dispatcher::call` answers DEADLINE_EXCEEDED.
+/// `Duration::ZERO`, which `Dispatcher::answer` answers DEADLINE_EXCEEDED.
 pub(crate) fn grpc_timeout(headers: &HeaderMap) -> Result<Option<Duration>, Status> {
     let Some(value) = headers.get(GRPC_TIMEOUT) else { return Ok(None) };
     match value.to_str().ok().and_then(parse_timeout) {
@@ -1290,8 +1289,6 @@ mod tests {
         HeaderName::try_from(format!("grpc-x-{n}")).expect("a valid header name")
     }
 
-    /// The pushback is whole milliseconds, a part millisecond rounded up so a hint is never shorter
-    /// than the setting, and clamped to the signed 32-bit range gRFC A6 gives the value.
     /// A body yielding its frames from the back of the vector.
     struct Frames(Vec<Frame<Bytes>>);
 
@@ -1328,7 +1325,8 @@ mod tests {
 
     /// Replies held by the test past the drain's end: one read to its trailers, a trailers-only
     /// one, whose head is its final write, and one whose panic ended it with `INTERNAL` trailers are
-    /// committed and not abandoned, and one read short of its trailers is abandoned. The drain window is zero, so the drain ends as it begins.
+    /// committed and not abandoned, and one read short of its trailers is abandoned. The drain
+    /// window is zero, so the drain ends as it begins.
     #[tokio::test]
     async fn a_reply_written_to_its_trailers_is_not_abandoned_and_one_short_of_them_is() {
         let app = ulo::App::builder(Root)
@@ -1369,6 +1367,8 @@ mod tests {
         drop((written, short, trailers_only, panicked, app));
     }
 
+    /// The pushback is whole milliseconds, a part millisecond rounded up so a hint is never shorter
+    /// than the setting, and clamped to the signed 32-bit range gRFC A6 gives the value.
     #[test]
     fn the_pushback_rounds_up_to_a_millisecond_and_stops_at_i32_max() {
         let cases = [

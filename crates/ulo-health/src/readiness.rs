@@ -1,3 +1,5 @@
+//! [`Readiness`], the probes' answers, and [`Changes`], its change notice.
+
 use std::error::Error;
 use std::fmt;
 use std::future::poll_fn;
@@ -69,12 +71,14 @@ impl Readiness {
         }
     }
 
+    /// Runs the liveness checks. With none declared, the report is up.
     pub async fn liveness(&self) -> Arc<Report> {
         self.shared.runner.run(Probe::Liveness).await
     }
 
     /// Runs the readiness checks, or answers a report that is down without running them once the
-    /// app has reached `Stopping`.
+    /// app has reached `Stopping`: one result named `lifecycle`, down with `the app is stopping`.
+    /// A probe arriving while a run is in flight shares that run.
     pub async fn readiness(&self) -> Arc<Report> {
         if self.is_stopping() {
             return stopping();
@@ -85,6 +89,7 @@ impl Readiness {
         if self.is_stopping() { stopping() } else { report }
     }
 
+    /// The startup probe: always up, since nothing serves a probe before `listen` has finished.
     pub async fn startup(&self) -> Arc<Report> {
         Arc::new(Report::default())
     }
@@ -130,7 +135,8 @@ impl Readiness {
     }
 }
 
-/// Resolves each time the readiness state changes after the last notice it delivered.
+/// Resolves each time the readiness state changes after the last notice it delivered, from
+/// [`Readiness::subscribe`]. The one change is the move to `Stopping`.
 pub struct Changes {
     pub(crate) shared: Arc<State>,
     pub(crate) seen: u64,
@@ -138,6 +144,8 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// Resolves at the next change not yet delivered, at once when one is waiting. Dropping the
+    /// future loses nothing: the change is delivered by the next call.
     pub async fn changed(&mut self) {
         poll_fn(|cx| self.poll_changed(cx)).await;
     }

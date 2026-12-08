@@ -1,7 +1,7 @@
 //! A message is one execution and a connection is not: an execution-scoped service is built once
 //! per message and shared by everything that message reads, a connection's id is the same across
 //! its messages, and what a connect guard writes into the connect phase's extensions reaches
-//! `OnConnect`. Capability: WebSocket execution scope (G25).
+//! `OnConnect`.
 
 mod support;
 

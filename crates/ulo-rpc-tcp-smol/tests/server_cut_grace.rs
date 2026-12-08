@@ -1,6 +1,6 @@
-//! A server connection's `CUT_GRACE` runs from the end of the link's `close`, not from its start
-//! (transports DESIGN §5.2, "A cut `close`"): the whole connection, a writer still holding answers
-//! its peer has not read included, is held until the grace after `close` ends. The test makes the
+//! A server connection's `CUT_GRACE` runs from the end of the link's `close`, not from its start:
+//! the whole connection, a writer still holding answers its peer has not read included, is held
+//! until the grace after `close` ends. The test makes the
 //! `close` take a known time on the scripted clock, so a grace counted from its start would end the
 //! connection while `close` is still running.
 //!

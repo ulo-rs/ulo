@@ -1,4 +1,4 @@
-//! Route patterns (transports DESIGN §3.2): `{name}` segments plus an optional trailing
+//! Route patterns: `{name}` segments plus an optional trailing
 //! `{*rest}`. A trailing slash is insignificant: the pattern and the request path both drop it,
 //! except for `/`.
 //!

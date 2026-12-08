@@ -7,36 +7,51 @@ use ulo_health::Readiness;
 
 use crate::interval;
 
-/// The bridge module. Its init hook calls `GrpcHealth::delegate_overall()` before `listen()`, then
-/// writes `""` from `Readiness` through `Dep<GrpcHealth>`: `NOT_SERVING` at `Stopping` and whenever
-/// a check is down, `SERVING` otherwise.
+/// The module writing the overall `grpc.health.v1` status `""` from [`Readiness`]:
+/// `NOT_SERVING` at `Stopping` and whenever a readiness check is down, `SERVING` otherwise.
 ///
-/// It imports `GrpcHealth::module()` itself, so the gRPC server and the bridge share one reporter
+/// Its init hook calls [`GrpcHealth::delegate_overall`], then starts a task on the app's runtime
+/// that evaluates readiness at once and every [`interval`](Self::interval) after, writing `""`
+/// through `Dep<GrpcHealth>`. Until that first evaluation answers, `""` reads `SERVING`.
+///
+/// It imports [`GrpcHealth::module`] itself, so the gRPC server and the bridge share one reporter
 /// whether or not the application imports it too; two imports are one module. `Readiness` comes
-/// from `ulo_health::HealthModule`, which the application imports.
+/// from [`ulo_health::HealthModule`], which the application imports; without it `wire()` fails on
+/// the missing `Readiness`.
 ///
 /// `""` turns `NOT_SERVING` in the bridge's before-shutdown hook, which runs at `Stopping`, before
-/// the drain's GOAWAY, so a client polling health stops sending first. This departs from
-/// transports §6.2, which keeps `""` `SERVING` until the drain; without the bridge §6.2 holds. The
-/// server's own drain write is a floor under it: with the hook skipped by a spent shutdown cap, or
-/// no interval and so no task to end at `Stopping`, `""` still reads `NOT_SERVING` once the drain
-/// begins.
+/// the drain's GOAWAY, so a client polling health stops sending first. Without the bridge `""`
+/// stays `SERVING` until the drain unless the application writes it. The server's own drain write is a floor under it: with the
+/// hook skipped by a spent shutdown cap, `""` still reads `NOT_SERVING` once the drain begins.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo::{Bound, ModuleDef};
+/// use ulo_health_grpc::HealthGrpc;
+///
+/// fn register(m: &mut ModuleDef<'_>) {
+///     m.import(ulo_health::HealthModule::new());
+///     m.import(HealthGrpc::new().interval(Bound::After(Duration::from_secs(2))));
+/// }
+/// # let _ = register;
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HealthGrpc {
     pub(crate) interval: Bound,
 }
 
 impl HealthGrpc {
-    /// Re-evaluates every 5 s.
+    /// The bridge re-evaluating readiness every 5 seconds.
     pub fn new() -> Self {
         HealthGrpc { interval: Bound::Default }
     }
 
     /// How often readiness is re-evaluated, since gRPC's `Check` reads a stored status and not a
-    /// fresh evaluation. `Bound::Default` is 5 s and `Bound::Unbounded` leaves statuses changing at
-    /// lifecycle transitions alone. `Bound::After(Duration::ZERO)` is refused by `wire()`, where the
-    /// module's registration reads the setting, with [`ZeroInterval`](crate::ZeroInterval), as
-    /// `ping_interval`'s zero is refused.
+    /// fresh evaluation: `Bound::Default` is 5 seconds, measured on the app's timer from the end of
+    /// one evaluation, and `Bound::Unbounded` evaluates once at startup, leaving `""` to the
+    /// before-shutdown hook's `NOT_SERVING` after it.
+    /// `Bound::After(Duration::ZERO)` fails `wire()` with [`ZeroInterval`](crate::ZeroInterval).
+    /// Each distinct interval is a distinct module identity.
     pub fn interval(mut self, interval: Bound) -> Self {
         self.interval = interval;
         self
@@ -94,10 +109,11 @@ pub(crate) struct Bridge {
 impl Bridge {
     /// Hands `""` to the bridge and starts the re-evaluation task, which makes the first write.
     ///
-    /// Inside the init hook, so `delegate_overall` precedes `listen()` and every write the server
-    /// makes. The first evaluation runs on the task rather than in the hook: a check that never
-    /// answers would otherwise fail `connect` on the hook's bound, and until the task writes, `""`
-    /// holds `SERVING`, the reporter's start and what the server reports without the bridge.
+    /// The server never writes `""` at `bind`, so the task's writes, begun in the init hook, are
+    /// not overwritten when the app listens. The first evaluation runs on the task rather than in
+    /// the hook: a check that never answers would otherwise fail `connect` on the hook's bound,
+    /// and until the task writes, `""` holds `SERVING`, the reporter's start and what the server
+    /// reports without the bridge.
     fn start(&self) {
         self.health.delegate_overall();
         let reevaluation = interval::reevaluate(

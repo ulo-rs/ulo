@@ -1,22 +1,39 @@
-//! The Redis broadcast adapter for `ulo-ws` (transports DESIGN §4.3): one Pub/Sub channel per room
-//! or client, each process delivering to its own members. Membership stays local to each process
-//! by construction, delivery is best effort and ordered per sender within one process, and the
-//! API is the in-memory adapter's.
+//! The Redis broadcast adapter for `ulo-ws`: a broadcast emitted in one process of an application
+//! reaches the connections it addresses in every process, the emitting one included, over Redis
+//! Pub/Sub.
+//!
+//! Each process keeps its own connections' room membership and delivers to its own members, so
+//! nothing about membership is stored in Redis. Delivery is best effort: a broadcast published
+//! while a process's subscription is reconnecting is lost to that process. The broadcasts one
+//! task emits, each awaited before the next, reach each process in the order emitted: a process
+//! publishes on one connection and reads every channel on one subscription. `Rooms` and
+//! `Broadcast` are used exactly as with the in-memory adapter; only the module's `broadcast(..)`
+//! changes.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-ws = "=0.1.0-alpha.3"
+//! ulo-ws-redis = "=0.1.0-alpha.3"
+//! ```
 //!
 //! ```
 //! # use ulo::module;
-//! #[module(imports = [ulo_ws::WsModule::for_root().broadcast(ulo_ws_redis::Redis::url("redis://cache:6379"))])]
+//! use ulo_ws::WsModule;
+//! use ulo_ws_redis::Redis;
+//!
+//! #[module(imports = [WsModule::for_root().broadcast(Redis::url("redis://cache:6379"))])]
 //! pub struct AppModule;
 //! ```
 //!
 //! The crate ships the adapter value and no module: a second module binding
 //! `dyn BroadcastAdapter` beside `WsModule`'s would be `DuplicateBinding` at `wire()`.
 //!
-//! The channels: `ulo:ws:room:<room>` for a room, `ulo:ws:node:<node>` for a client, addressed to
-//! the process its id names, and `ulo:ws:all` for everyone. Each message is the broadcast in
-//! [`ulo_ws::wire`]'s versioned layout. A process subscribes to its node's channel and
-//! `ulo:ws:all`, and pattern-subscribes to `ulo:ws:room:*`, filtering rooms against its own
-//! members on delivery, since the adapter learns of no membership change.
+//! The channels: `ulo:ws:room:<room>` for a room; `ulo:ws:node:<node>`, one per process, for a
+//! client, published to the process the client's id names; and `ulo:ws:all` for everyone.
+//! Each message is the broadcast in [`ulo_ws::wire`]'s versioned layout. A process subscribes to
+//! its node's channel and `ulo:ws:all`, and pattern-subscribes to `ulo:ws:room:*`, filtering
+//! rooms against its own members on delivery, since the adapter learns of no membership change.
 //!
 //! A message the subscription cannot read is dropped with a `warn` and the subscription reads on.
 //! One in another wire version, in the unversioned layout or naming an audience kind this build
@@ -37,6 +54,11 @@
 //! given none fails its `prepare`, naming `.with_handle(..)`, which `WsModule`'s init hook calls,
 //! so the app fails `connect` whether or not it serves a gateway. A publish reaching such an
 //! adapter anyway fails with the same refusal.
+//!
+//! The `integration` feature builds the crate's tests against a Redis server started in a
+//! container, and needs a running Docker daemon; applications leave it off.
+
+#![warn(missing_docs)]
 
 use std::fmt;
 use std::pin::pin;
@@ -63,9 +85,18 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// [`Redis::connect_within`] says otherwise.
 const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 
-/// The Redis adapter. The URL is read in `prepare`, which refuses one the redis client does not
-/// read, and the connection is made lazily, at the first publish or subscribe; `rediss://`
-/// selects TLS.
+/// The Redis broadcast adapter, given to `WsModule::for_root().broadcast(..)`.
+///
+/// The URL is read in `prepare`, which refuses one the redis client does not read, and the
+/// connection is made lazily, at the first publish or subscribe; `rediss://` selects TLS. A clone
+/// shares the original's publishing connection.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_ws_redis::Redis;
+///
+/// let adapter = Redis::url("rediss://cache:6380").connect_within(Duration::from_secs(5));
+/// ```
 #[derive(Clone)]
 pub struct Redis {
     pub(crate) url: String,
@@ -321,9 +352,9 @@ impl BroadcastAdapter for Redis {
     /// does not read, a `db` that is not a number, a `protocol` it does not know or a username or
     /// password that is not UTF-8 among them, is reported through `ulo::secrets::setting_url`, its
     /// scheme, host, port and path, with `username`, `database` and `protocol` `[unreadable]`, and
-    /// `prepare` refuses it. Then `connect_within`, so a second
-    /// import with another bound is refused rather than running on the first's. The runtime
-    /// `with_handle` names is not compared.
+    /// `prepare` refuses it. Then `connect_within`, so a second import with another bound is
+    /// refused rather than running on the first's. The runtime `with_handle` names is not
+    /// compared.
     fn settings(&self) -> ModuleSettings {
         let settings = ModuleSettings::new().with("broadcast", format_args!("redis"));
         let settings = match self.reading() {
@@ -374,8 +405,9 @@ impl BroadcastAdapter for Redis {
     /// confirmed every `SUBSCRIBE`, so a broadcast published after it resolves reaches the stream,
     /// this process's own members' included. The task reconnects after a second when Redis goes
     /// away, and broadcasts published while it is away are lost, as Pub/Sub delivers to
-    /// subscribers present. Redis that confirms nothing within [`connect_within`](Redis::connect_within)
-    /// fails the future with the last connection error as its source, and the task ends. The bound
+    /// subscribers present. Redis that confirms nothing within
+    /// [`connect_within`](Redis::connect_within) fails the future with the last connection error
+    /// as its source, and the task ends. The bound
     /// and the reconnect delay run on `timer`, the app's clock, never the adapter runtime's: a
     /// clock that refuses, its runtime having shut down, fails the future as `Permanent`
     /// `RuntimeShutDown` and ends the task, as does an adapter runtime that has shut down. The
@@ -394,7 +426,8 @@ impl BroadcastAdapter for Redis {
             let progress = Arc::new(StdMutex::new(Progress::default()));
             let recorded = Arc::clone(&progress);
             let pacing = Arc::clone(&timer);
-            // Dropping `receiver`, with this future or the stream, ends the task through `sender.closed()`.
+            // Dropping `receiver`, with this future or the stream, ends the task through
+            // `sender.closed()`.
             let subscription = async move {
                 let subscription = async {
                     let mut confirm = Some(confirm);

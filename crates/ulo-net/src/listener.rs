@@ -7,6 +7,11 @@ use crate::activation::{Activation, ActivationError};
 use crate::endpoint::Endpoint;
 
 /// A listening socket a server bound or adopted, non-blocking, with the address it listens on.
+///
+/// A transport crate binds one per endpoint in its server's `bind` ([`bind_all`]), reports
+/// [`local_addr`](Self::local_addr) from its `bound`, and hands [`into_std`](Self::into_std) to
+/// its runtime. Dropping it closes the socket, an inherited one included, which cannot then be
+/// taken again.
 pub struct BoundListener {
     listener: TcpListener,
     endpoint: Endpoint,
@@ -14,7 +19,15 @@ pub struct BoundListener {
 }
 
 impl BoundListener {
-    /// Binds `endpoint`, or takes the inherited socket it names.
+    /// Binds `endpoint`, or takes the inherited socket it names, and sets it non-blocking. A bound
+    /// address gets the OS's default backlog and socket options, as `std::net::TcpListener::bind`
+    /// sets them.
+    ///
+    /// # Errors
+    ///
+    /// [`BindError::Io`] when the OS refuses the address or the socket; [`BindError::Activation`]
+    /// when the inherited socket is missing, already taken, not a listening TCP socket, or not
+    /// this process's, when the activation variables are malformed, and off Unix.
     pub fn bind(endpoint: &Endpoint) -> Result<BoundListener, BindError> {
         let os_error = |source: io::Error| BindError::Io { endpoint: endpoint.clone(), source };
         let listener = match endpoint {
@@ -36,6 +49,7 @@ impl BoundListener {
         self.local
     }
 
+    /// The endpoint it was bound from, for messages naming it.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
@@ -47,7 +61,15 @@ impl BoundListener {
 }
 
 /// Binds every endpoint, all-or-nothing: when one fails, the listeners already opened are closed
-/// before the error returns, so a server's `bind` leaves nothing half-bound.
+/// before the error returns, so a server's `bind` leaves nothing half-bound. Listeners come back in
+/// the order of `endpoints`.
+///
+/// An inherited socket taken before the failure is closed with the rest and cannot be taken again
+/// in this process: a retry answers [`ActivationError::Missing`] for it.
+///
+/// # Errors
+///
+/// The [`BindError`] of the first endpoint that fails, as [`BoundListener::bind`] answers it.
 pub fn bind_all(endpoints: &[Endpoint]) -> Result<Vec<BoundListener>, BindError> {
     let mut bound = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
@@ -62,7 +84,13 @@ pub fn bind_all(endpoints: &[Endpoint]) -> Result<Vec<BoundListener>, BindError>
 pub enum BindError {
     /// The OS refused the address: in use, not available, not permitted.
     #[non_exhaustive]
-    Io { endpoint: Endpoint, source: io::Error },
+    Io {
+        /// The endpoint being bound.
+        endpoint: Endpoint,
+        /// The OS's error; its `kind()` is `AddrInUse` for a port taken.
+        source: io::Error,
+    },
+    /// The inherited socket the endpoint names could not be taken.
     Activation(ActivationError),
 }
 

@@ -1,7 +1,7 @@
-//! The end of an execution (section 3.8): it ends when its `Execution` drops, whatever
-//! `ExecutionRef`s remain. The execution-scoped instances drop then, an instance holding its own
-//! `ExecutionRef` among them, so the drain has nothing left to wait for; a handle kept past the end
-//! still answers what the execution recorded, and its `get` answers `ExecutionEnded`.
+//! The end of an execution: it ends when its `Execution` drops, whatever `ExecutionRef`s remain.
+//! The execution-scoped instances drop then, an instance holding its own `ExecutionRef` among them,
+//! so the drain has nothing left to wait for; a handle kept past the end still answers what the
+//! execution recorded, and its `get` answers `ExecutionEnded`.
 
 #[macro_use]
 mod common;
@@ -36,8 +36,7 @@ impl Counts {
     }
 }
 
-/// Section 5's `AuditContext` in the value-level API: execution-scoped and holding its own
-/// execution.
+/// An execution-scoped instance holding its own execution.
 struct Audit {
     exec: ExecutionRef,
     counts: Counts,

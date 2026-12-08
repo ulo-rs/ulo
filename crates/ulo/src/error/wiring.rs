@@ -1,3 +1,8 @@
+//! The report `wire()` answers: [`WiringErrors`], one [`WiringError`] per problem in the module
+//! graph, and the values its entries carry. Each entry stores the keys, modules and transports it
+//! names as values and renders them when the report is formatted, so the whole report decides
+//! which names print with their full paths.
+
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
@@ -13,8 +18,23 @@ use crate::scope::ScopeKind;
 use crate::timer::Timer;
 use crate::type_name::{TypeName, short_type_name};
 
-/// Every failure `wire()` found, one entry each, in the order the six steps of §10.1 found
-/// them. `Display` writes the full report:
+/// Every problem `wire()` found in the module graph, one [`WiringError`] each, collected in one
+/// pass so a start reports them all at once. [`StartupError::Wiring`](crate::StartupError::Wiring)
+/// carries it from `wire()`, and [`LoadError::Wiring`](crate::LoadError::Wiring) from a module
+/// loaded after startup.
+///
+/// The checks run in six steps, and the entries follow their order:
+///
+/// 1. modules: imports, identities, settings, re-exports and exports;
+/// 2. bindings: duplicates, aliases, controllers, values, role keys, readiness checks, execution
+///    inputs, and a test's overrides and replacements;
+/// 3. injection points: every key a binding, hook, check, handler or enhancer reads, against what
+///    its module sees;
+/// 4. dependency cycles;
+/// 5. scopes: per-execution data read where no execution exists, or by what is built once;
+/// 6. timing: bounds and knobs that need the app's `Timer`, and zero bounds.
+///
+/// `Display` writes the full report:
 ///
 /// ```text
 /// error: wiring failed with 2 errors
@@ -23,8 +43,8 @@ use crate::type_name::{TypeName, short_type_name};
 ///     ├─ needed by UserService (param `mailer`) in UsersModule
 ///     └─ help: import a module that exports `dyn Mailer`, or provide it in UsersModule
 ///
-///   × scope violation: singleton `ReportService` depends on per-execution data
-///     └─ ReportService → AuditContext (execution) → Ext<CurrentUser>
+///   × scope violation: singleton `ReportService` in ReportsModule depends on per-execution data
+///     └─ ReportService → AuditContext (execution) → Ext<CurrentUser> (field `user`)
 ///        help: declare ReportService #[injectable(execution)], or inject a factory
 /// ```
 ///
@@ -33,7 +53,7 @@ use crate::type_name::{TypeName, short_type_name};
 /// transport, it prints those types with their full paths, and the rest of each key short; two different
 /// modules printing alike, `billing::Module` and `users::Module`, print with their full paths. Which
 /// names an entry stores as values and which it carries in rendered text follows
-/// [`TypeName`](crate::TypeName)'s rule. A [`WiringError`] displayed on its own applies the same
+/// [`TypeName`]'s rule. A [`WiringError`] displayed on its own applies the same
 /// rule to the keys, transports and modules it names.
 ///
 /// `Debug` writes the same report, so `main` returning `Box<dyn Error>` prints it.
@@ -48,14 +68,17 @@ impl WiringErrors {
         WiringErrors { errors }
     }
 
+    /// The entries, in the order the report prints them.
     pub fn iter(&self) -> std::slice::Iter<'_, WiringError> {
         self.errors.iter()
     }
 
+    /// The number of entries.
     pub fn len(&self) -> usize {
         self.errors.len()
     }
 
+    /// Whether the report has no entry; one `wire()` or `load` answers always has one.
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
     }
@@ -101,72 +124,165 @@ impl fmt::Debug for WiringErrors {
 
 impl Error for WiringErrors {}
 
-/// One wiring failure. `at` is the source location of the registration call that declared the
-/// offending item, captured with `#[track_caller]`.
+/// One problem `wire()` found, an entry of [`WiringErrors`]. Each variant names what the report
+/// prints; a field `at` is the source location of the call that declared the offending item,
+/// captured with `#[track_caller]`.
+///
+/// `Display` writes the entry as the report does: a headline, then a tree of details whose last
+/// line is usually the help.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum WiringError {
-    /// Step 1: a module importing an identity equal to its own, `path` the module's name twice,
-    /// importer then import. That import's settings are not compared, so a self-import with other
-    /// settings is this entry alone. Modules importing one another through other modules are
-    /// accepted: an import decides what a module sees, and a cycle that blocks construction is a
-    /// dependency cycle, [`Cycle`](WiringError::Cycle).
+    /// A module imports an identity equal to its own. That import's settings are not compared,
+    /// so a self-import with other settings is this entry alone. Modules importing one another
+    /// through other modules are accepted: an import decides what a module sees, and a cycle that
+    /// blocks construction is a dependency cycle, [`Cycle`](WiringError::Cycle).
     #[non_exhaustive]
-    ImportCycle { path: Vec<ModuleName> },
-    /// Step 1: a re-export of a key the module cannot see.
+    ImportCycle {
+        /// The module's name twice, importer then import.
+        path: Vec<ModuleName>,
+    },
+    /// A re-export of a key the module cannot see.
     #[non_exhaustive]
-    ReexportNotVisible { module: ModuleName, key: KeyName, at: &'static Location<'static> },
-    /// Step 1: a re-export of a key the module sees from several sources.
+    ReexportNotVisible {
+        /// The re-exporting module.
+        module: ModuleName,
+        /// The re-exported key.
+        key: KeyName,
+        /// The `reexport` call.
+        at: &'static Location<'static>,
+    },
+    /// A re-export of a key the module sees from several sources.
     #[non_exhaustive]
-    ReexportAmbiguous { module: ModuleName, key: KeyName, sources: Vec<ModuleName>, at: &'static Location<'static> },
-    /// Step 1: an execution input declared inside a keyed module.
+    ReexportAmbiguous {
+        /// The re-exporting module.
+        module: ModuleName,
+        /// The re-exported key.
+        key: KeyName,
+        /// Each module that exports the key to it.
+        sources: Vec<ModuleName>,
+        /// The `reexport` call.
+        at: &'static Location<'static>,
+    },
+    /// An execution input declared inside a keyed module. Inputs are app-wide and belong to
+    /// transports.
     #[non_exhaustive]
-    KeyedInput { module: ModuleName, key: KeyName, at: &'static Location<'static> },
-    /// Step 1: a keyed module keyed again, `m.keyed::<Inner>().keyed::<Outer>()`. The module's
-    /// identity carries `outer` and its exports `inner`, so the two disagree for every module
-    /// written this way. `module` is the module as its identity names it.
+    KeyedInput {
+        /// The keyed module.
+        module: ModuleName,
+        /// The input's key.
+        key: KeyName,
+        /// The `input` declaration.
+        at: &'static Location<'static>,
+    },
+    /// A keyed module keyed again, `m.keyed::<Inner>().keyed::<Outer>()`. The module's identity
+    /// carries `outer` and its exports `inner`, so the two disagree for every module written this
+    /// way.
     #[non_exhaustive]
-    NestedKeyed { module: ModuleName, outer: TypeName, inner: TypeName },
-    /// Step 1: a second registration of an identity already registered, whose
+    NestedKeyed {
+        /// The module as its identity names it.
+        module: ModuleName,
+        /// The qualifier of the later `keyed`, which the identity carries.
+        outer: TypeName,
+        /// The qualifier of the first `keyed`, which the exports carry.
+        inner: TypeName,
+    },
+    /// A second registration of an identity already registered, whose
     /// [`Module::settings`](crate::Module::settings) differ from the first's. The two are one
-    /// module and only the first registers, so the second's settings would go unused. `first`
-    /// is the registration holding the identity, `second` the later one; `settings` holds each
-    /// setting that differs, in the order the first wrote them. Also answered by `load` for a
-    /// module whose identity the graph holds.
+    /// module and only the first registers, so the second's settings would go unused. Also
+    /// answered by `load` for a module whose identity the graph holds.
     #[non_exhaustive]
-    DifferingSettings { module: ModuleName, first: ModuleSite, second: ModuleSite, settings: Vec<DifferingSetting> },
-    /// Step 1: a second registration of a module declared `#[module(identity = type)]` that has
-    /// fields. Its fields are not its identity, so two registrations of its type would be one
-    /// module with the second's fields unused; it is registered once. `first` is the
-    /// registration holding the identity, `second` the later one. Also answered by `load`.
+    DifferingSettings {
+        /// The module.
+        module: ModuleName,
+        /// The registration holding the identity.
+        first: ModuleSite,
+        /// The later registration.
+        second: ModuleSite,
+        /// Each setting that differs, in the order the first registration wrote them.
+        settings: Vec<DifferingSetting>,
+    },
+    /// A second registration of a module declared `#[module(identity = type)]` that has fields.
+    /// Its fields are not its identity, so two registrations of its type would be one module with
+    /// the second's fields unused; it is registered once. Also answered by `load`.
     #[non_exhaustive]
-    RegisteredTwice { module: ModuleName, first: ModuleSite, second: ModuleSite },
-    /// Step 1: a setting name written twice in one module's
-    /// [`Module::settings`](crate::Module::settings). `first` is the
-    /// [`ModuleSettings::with`](crate::ModuleSettings::with) call that recorded it and `second`
-    /// the repeat, so a module appending its settings to an adapter's or an exporter's names the
-    /// adapter's or exporter's line beside its own.
+    RegisteredTwice {
+        /// The module.
+        module: ModuleName,
+        /// The registration holding the identity.
+        first: ModuleSite,
+        /// The later registration.
+        second: ModuleSite,
+    },
+    /// A setting name written twice in one module's [`Module::settings`](crate::Module::settings).
+    /// A module appending its settings to an adapter's or an exporter's sees the adapter's or
+    /// exporter's line beside its own.
     #[non_exhaustive]
-    DuplicateSetting { setting: &'static str, module: ModuleName, first: &'static Location<'static>, second: &'static Location<'static> },
-    /// Step 1: `export::<T>()` of a key the module does not bind. `imported` when the module sees
-    /// the key through an import, which leaves through `reexport`; `near` is a key the module
-    /// binds that is spelled the same up to a trailing `+ Send + Sync`, or by its last path
-    /// segment.
+    DuplicateSetting {
+        /// The setting's name.
+        setting: &'static str,
+        /// The module whose settings repeat it.
+        module: ModuleName,
+        /// The [`ModuleSettings::with`](crate::ModuleSettings::with) call that recorded it.
+        first: &'static Location<'static>,
+        /// The call that repeated it.
+        second: &'static Location<'static>,
+    },
+    /// `export::<T>()` of a key the module does not bind.
     #[non_exhaustive]
-    ExportNotBound { module: ModuleName, key: KeyName, imported: bool, near: Option<KeyName>, at: &'static Location<'static> },
+    ExportNotBound {
+        /// The exporting module.
+        module: ModuleName,
+        /// The exported key.
+        key: KeyName,
+        /// Whether the module sees the key through an import, which leaves through `reexport`
+        /// rather than `export`.
+        imported: bool,
+        /// A key the module binds that is spelled the same up to a trailing `+ Send + Sync`, or by
+        /// its last path segment.
+        near: Option<KeyName>,
+        /// The `export` call.
+        at: &'static Location<'static>,
+    },
 
-    /// Step 2: a second single binding for a key in one module, naming both source locations.
+    /// A second single binding for a key in one module.
     #[non_exhaustive]
-    DuplicateBinding { key: KeyName, module: ModuleName, first: &'static Location<'static>, second: &'static Location<'static> },
-    /// Step 2: `provide` and `contribute` under one key.
+    DuplicateBinding {
+        /// The key bound twice.
+        key: KeyName,
+        /// The module binding it.
+        module: ModuleName,
+        /// The first registration.
+        first: &'static Location<'static>,
+        /// The second registration.
+        second: &'static Location<'static>,
+    },
+    /// `provide` and `contribute` under one key in one module.
     #[non_exhaustive]
-    KindMix { key: KeyName, module: ModuleName, single: &'static Location<'static>, collection: &'static Location<'static> },
-    /// Step 2: an alias whose target nothing visible binds.
+    KindMix {
+        /// The key.
+        key: KeyName,
+        /// The module binding it.
+        module: ModuleName,
+        /// The single binding's registration.
+        single: &'static Location<'static>,
+        /// The contribution's registration.
+        collection: &'static Location<'static>,
+    },
+    /// An alias whose target nothing visible binds.
     #[non_exhaustive]
-    DanglingAlias { alias: KeyName, target: KeyName, module: ModuleName, at: &'static Location<'static> },
-    /// Step 2: a controller registered as a provider, where its handlers would never mount. The
-    /// type is known to be a controller in two ways, and an entry is reported once whichever
-    /// holds:
+    DanglingAlias {
+        /// The alias's key.
+        alias: KeyName,
+        /// The key it points at.
+        target: KeyName,
+        /// The module declaring the alias.
+        module: ModuleName,
+        /// The alias's declaration.
+        at: &'static Location<'static>,
+    },
+    /// A controller registered as a provider, where its handlers would never mount. The type is
+    /// known to be a controller in two ways, and an entry is reported once whichever holds:
     /// - the graph registers it as a controller too, with `ModuleDef::controller` in any module:
     ///   `controller_at` names that module and registration, and the provider registration is
     ///   any of them, `provide`, a factory (`with`, `singleton`, `provide_with` and the rest), a
@@ -180,172 +296,372 @@ pub enum WiringError {
     /// a factory closure or a `Construct` impl that does not mark it; a contribution by value,
     /// already an `Arc` of the collection's type; or a generic type whose `Controller` impl covers
     /// some instantiations only, which the macro's probe cannot read where the type is generic.
-    /// `key` is the binding's key, a contribution's the collection's.
     #[non_exhaustive]
     ControllerProvided {
+        /// The binding's key; for a contribution, the collection's.
         key: KeyName,
+        /// The controller's type.
         controller: TypeName,
+        /// The module registering it as a provider.
         module: ModuleName,
+        /// The provider registration.
         at: &'static Location<'static>,
+        /// The module and call registering it as a controller, when the graph does.
         controller_at: Option<(ModuleName, &'static Location<'static>)>,
     },
-    /// Step 2: the `Err` a `try_value` recorded, redacted: `ModuleDef::try_value`, or
-    /// `Contribute::try_value`, whose `key` is the collection's.
+    /// A value that failed to build: the `Err` a `try_value` recorded, `ModuleDef::try_value` or
+    /// `Contribute::try_value`.
     #[non_exhaustive]
-    ValueFailed { module: ModuleName, key: KeyName, error: Redacted, at: &'static Location<'static> },
-    /// Step 2: a qualified contribution under a role key, `key` the qualified collection. A
-    /// transport reads only the role key's unqualified collection.
-    #[non_exhaustive]
-    QualifiedRoleContribution { key: KeyName, module: ModuleName, at: &'static Location<'static> },
-    /// Step 2: a single binding under a role key, through its primary key, an `also_as` key or an
-    /// alias. A transport reads enhancers only from the role key's collection. `key` is the
-    /// binding's key that names the role key, qualified as the binding is, and `at` the call that
-    /// registered the binding.
-    #[non_exhaustive]
-    SingleRoleBinding { key: KeyName, module: ModuleName, at: &'static Location<'static> },
-    /// Step 2: two `.ready(..)` checks on one binding.
-    #[non_exhaustive]
-    DuplicateReadiness { key: KeyName, module: ModuleName, first: &'static Location<'static>, second: &'static Location<'static> },
-    /// Step 2: an execution input a transport declares through `Transport::inputs` that has a
-    /// second source. `first` is a transport's declaration; `second` is a module's
-    /// `input::<T>().seeded_by::<Tr>()` naming another seeder, a later transport's declaration,
-    /// or a single binding.
-    #[non_exhaustive]
-    InputConflict { key: KeyName, first: InputOrigin, second: InputOrigin },
-    /// Step 2, tests: an override that matches no binding. `keyed` names a keyed module whose
-    /// qualifier the override's key carries and which binds the key unqualified, as a keyed
-    /// module's bindings are: `.in_module_keyed::<M, Q>()` reaches that binding as written.
-    #[non_exhaustive]
-    OverrideUnmatched { key: KeyName, keyed: Option<ModuleName>, at: &'static Location<'static> },
-    /// Step 2, tests: an override that matches several bindings, listing every match; scope it
-    /// with `.in_module::<M>()` or replace all with `.everywhere()`.
-    #[non_exhaustive]
-    OverrideAmbiguous { key: KeyName, matches: Vec<ModuleName>, at: &'static Location<'static> },
-    /// Step 2, tests: `.in_module::<M>()` over several instances of `M`; name one with
-    /// `.in_module_keyed::<M, Q>()` or `.in_module_of(&config)`.
-    #[non_exhaustive]
-    OverrideModuleAmbiguous { module: &'static str, candidates: Vec<ModuleName>, at: &'static Location<'static> },
-    /// Step 2, tests: an override that would change a key's kind; `override_many` replaces a
-    /// whole collection.
-    #[non_exhaustive]
-    OverrideKind { key: KeyName, expected: BindingKind, found: BindingKind, at: &'static Location<'static> },
-    /// Step 2, tests: `override_value::<dyn Timer>`. Hint: "set it with `TestApp::timer(..)`".
-    #[non_exhaustive]
-    TimerOverride { at: &'static Location<'static> },
-    /// Step 2, tests: `override_value::<dyn Runtime>`. Hint: "set it with `TestApp::runtime(..)`".
-    #[non_exhaustive]
-    RuntimeOverride { at: &'static Location<'static> },
-    /// Step 2, tests: a `replace_module` replacement that does not export a superset of the
-    /// original's keys.
-    #[non_exhaustive]
-    ReplacementMissingExports { original: ModuleName, replacement: ModuleName, missing: Vec<KeyName> },
-    /// Step 2, tests: a `replace_module` whose original no module imports, the same stale mock an
-    /// override that matches nothing is.
-    #[non_exhaustive]
-    ReplacementUnmatched { original: ModuleName, at: &'static Location<'static> },
-    /// Step 2, tests: a second `replace_module` of an original already replaced, naming both
-    /// calls. Wiring applies the first.
-    #[non_exhaustive]
-    DuplicateReplacement { original: ModuleName, first: &'static Location<'static>, second: &'static Location<'static> },
-    /// Step 2: a controller's `.at(prefix)` that none of its handlers reads, every one belonging
-    /// to a transport whose `Transport::READS_PREFIX` is `false`, an RPC pattern or a gRPC method
-    /// path. `transports` lists those transports, each once, empty for a controller that mounts
-    /// no handler; `at` is the `.at(..)` call.
-    #[non_exhaustive]
-    UnreadPrefix { controller: KeyName, module: ModuleName, prefix: String, transports: Vec<TypeName>, at: &'static Location<'static> },
-
-    /// Step 3: an injection point whose key the module cannot see. `consumer` names what reads
-    /// it, as in ``UserService (param `mailer`)``. `near` is a visible key spelled the same up to
-    /// a trailing `+ Send + Sync`, or by its last path segment, with the module exporting it.
-    #[non_exhaustive]
-    Missing { key: KeyName, consumer: String, module: ModuleName, near: Option<(KeyName, ModuleName)> },
-    /// Step 3: an injection point whose key the module sees from several sources, naming each.
-    #[non_exhaustive]
-    Ambiguous { key: KeyName, consumer: String, module: ModuleName, sources: Vec<(ModuleName, &'static Location<'static>)> },
-    /// Step 3: a binding that is not a controller reads a controller's key, through its
-    /// construction, a hook, its readiness check or an alias. A controller is the edge of the
-    /// application, reached by its transport alone. `consumer` names the reader as `Missing`
-    /// does; `module` is the reader's module, and `controller_module` the controller's.
-    #[non_exhaustive]
-    ControllerRead { controller: KeyName, consumer: String, module: ModuleName, controller_module: ModuleName },
-
-    /// Step 4: the full path, as in `A → B → C → A`, each step with its module.
-    #[non_exhaustive]
-    Cycle { path: Vec<(KeyName, ModuleName)> },
-
-    /// Step 5: a binding that cannot run in an execution depends on per-execution data. `path`
-    /// is the dependency path that introduces it, each step as printed. `by_closure` when a
-    /// factory closure builds the binding rather than a `Construct` type, so its scope is
-    /// written where the closure is registered, not on an `#[injectable]`. `controller` when the
-    /// binding is a controller, whose scope is written on its `#[controller]`.
-    #[non_exhaustive]
-    ScopeViolation { binding: KeyName, declared: ScopeKind, by_closure: bool, controller: bool, module: ModuleName, path: Vec<String> },
-    /// Step 5: hooks on an `Auto` binding the scope pass inferred per-execution, a contribution
-    /// declared by closure included.
-    #[non_exhaustive]
-    HooksOnPerExecution { binding: KeyName, module: ModuleName },
-    /// Step 5: an enhancer a handler declares by closure in an explicit singleton scope, which
-    /// reads per-execution data. `closure` names it, as in ``method-level guard #2 of
-    /// UsersController::get``, and the report writes the module that registers the handler's
-    /// controller and the handler's `transport` after it, as in `in UsersModule (Http)`; `role` is
-    /// `guard`, `interceptor` or `error handler`; `path` runs from the injection point to the read
-    /// of execution data.
-    #[non_exhaustive]
-    ClosureScopeViolation {
-        closure: String,
+    ValueFailed {
+        /// The module registering it.
         module: ModuleName,
-        transport: TypeName,
-        role: &'static str,
-        path: Vec<String>,
+        /// The binding's key; for a contribution, the collection's.
+        key: KeyName,
+        /// The error, redacted.
+        error: Redacted,
+        /// The `try_value` call.
         at: &'static Location<'static>,
     },
-    /// Step 5: a hook, readiness, module-hook or metadata closure that reads `Ext`,
-    /// `ExecutionRef`, an execution input or a per-execution key, where no execution exists.
-    /// `closure` names it, as in ``readiness check of `PgPool` in DbModule``; `path` runs from the
-    /// injection point to the read of execution data. A metadata value has no `at`.
+    /// A qualified contribution under a role key. A transport reads only the role key's
+    /// unqualified collection.
     #[non_exhaustive]
-    ClosureNeedsExecution { closure: String, path: Vec<String>, at: Option<&'static Location<'static>> },
-    /// Step 5: a non-optional input read on a path from a handler whose transport does not seed
-    /// it. `steps` holds the steps after the handler, each binding between it and the read and
-    /// then the injection point; the report writes the handler and its `transport` ahead of them.
-    /// `module` registers the handler's controller.
+    QualifiedRoleContribution {
+        /// The qualified collection.
+        key: KeyName,
+        /// The contributing module.
+        module: ModuleName,
+        /// The contribution.
+        at: &'static Location<'static>,
+    },
+    /// A single binding under a role key, through its primary key, an `also_as` key or an alias.
+    /// A transport reads enhancers only from the role key's collection.
     #[non_exhaustive]
-    InputNotSeeded { handler: String, module: ModuleName, transport: TypeName, input: KeyName, seeder: TypeName, steps: Vec<String> },
+    SingleRoleBinding {
+        /// The binding's key that names the role key, qualified as the binding is.
+        key: KeyName,
+        /// The module binding it.
+        module: ModuleName,
+        /// The call that registered the binding.
+        at: &'static Location<'static>,
+    },
+    /// Two `.ready(..)` checks on one binding.
+    #[non_exhaustive]
+    DuplicateReadiness {
+        /// The checked binding.
+        key: KeyName,
+        /// The module binding it.
+        module: ModuleName,
+        /// The first `.ready(..)`.
+        first: &'static Location<'static>,
+        /// The second `.ready(..)`.
+        second: &'static Location<'static>,
+    },
+    /// An execution input a transport declares through `Transport::inputs` that has a second
+    /// source.
+    #[non_exhaustive]
+    InputConflict {
+        /// The input's key.
+        key: KeyName,
+        /// A transport's declaration.
+        first: InputOrigin,
+        /// A module's `input::<T>().seeded_by::<Tr>()` naming another seeder, a later transport's
+        /// declaration, or a single binding.
+        second: InputOrigin,
+    },
+    /// A test's override that matches no binding.
+    #[non_exhaustive]
+    OverrideUnmatched {
+        /// The overridden key.
+        key: KeyName,
+        /// A keyed module whose qualifier the override's key carries and which binds the key
+        /// unqualified, as a keyed module's bindings are: `.in_module_keyed::<M, Q>()` reaches that
+        /// binding as written.
+        keyed: Option<ModuleName>,
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's override that matches several bindings; scope it with `.in_module::<M>()` or
+    /// replace all with `.everywhere()`.
+    #[non_exhaustive]
+    OverrideAmbiguous {
+        /// The overridden key.
+        key: KeyName,
+        /// Every module binding a match.
+        matches: Vec<ModuleName>,
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's `.in_module::<M>()` over several instances of `M`; name one with
+    /// `.in_module_keyed::<M, Q>()` or `.in_module_of(&config)`.
+    #[non_exhaustive]
+    OverrideModuleAmbiguous {
+        /// `M`'s full type name.
+        module: &'static str,
+        /// Every registered instance of `M`.
+        candidates: Vec<ModuleName>,
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's override that would change a key's kind; `override_many` replaces a whole
+    /// collection.
+    #[non_exhaustive]
+    OverrideKind {
+        /// The overridden key.
+        key: KeyName,
+        /// The kind the binding has.
+        expected: BindingKind,
+        /// The kind the override writes.
+        found: BindingKind,
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's `override_value::<dyn Timer>`, which overrides app configuration rather than a
+    /// binding; the report's hint is `TestApp::timer(..)`.
+    #[non_exhaustive]
+    TimerOverride {
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's `override_value::<dyn Runtime>`, which overrides app configuration rather than a
+    /// binding; the report's hint is `TestApp::runtime(..)`.
+    #[non_exhaustive]
+    RuntimeOverride {
+        /// The override.
+        at: &'static Location<'static>,
+    },
+    /// A test's `replace_module` whose replacement does not export a superset of the original's
+    /// keys.
+    #[non_exhaustive]
+    ReplacementMissingExports {
+        /// The replaced module.
+        original: ModuleName,
+        /// The module replacing it.
+        replacement: ModuleName,
+        /// Each key the original exports and the replacement does not.
+        missing: Vec<KeyName>,
+    },
+    /// A test's `replace_module` whose original no module imports, the same stale mock an
+    /// override that matches nothing is.
+    #[non_exhaustive]
+    ReplacementUnmatched {
+        /// The module named for replacement.
+        original: ModuleName,
+        /// The `replace_module` call.
+        at: &'static Location<'static>,
+    },
+    /// A test's second `replace_module` of an original already replaced. Wiring applies the
+    /// first.
+    #[non_exhaustive]
+    DuplicateReplacement {
+        /// The replaced module.
+        original: ModuleName,
+        /// The first `replace_module` call.
+        first: &'static Location<'static>,
+        /// The second `replace_module` call.
+        second: &'static Location<'static>,
+    },
+    /// A controller's `.at(prefix)` that none of its handlers reads: every one belongs to a
+    /// transport whose `Transport::READS_PREFIX` is `false`, routed by an RPC pattern or a gRPC
+    /// method path.
+    #[non_exhaustive]
+    UnreadPrefix {
+        /// The controller.
+        controller: KeyName,
+        /// The module registering it.
+        module: ModuleName,
+        /// The prefix as written.
+        prefix: String,
+        /// The transports of its handlers, each once; empty for a controller that mounts no
+        /// handler.
+        transports: Vec<TypeName>,
+        /// The `.at(..)` call.
+        at: &'static Location<'static>,
+    },
 
-    /// Step 6: an explicit bound with no `Timer`. `item` names the bounded item, as in
-    /// ``readiness `.attempt_timeout` of `PgPool` ``.
+    /// An injection point whose key the module cannot see.
     #[non_exhaustive]
-    BoundWithoutTimer { item: String, at: &'static Location<'static> },
-    /// Step 6: a readiness `.backoff(..)` on an app with no `Timer`, which cannot wait between
-    /// attempts. `binding` is the checked binding as printed, and `at` the last `.backoff(..)`
-    /// call.
+    Missing {
+        /// The key read.
+        key: KeyName,
+        /// What reads it, as in ``UserService (param `mailer`)``.
+        consumer: String,
+        /// The module the reader belongs to.
+        module: ModuleName,
+        /// A visible key spelled the same up to a trailing `+ Send + Sync`, or by its last path
+        /// segment, with the module exporting it.
+        near: Option<(KeyName, ModuleName)>,
+    },
+    /// An injection point whose key the module sees from several sources.
     #[non_exhaustive]
-    BackoffWithoutTimer { binding: String, at: &'static Location<'static> },
-    /// Step 6: a builder knob set on an app with no `Timer`.
+    Ambiguous {
+        /// The key read.
+        key: KeyName,
+        /// What reads it, as in `Missing`.
+        consumer: String,
+        /// The module the reader belongs to.
+        module: ModuleName,
+        /// Each exporting module, with the registration of the binding it exports.
+        sources: Vec<(ModuleName, &'static Location<'static>)>,
+    },
+    /// A binding that is not a controller reads a controller's key, through its construction, a
+    /// hook, its readiness check or an alias. A controller is the edge of the application,
+    /// reached by its transport alone.
     #[non_exhaustive]
-    KnobWithoutTimer { knob: &'static str },
-    /// Step 6: a bound of `After(Duration::ZERO)` on a construction, a readiness check, one of its
+    ControllerRead {
+        /// The controller read.
+        controller: KeyName,
+        /// What reads it, as in `Missing`.
+        consumer: String,
+        /// The reader's module.
+        module: ModuleName,
+        /// The controller's module.
+        controller_module: ModuleName,
+    },
+
+    /// A dependency cycle among bindings.
+    #[non_exhaustive]
+    Cycle {
+        /// The full path, as in `A → B → C → A`, each step with its module.
+        path: Vec<(KeyName, ModuleName)>,
+    },
+
+    /// A binding that cannot run in an execution depends on per-execution data.
+    #[non_exhaustive]
+    ScopeViolation {
+        /// The binding.
+        binding: KeyName,
+        /// The scope it declares, `Singleton`, or `Auto` for a provider, which is a singleton.
+        declared: ScopeKind,
+        /// Whether a factory closure builds the binding rather than a `Construct` type, so its
+        /// scope is written where the closure is registered, not on an `#[injectable]`.
+        by_closure: bool,
+        /// Whether the binding is a controller, whose scope is written on its `#[controller]`.
+        controller: bool,
+        /// The module binding it.
+        module: ModuleName,
+        /// The dependency path that introduces the per-execution data, each step as printed.
+        path: Vec<String>,
+    },
+    /// Lifecycle hooks or a readiness check on an `Auto` binding the scope pass inferred
+    /// per-execution, a contribution declared by closure included. Hooks and checks run on
+    /// singletons only.
+    #[non_exhaustive]
+    HooksOnPerExecution {
+        /// The binding.
+        binding: KeyName,
+        /// The module binding it.
+        module: ModuleName,
+    },
+    /// An enhancer a handler declares by closure in an explicit singleton scope, which reads
+    /// per-execution data. The report writes the module and the handler's `transport` after the
+    /// closure, as in `in UsersModule (Http)`.
+    #[non_exhaustive]
+    ClosureScopeViolation {
+        /// The closure, as in ``method-level guard #2 of UsersController::get``.
+        closure: String,
+        /// The module registering the handler's controller.
+        module: ModuleName,
+        /// The handler's transport.
+        transport: TypeName,
+        /// `guard`, `interceptor` or `error handler`.
+        role: &'static str,
+        /// The path from the injection point to the read of execution data.
+        path: Vec<String>,
+        /// The enhancer's declaration.
+        at: &'static Location<'static>,
+    },
+    /// A hook, readiness, module-hook or metadata closure that reads `Ext`, `ExecutionRef`, an
+    /// execution input or a per-execution key, where no execution exists.
+    #[non_exhaustive]
+    ClosureNeedsExecution {
+        /// The closure, as in ``readiness check of `PgPool` in DbModule``.
+        closure: String,
+        /// The path from the injection point to the read of execution data.
+        path: Vec<String>,
+        /// The closure's registration; `None` for a metadata value.
+        at: Option<&'static Location<'static>>,
+    },
+    /// A non-optional input read on a path from a handler whose transport does not seed it.
+    #[non_exhaustive]
+    InputNotSeeded {
+        /// The handler, as printed.
+        handler: String,
+        /// The module registering the handler's controller.
+        module: ModuleName,
+        /// The handler's transport.
+        transport: TypeName,
+        /// The input read.
+        input: KeyName,
+        /// The transport that seeds it.
+        seeder: TypeName,
+        /// The steps after the handler: each binding between it and the read, then the injection
+        /// point. The report writes the handler and its `transport` ahead of them.
+        steps: Vec<String>,
+    },
+
+    /// An explicit bound on an app with no `Timer`.
+    #[non_exhaustive]
+    BoundWithoutTimer {
+        /// The bounded item, as in ``readiness `.attempt_timeout` of `PgPool` ``.
+        item: String,
+        /// The call that wrote the bound.
+        at: &'static Location<'static>,
+    },
+    /// A readiness `.backoff(..)` on an app with no `Timer`, which cannot wait between attempts.
+    #[non_exhaustive]
+    BackoffWithoutTimer {
+        /// The checked binding, as printed.
+        binding: String,
+        /// The last `.backoff(..)` call.
+        at: &'static Location<'static>,
+    },
+    /// A builder knob set on an app with no `Timer`.
+    #[non_exhaustive]
+    KnobWithoutTimer {
+        /// The knob: `drain_timeout`, `shutdown_timeout`, `hook_timeout` or `construct_timeout`.
+        knob: &'static str,
+    },
+    /// A bound of `After(Duration::ZERO)` on a construction, a readiness check, one of its
     /// attempts or a hook, which would time the item out before it starts. Refused whatever the
-    /// app's clock, and reported instead of `BoundWithoutTimer` on an app with none. `binding` is
-    /// the binding the item belongs to, `None` for a module's own hook; `at` is the call that wrote
-    /// the bound, or the registration that brought the type in for a trait const. Hint:
-    /// `.unbounded()`.
+    /// app's clock, and reported instead of `BoundWithoutTimer` on an app with none. The report's
+    /// hint is `.unbounded()`.
     #[non_exhaustive]
-    ZeroBound { item: BoundItem, binding: Option<KeyName>, module: ModuleName, at: &'static Location<'static> },
-    /// Step 6: `construct_timeout` or `hook_timeout` set to `Duration::ZERO`, which would end
-    /// every item left at `Default` before it starts. `knob` is the builder method's name and
-    /// `at` the call that set it. Hint: `.unbounded()` on the items.
+    ZeroBound {
+        /// The item the bound is written on.
+        item: BoundItem,
+        /// The binding the item belongs to; `None` for a module's own hook.
+        binding: Option<KeyName>,
+        /// The module.
+        module: ModuleName,
+        /// The call that wrote the bound, or for a trait const the registration that brought the
+        /// type in.
+        at: &'static Location<'static>,
+    },
+    /// `construct_timeout` or `hook_timeout` set to `Duration::ZERO`, which would end every item
+    /// left at `Default` before it starts. The report's hint is `.unbounded()` on the items.
     #[non_exhaustive]
-    ZeroDefault { knob: &'static str, at: &'static Location<'static> },
+    ZeroDefault {
+        /// The builder method's name.
+        knob: &'static str,
+        /// The call that set it.
+        at: &'static Location<'static>,
+    },
     // Last: a variant added before others changes their discriminants, which cargo-semver-checks
     // reports as a break.
-    /// Step 3: an injection point whose key the module cannot see, read as a key a module the
-    /// application imports binds ([`Requirement::dep_imported`](crate::Requirement::dep_imported)):
-    /// `import` is that module as the application writes the import, such as
-    /// `ulo_ws::WsModule::for_root()` for a WebSocket gateway on the HTTP server's port.
-    /// `consumer` names the reader as `Missing` does.
+    /// An injection point whose key the module cannot see, read as a key a module the
+    /// application imports binds ([`Requirement::dep_imported`](crate::Requirement::dep_imported)).
     #[non_exhaustive]
-    NotImported { key: KeyName, consumer: String, module: ModuleName, import: &'static str },
+    NotImported {
+        /// The key read.
+        key: KeyName,
+        /// What reads it, as in `Missing`.
+        consumer: String,
+        /// The module the reader belongs to.
+        module: ModuleName,
+        /// The module to import, as the application writes the import, such as
+        /// `ulo_ws::WsModule::for_root()` for a WebSocket gateway on the HTTP server's port.
+        import: &'static str,
+    },
 }
 
 /// The item a bound is written on, as [`WiringError::ZeroBound`] names it.
@@ -1057,16 +1373,32 @@ impl fmt::Display for WiringError {
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum InputOrigin {
-    /// The transport's `Transport::inputs`. `name` is the transport's marker type; a report
-    /// prints `ulo_http::Http` as `Http`.
+    /// The transport's `Transport::inputs`.
     #[non_exhaustive]
-    Transport { name: TypeName, at: &'static Location<'static> },
-    /// A module's `input::<T>().seeded_by::<Tr>()`. `seeders` holds each `Tr`.
+    Transport {
+        /// The transport's marker type; a report prints `ulo_http::Http` as `Http`.
+        name: TypeName,
+        /// The declaration.
+        at: &'static Location<'static>,
+    },
+    /// A module's `input::<T>().seeded_by::<Tr>()`.
     #[non_exhaustive]
-    Module { module: ModuleName, seeders: Vec<TypeName>, at: &'static Location<'static> },
+    Module {
+        /// The declaring module.
+        module: ModuleName,
+        /// Each `Tr` named.
+        seeders: Vec<TypeName>,
+        /// The declaration.
+        at: &'static Location<'static>,
+    },
     /// A single binding under the input's key.
     #[non_exhaustive]
-    Binding { module: ModuleName, at: &'static Location<'static> },
+    Binding {
+        /// The module binding it.
+        module: ModuleName,
+        /// The registration.
+        at: &'static Location<'static>,
+    },
 }
 
 impl InputOrigin {
@@ -1116,12 +1448,20 @@ impl fmt::Display for InputOrigin {
 pub enum ModuleSite {
     /// The root module the app was built from.
     Root,
-    /// `ModuleDef::import` in `importer`, the call at `at`.
+    /// An import by another module, `ModuleDef::import` or a `#[module]`'s `imports`.
     #[non_exhaustive]
-    Import { importer: ModuleName, at: &'static Location<'static> },
-    /// `AppHandle::load`, the call at `at`.
+    Import {
+        /// The importing module.
+        importer: ModuleName,
+        /// The import.
+        at: &'static Location<'static>,
+    },
+    /// A load after startup.
     #[non_exhaustive]
-    Load { at: &'static Location<'static> },
+    Load {
+        /// The `AppHandle::load` call.
+        at: &'static Location<'static>,
+    },
 }
 
 impl ModuleSite {
@@ -1153,8 +1493,11 @@ impl ModuleSite {
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq)]
 pub struct DifferingSetting {
+    /// The setting's name.
     pub name: &'static str,
+    /// The value the first registration wrote, unredacted.
     pub first: Option<String>,
+    /// The value the later registration wrote, unredacted.
     pub second: Option<String>,
     shown: [Option<String>; 2],
 }

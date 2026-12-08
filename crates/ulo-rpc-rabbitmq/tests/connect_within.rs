@@ -9,9 +9,9 @@
 //! failing the `connect` waiting on it.
 //!
 //! The bound runs on the app's `Timer`, which these tests script: no bound elapses in real time.
-//! Each connect that runs out leaves lapin's `lapin-io-loop` thread and its socket behind
-//! (transports DESIGN §5.2), so the silent socket's connections stay open until the test process
-//! ends; `tests/one_connect.rs` counts the threads.
+//! Each connect that runs out leaves lapin's `lapin-io-loop` thread and its socket behind, so the
+//! silent socket's connections stay open until the test process ends; `tests/one_connect.rs`
+//! counts the threads.
 
 use std::error::Error;
 use std::net::{SocketAddr, TcpListener};

@@ -241,7 +241,7 @@ async fn released(relay: &Relay, what: &str) {
     }
 }
 
-/// F428: a server's link dropped without `close`, as it is when its app drops before the close
+/// A server's link dropped without `close`, as it is when its app drops before the close
 /// step, closes its connections: the Pub/Sub reader `close` aborts holds its side, which holds the
 /// Pub/Sub sink and the writer's queue, and a dropped `AbortHandle` leaves it running. The link
 /// reaches Redis through a relay of its own, which counts the connections Redis still holds.
@@ -257,7 +257,7 @@ async fn a_server_link_dropped_without_close_closes_its_connections() {
     released(&relay, "the server's link dropped without `close`").await;
 }
 
-/// F428: a client's link dropped without `close`, with the outbound it answered, as a dropped
+/// A client's link dropped without `close`, with the outbound it answered, as a dropped
 /// `RpcClient` whose spawned close never ran drops them, closes its connections: the reply reader
 /// holds the reply subscription and ends only at `close` or on a reply it cannot hand over.
 #[tokio::test(flavor = "multi_thread")]
@@ -271,7 +271,7 @@ async fn a_client_link_dropped_without_close_closes_its_connections() {
     released(&broker.relay, "the client's link dropped without `close`").await;
 }
 
-/// F429: a server's link dropped holding a call whose delivery nobody answers closes its
+/// A server's link dropped holding a call whose delivery nobody answers closes its
 /// connections, undrained and drained. A held call's reply path holds the writer's queue and the
 /// table the call is held in, and the table holds the path; the writer holds the publisher
 /// connection. The side's drop clears the table, and the drain's watcher, which waits on the
@@ -458,7 +458,7 @@ async fn one_request_runs_on_each_of_three_servers() {
 
 mod tasks;
 
-/// Q22-P10: a panic in each of the server's tasks, its Pub/Sub reader and its writer, ends the
+/// A panic in each of the server's tasks, its Pub/Sub reader and its writer, ends the
 /// server as a transport failure naming the link and the task, the panic redacted.
 #[tokio::test]
 async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
@@ -469,7 +469,7 @@ async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
     }
 }
 
-/// Q22-P10: a panic in each of the client's tasks, its Pub/Sub reader and its writer, fails the
+/// A panic in each of the client's tasks, its Pub/Sub reader and its writer, fails the
 /// call waiting on it holding the panic.
 #[tokio::test]
 async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_panic() {
@@ -480,14 +480,14 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
     }
 }
 
-/// F585: the link's readers and writers end with their owner, closed or dropped.
+/// The link's readers and writers end with their owner, closed or dropped.
 #[tokio::test]
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = RedisServer::start().await;
     tasks::cycles_leave_no_task_running(|handle| broker.link().with_handle(handle), Redis::live_tasks, tasks::Counted::LinkAndRuntime).await;
 }
 
-/// F585: a server writer holding answers its broker does not take ends when its link drops
+/// A server writer holding answers its broker does not take ends when its link drops
 /// without `close`: the drop aborts it. Without the abort the writer outlives the link by each
 /// queued answer's publish timing out in turn, half a second apiece at redis-rs's default.
 mod writer_abort {

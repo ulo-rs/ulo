@@ -18,17 +18,18 @@ use crate::transport::metadata::Metadata;
 use crate::transport::{AnyErrorHandler, AnyGuard, AnyInterceptor, Transport};
 use crate::type_name::TypeName;
 
-/// The mark of a dispatch target: a `Construct` type a transport reaches through the handlers
-/// its registration mounts, one per transport route, message pattern, gRPC method or WebSocket
-/// event. The trait has no methods; a registration mounts [`Handlers::mount`], or the closure
-/// passed to [`ModuleDef::controller_with`](crate::ModuleDef::controller_with), and
-/// `Handlers: Controller`.
+/// The mark of a controller: a [`Construct`] type a transport reaches through the handlers its
+/// registration mounts, one per HTTP route, message pattern, gRPC method or WebSocket event.
+///
+/// The trait has no methods. A registration mounts [`Handlers::mount`], or the closure passed to
+/// [`ModuleDef::controller_with`](crate::ModuleDef::controller_with), and `Handlers: Controller`.
 ///
 /// The trait is what makes a type a controller. `#[handlers]` refuses a type that does not
 /// implement it, and a controller bound as a provider is refused: by `#[module]`'s `providers` at
 /// compile time, and by `wire()` for a provider registration of a type the graph also registers
 /// as a controller, or whose `Construct::dependencies` records it with
-/// [`Dependencies::mark`](crate::Dependencies::mark) (`WiringError::ControllerProvided`). Neither
+/// [`Dependencies::mark`](crate::Dependencies::mark)
+/// ([`WiringError::ControllerProvided`](crate::WiringError::ControllerProvided)). Neither
 /// `wire()` check sees a type the graph never registers as a controller when it is bound by
 /// value, by a factory closure or through a `Construct` impl that does not mark it; a
 /// contribution by value of an `Arc<dyn K>`, whose record names the collection's type alone; or
@@ -54,9 +55,12 @@ pub trait Controller: Construct {}
 
 /// The handlers of a controller, which [`ModuleDef::controller`](crate::ModuleDef::controller) and
 /// `#[module]`'s `controllers` mount: a type registered there implements it, and through it
-/// [`Controller`]. `#[handlers]` writes the impl, whose `mount` declares each handler of the impl
-/// block. A controller that mounts its handlers by hand, a WebSocket gateway implementing
-/// `Gateway` among them, implements it itself, `<Self as Gateway>::mount(m)` for a gateway.
+/// [`Controller`].
+///
+/// `#[handlers]` writes the impl, whose `mount` declares each handler of the impl block. A
+/// controller that mounts its handlers by hand, a WebSocket gateway implementing `Gateway` among
+/// them, implements it itself, `<Self as Gateway>::mount(m)` for a gateway; each handler is one
+/// [`Mount::handler`] call with the transport's own handler value.
 ///
 /// A `#[controller]` type with no `Handlers` impl compiles, and is refused where a module lists it
 /// under `controllers` or passes it to `ModuleDef::controller`: registering a controller there
@@ -71,11 +75,16 @@ pub trait Controller: Construct {}
             with `m.controller_with::<{Self}>(|mount| ..)`"
 )]
 pub trait Handlers: Controller {
+    /// Declares every handler of this controller on `m`. `wire()` calls it once per registration
+    /// of the controller, before anything is built.
     fn mount(m: &mut Mount<'_>);
 }
 
-/// Where a controller declares its handlers. Called during `wire()`, so the wiring pass knows
-/// every handler's transport, enhancers and parameter reads before anything is built.
+/// The registrar a controller declares its handlers on, handed to [`Handlers::mount`] and to a
+/// [`ModuleDef::controller_with`](crate::ModuleDef::controller_with) closure.
+///
+/// `wire()` runs each controller's mount before it builds anything, so the wiring pass knows every
+/// handler's transport, enhancers and parameter reads and checks them before the first call.
 pub struct Mount<'a> {
     pub(crate) handlers: &'a mut Vec<HandlerDecl>,
     /// The `K`s [`once`](Self::once) has run for during this controller's mount.
@@ -90,18 +99,18 @@ impl<'a> Mount<'a> {
         Mount { handlers, once: HashSet::new(), served: Vec::new() }
     }
 
-    /// Declares the handlers this controller mounts under `H` those of a `T` controller, served
-    /// by a server whose transport is `S`. A handler under a transport no declaration names is
-    /// served by a server of its own transport, so a gateway that also carries an HTTP route
-    /// needs the HTTP server for that route.
+    /// Declares that this controller's handlers of transport `H` belong to a `T` controller and
+    /// are served by a server whose transport is `S`. A handler under a transport no declaration
+    /// names is served by a server of its own transport, so a gateway that also carries an HTTP
+    /// route needs the HTTP server for that route.
     ///
-    /// `listen()` refuses a controller no bound server serves (transports DESIGN §2.7, X6), and
-    /// reads this declaration to decide which server that is and which transport the refusal
-    /// names: `ulo-ws` declares `served_by::<Ws, Ws, Http>()` and `served_by::<WsConnect, Ws,
-    /// Http>()` for a gateway on the HTTP server's port, and the same with `Ws` as the server for
-    /// one declared `port = own`, so the connect handler counts as the gateway's and
-    /// `AppBuilder::unserved::<Ws>()` covers both. A later call for the same `H` replaces an
-    /// earlier one.
+    /// `listen()` refuses a controller no bound server serves, and reads this declaration to
+    /// decide which server that is and which transport the refusal names: `ulo-ws` declares
+    /// `served_by::<Ws, Ws, Http>()` and `served_by::<WsConnect, Ws, Http>()` for a gateway on the
+    /// HTTP server's port, and the same with `Ws` as the server for one declared `port = own`, so
+    /// the connect handler counts as the gateway's and
+    /// [`AppBuilder::unserved::<Ws>()`](crate::AppBuilder::unserved) covers both. A later call for
+    /// the same `H` replaces an earlier one.
     pub fn served_by<H: Transport, T: Transport, S: Transport>(&mut self) {
         self.declare_served::<H, T, S>(None);
     }
@@ -124,9 +133,11 @@ impl<'a> Mount<'a> {
         }
     }
 
-    /// One handler, declared through its [`HandlerSpec`]. Records the three role keys of `T`,
-    /// whose contributions the freeze treats as enhancers, and `T::inputs`, which the freeze calls
-    /// once per transport type.
+    /// Declares one handler of transport `T`, described by its [`HandlerSpec`]. A transport's
+    /// handler attribute writes this call; a hand-written mount writes it once per handler.
+    ///
+    /// It records the three role keys of `T`, whose contributions `wire()` treats as enhancers,
+    /// and [`Transport::inputs`], which `wire()` calls once per transport type.
     pub fn handler<T: Transport, H: Send + Sync + 'static>(&mut self, spec: HandlerSpec<T, H>) {
         let HandlerSpec { name, handler, controller, method, meta, route, shape, dependencies } = spec;
         let mut enhancer_deps = Vec::new();
@@ -152,7 +163,7 @@ impl<'a> Mount<'a> {
     }
 
     /// Runs `f` the first time this controller's mount calls `once::<K>`, and never again during
-    /// it (transports DESIGN §4.1, X15). A WebSocket gateway's message handlers each call
+    /// that mount. A WebSocket gateway's message handlers each call
     /// `m.once::<Self>(|m| <Self as GatewayConfig>::mount_gateway(m))`, so the gateway's connect
     /// handler mounts once whichever message handler mounts first.
     pub fn once<K: ?Sized + 'static>(&mut self, f: impl FnOnce(&mut Mount<'_>)) {
@@ -175,11 +186,12 @@ pub struct MountedHandler<T: Transport> {
 }
 
 impl<T: Transport> MountedHandler<T> {
+    /// The handler's method name, without `r#`.
     pub fn name(&self) -> &'static str {
         self.name
     }
 
-    /// The controller's key; a handler resolves its controller with `exec.get::<C>()` on an
+    /// The controller's key. A handler resolves its controller with `exec.get::<C>()` on an
     /// execution routed to [`module`](Self::module).
     pub fn controller(&self) -> KeyName {
         self.controller
@@ -192,12 +204,13 @@ impl<T: Transport> MountedHandler<T> {
         &self.module
     }
 
-    /// What `dispatch` sets on the execution: route, prefix, shape and metadata.
+    /// What [`dispatch`](crate::dispatch) sets on the execution: route, prefix, shape and
+    /// metadata.
     pub fn info(&self) -> &Arc<HandlerInfo> {
         &self.info
     }
 
-    /// The value passed to `HandlerSpec::new`, by its type.
+    /// The value passed to [`HandlerSpec::new`], by its type; `None` when `H` is not its type.
     pub fn handler<H: 'static>(&self) -> Option<&H> {
         self.handler.downcast_ref::<H>()
     }
@@ -226,14 +239,15 @@ pub struct ControllerHandle<'m> {
 }
 
 impl ControllerHandle<'_> {
-    /// A prefix applied to every route and gateway path of this controller, read from
-    /// configuration at registration: a GraphQL endpoint mounted where the application says
-    /// (transports DESIGN §2.5, X3). The core stores it on each handler's [`HandlerInfo`]; the
-    /// transport joins it to the route by its own path rules.
+    /// Mounts every route and gateway path of this controller under `prefix`, which may be read
+    /// from configuration at registration: a GraphQL endpoint mounted where the application says.
+    /// The core stores it on each handler's [`HandlerInfo`]; the transport joins it to the route by
+    /// its own path rules.
     ///
     /// Only a transport whose [`Transport::READS_PREFIX`] is `true` joins it, HTTP and WebSocket
     /// among the shipped ones, so `wire()` refuses a prefix on a controller none of whose
-    /// handlers belongs to one: an RPC or gRPC controller, or one with no handler.
+    /// handlers belongs to one: an RPC or gRPC controller, or one with no handler. The refusal
+    /// names the line that called `at`.
     #[track_caller]
     pub fn at(self, prefix: impl Into<Cow<'static, str>>) {
         self.record.prefix = Some((prefix.into(), Location::caller()));

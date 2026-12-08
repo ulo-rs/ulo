@@ -57,7 +57,7 @@ const MAX_INCOMING: u32 = 268_435_455;
 /// in-flight bound, `Server::max_inflight`, refuses what it will not take. MQTT 5 reads an absent
 /// Receive Maximum as 65,535, but Mosquitto 2.0 then applies its own `max_inflight_messages`, 20
 /// unset, and holds the rest back, and what it holds back is dropped with the session when the
-/// instance leaves. The crate doc says why the link refuses rather than holds work at the broker.
+/// instance leaves. The crate root says why the link refuses rather than holds work at the broker.
 const RECEIVE_MAXIMUM: u16 = u16::MAX;
 
 /// The capacity of the server side's rumqttc request channel. A reply finding it full waits for
@@ -79,14 +79,31 @@ fn library_bound(within: Duration) -> u64 {
     within.as_secs().saturating_add(u64::from(within.subsec_nanos() > 0)).saturating_add(1)
 }
 
-/// The MQTT v5 link.
+/// The MQTT v5 link: an RPC [`Server`](ulo_rpc::Server) or [`RpcClient`](ulo_rpc::RpcClient) over
+/// an MQTT 5 broker, each pattern a topic.
+///
+/// Built with [`Mqtt::url`] and configured with the builder methods below. The crate root states
+/// how calls are delivered, what a caller sees when nothing handles a pattern, how a lost
+/// connection is handled, and what the broker needs.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_rpc_mqtt::{Mqtt, QoS};
+///
+/// let link = Mqtt::url("mqtts://billing:secret@broker:8883")
+///     .group("billing")
+///     .qos(QoS::ExactlyOnce)
+///     .connect_within(Duration::from_secs(10));
+/// # drop(link);
+/// ```
 ///
 /// The link's connections and tasks live on the tokio runtime it holds, the one current where it
 /// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
 /// be polled on any executor or on a plain thread: each connection's event loop runs there, and a
 /// publish, an unsubscribe or a disconnect reaches it through rumqttc's request channel. A link
-/// built outside a runtime and given none refuses in `usable`, so a client is refused where it
-/// takes the link and a server's `listen()` fails, and in `connect`.
+/// built outside a runtime and given none is refused where a client takes it
+/// ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers [`UnusableLink`](ulo_rpc::UnusableLink)),
+/// and fails a server's `bind`.
 ///
 /// A link dropped without `close`, as a server's is when its app drops before the close step,
 /// aborts its event loops, so its connections close, without the DISCONNECT `close` writes.
@@ -94,7 +111,7 @@ fn library_bound(within: Duration) -> u64 {
 /// A panic in one of the link's event loops ends a server as a transport failure, the app's
 /// shutdown outcome naming the link and the task and holding the panic redacted with the app's
 /// secrets; on a client it fails the calls waiting on the connection `Unavailable` holding the
-/// panic, and the next call connects again ([`TaskPanics`](ulo_rpc::link::TaskPanics)).
+/// panic, and the next call connects again.
 ///
 /// A server's `listen` and a client's connect wait for the broker at most
 /// [`connect_within`](Self::connect_within), 30 s unset, and a wait that runs out fails with
@@ -217,8 +234,27 @@ impl Drop for State {
 }
 
 impl Mqtt {
-    /// The link on `url`, `mqtt://host:1883` or `mqtts://host:8883`, parsed in `prepare` and
-    /// connected lazily.
+    /// The link on `url`: `mqtt://host:1883`, or `mqtts://host:8883` for TLS. `tcp://` reads as
+    /// `mqtt://` and `ssl://` as `mqtts://`; a url without a port takes 1883 or 8883 by its scheme,
+    /// and an IPv6 host is written in brackets. A user and password written before the host,
+    /// `mqtt://user:password@host`, are sent in the CONNECT as they are written, without
+    /// percent-decoding, so `%2F` reaches the broker as those three characters. The host part ends
+    /// at the first `/`, `?` or `#`, so a user or password holding one of them cannot be written
+    /// here: the url is read with no credentials and the text before that character as the host,
+    /// which usually fails to parse. A user cannot hold `:`; a password can hold `:` and `@`.
+    /// A path, query or fragment is ignored.
+    ///
+    /// Nothing is parsed or connected here. A server's `prepare` refuses a url that does not parse,
+    /// failing `bind`; a client meets it at each call, which fails `Unavailable`. The server side
+    /// connects at `bind`, the client side on its first call.
+    ///
+    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
+    /// it one with [`with_handle`](Self::with_handle).
+    ///
+    /// ```
+    /// let link = ulo_rpc_mqtt::Mqtt::url("mqtt://broker:1883");
+    /// # drop(link);
+    /// ```
     pub fn url(url: impl Into<String>) -> Self {
         Mqtt {
             url: url.into(),
@@ -290,28 +326,36 @@ impl Mqtt {
         panics
     }
 
-    /// The shared-subscription group server instances share, in place of the root module's full
-    /// type path.
+    /// The shared-subscription group server instances share, the `<group>` of
+    /// `$share/<group>/<pattern>`, in place of the application's root module's full type path.
+    /// Every instance of one service names the same group, and the broker hands each request on a
+    /// pattern to one member. A server's `prepare` refuses an empty name or one holding `/`, `+`
+    /// or `#`; in the default, each of those characters and whitespace is written `_`. A client
+    /// ignores it.
     pub fn group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
         self
     }
 
-    /// The QoS every publish and subscription uses: `AtLeastOnce` unset. At `AtMostOnce` a miss
-    /// has no signal and is the client's `Timeout`.
+    /// The QoS every publish and subscription uses, on both sides: [`QoS::AtLeastOnce`] unset. At
+    /// [`QoS::AtMostOnce`] a request nothing subscribes is not reported and the caller sees its own
+    /// `Timeout`; at the other two the broker's reason code 0x10 answers it `Unavailable` with
+    /// `reason: "no_destination"`.
     pub fn qos(mut self, qos: QoS) -> Self {
         self.qos = qos;
         self
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// How frames are encoded: [`Codec::Json`] unset, or [`Codec::Cbor`], which carries raw bytes
+    /// where JSON carries them as an array of numbers. A client and the servers it calls use the
+    /// same codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
     }
 
     /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built.
+    /// where it was built. A link built outside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
         self.runtime = Some(Tokio::from_handle(handle));
         self
@@ -350,15 +394,16 @@ impl Mqtt {
 
 const NO_RUNTIME: &str = "the MQTT link has no tokio runtime: build it inside one, or give it one with `.with_handle(..)`";
 
-/// An MQTT quality of service.
+/// The MQTT quality of service of every publish and subscription a link makes, set with
+/// [`Mqtt::qos`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QoS {
-    /// QoS 0: nothing is acknowledged, so a miss has no signal.
+    /// QoS 0: nothing is acknowledged, so a request nothing subscribes is not reported.
     AtMostOnce,
-    /// QoS 1, with PUBACK.
+    /// QoS 1: each publish is acknowledged with a PUBACK. The default.
     #[default]
     AtLeastOnce,
-    /// QoS 2, with PUBREC.
+    /// QoS 2: each publish is acknowledged with a PUBREC.
     ExactlyOnce,
 }
 
@@ -987,7 +1032,7 @@ impl Unsubscribing {
 
 /// A held call's reply path holds the table it is held in and the event loop's request channel,
 /// so a side dropped with calls held, its link dropped without `close`, would keep them after the
-/// link's drop has aborted the event loop (F429).
+/// link's drop has aborted the event loop.
 impl Drop for ServerSide {
     fn drop(&mut self) {
         self.calls.clear();
@@ -2152,7 +2197,7 @@ mod tests {
         assert!(!message.contains("hunter2"), "the url's password reached the report: {message}");
     }
 
-    /// Q22-P10: a server whose roots load panics fails `listen` with the panic as its `prepare`'s,
+    /// A server whose roots load panics fails `listen` with the panic as its `prepare`'s,
     /// so `ulo::is_panic` is true of the report, its text redacted: the url's password stripped
     /// and the app's registered secret replaced. Planted break: the panic kept as a refusal.
     #[tokio::test]
@@ -2169,7 +2214,7 @@ mod tests {
         assert!(ulo::is_panic(&BoxError::from(failed)), "the report does not hold the panic: {message}");
     }
 
-    /// Q22-P10: a client whose roots load panics fails every call `Unavailable` holding the panic,
+    /// A client whose roots load panics fails every call `Unavailable` holding the panic,
     /// not `Internal` with `reason: "misconfigured_link"`, so `ulo::is_panic` is true of the call's
     /// error, the url's password stripped from its text. Planted break: the panic kept as a
     /// refusal.
@@ -2185,8 +2230,8 @@ mod tests {
         }
     }
 
-    /// F414: a store that cannot be read refuses a server's bind in `prepare`, naming the store and
-    /// the cause, where the link before the fix panicked in `listen`, and the store is read once.
+    /// A store that cannot be read refuses a server's bind in `prepare`, naming the store and
+    /// the cause, rather than panicking in `listen`, and the store is read once.
     #[tokio::test]
     async fn a_store_that_cannot_be_read_refuses_the_server_s_bind() {
         let refused = refused_at_bind(link(unreadable::<0>)).await;
@@ -2197,9 +2242,9 @@ mod tests {
         assert_eq!(LOADS[0].load(Ordering::SeqCst), 1, "the server read the store other than once");
     }
 
-    /// F414: a store that cannot be read fails every client call `Internal` with
-    /// `reason: "misconfigured_link"`, naming the cause, where the link before the fix panicked in
-    /// each call, and the store is read once for both calls.
+    /// A store that cannot be read fails every client call `Internal` with
+    /// `reason: "misconfigured_link"`, naming the cause, rather than panicking in each call, and
+    /// the store is read once for both calls.
     #[tokio::test]
     async fn a_store_that_cannot_be_read_fails_every_call_misconfigured() {
         for (kind, reason, message) in refused_calls(link(unreadable::<1>)).await {
@@ -2209,9 +2254,8 @@ mod tests {
         assert_eq!(LOADS[1].load(Ordering::SeqCst), 1, "the client read the store other than once for two calls");
     }
 
-    /// F414: a store holding no root is refused as one that cannot be read, on both sides, where
-    /// the link before the fix connected with an empty trust store and failed every handshake
-    /// `Unavailable`.
+    /// A store holding no root is refused as one that cannot be read, on both sides: connecting
+    /// with an empty trust store would fail every handshake `Unavailable`.
     #[tokio::test]
     async fn a_store_holding_no_root_is_refused_as_misconfigured() {
         let refused = refused_at_bind(link(empty::<2>)).await;
@@ -2223,7 +2267,7 @@ mod tests {
         assert_eq!((LOADS[2].load(Ordering::SeqCst), LOADS[3].load(Ordering::SeqCst)), (1, 1), "a side read the store other than once");
     }
 
-    /// F429: a server's link dropped holding a call lets go of the table the call is held in,
+    /// A server's link dropped holding a call lets go of the table the call is held in,
     /// undrained and drained. The held call's reply path holds the table and the table holds the
     /// path; the link's drop aborts the event loop, so the connection closes whatever the table
     /// holds, and the conformance suite's test counts it, but the table and the request channel
@@ -2261,7 +2305,7 @@ mod tests {
         }
     }
 
-    /// F663: an abort takes effect only once the task's current poll ends, so the event loop of a
+    /// An abort takes effect only once the task's current poll ends, so the event loop of a
     /// `connect` dropped while that poll reads the CONNACK would go on, in the same poll, to queue
     /// and write the SUBSCRIBE. The loop is held between the CONNACK and its subscriptions, its
     /// thread blocked so the poll stays running, while the `connect` is dropped.
@@ -2274,7 +2318,7 @@ mod tests {
         dropped_mid_poll(broker, held, connecting, "connect").await;
     }
 
-    /// F663: as [`a_connect_dropped_while_its_loop_reads_the_connack_subscribes_nothing`], for a
+    /// As [`a_connect_dropped_while_its_loop_reads_the_connack_subscribes_nothing`], for a
     /// server's `listen`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_listen_dropped_while_its_loop_reads_the_connack_subscribes_nothing() {
@@ -2462,7 +2506,7 @@ mod tests {
         assert!(link.close().now_or_never().is_none(), "the close ended though its event loop never ran");
     }
 
-    /// H1: a server's `close`, in its first poll, queues the `unavailable` with the shutdown
+    /// A server's `close`, in its first poll, queues the `unavailable` with the shutdown
     /// phrase for every held call no terminal frame was queued for, then the DISCONNECT, and
     /// drops what a call sends after it. An answered call gets nothing more, and a stream gets its
     /// items, then the `unavailable`. The answers of different calls come in no promised order.
@@ -2497,7 +2541,7 @@ mod tests {
         assert!(late_end.is_err(), "a stream's end sent after the close was taken");
     }
 
-    /// H1: a reply's place against the DISCONNECT is fixed when its send is called. Its future,
+    /// A reply's place against the DISCONNECT is fixed when its send is called. Its future,
     /// first polled after `close` queued the DISCONNECT, answers the reply sent, and `close`
     /// writes the call nothing more.
     #[tokio::test]
@@ -2524,7 +2568,7 @@ mod tests {
         taken
     }
 
-    /// H1, I1: a reply finding the request channel full waits for room in its future, the lock
+    /// A reply finding the request channel full waits for room in its future, the lock
     /// let go, and is queued once the event loop takes what is ahead of it, in order; a stream
     /// longer than the channel is paced rather than cut. The call it belongs to stays held while
     /// its frame waits.
@@ -2551,7 +2595,7 @@ mod tests {
         assert!(side.calls.get("c.1").is_some(), "a stream whose items were all queued is no longer held");
     }
 
-    /// I1: a reply waiting for room when `close` runs never reaches the channel: retried under the
+    /// A reply waiting for room when `close` runs never reaches the channel: retried under the
     /// lock once there is room, it finds the replies closed and is dropped. `close`'s own answer
     /// for the call, which the full channel refused in `close`'s first poll, waits for room and is
     /// queued ahead of the DISCONNECT, so the caller reads exactly one terminal frame.
@@ -2584,7 +2628,7 @@ mod tests {
         assert_eq!(taken, expected, "what the channel took: the items queued before the close, its one answer, the DISCONNECT");
     }
 
-    /// I1: a terminal frame that waited for room ends its call once queued, so `close` writes the
+    /// A terminal frame that waited for room ends its call once queued, so `close` writes the
     /// call nothing more.
     #[tokio::test]
     async fn a_terminal_frame_queued_after_waiting_ends_its_call() {
@@ -2622,7 +2666,7 @@ mod tests {
         assert!(side.calls.get("g.1").is_none(), "the call whose reply failed is still held");
     }
 
-    /// I4: a refusal of a request that arrived after the inbound stream ended is queued under the
+    /// A refusal of a request that arrived after the inbound stream ended is queued under the
     /// lock `close` takes: one issued before `close` is written ahead of the DISCONNECT, and one
     /// issued after it is not queued at all, MQTT allowing no packet after the DISCONNECT.
     #[tokio::test]
@@ -2638,7 +2682,7 @@ mod tests {
         );
     }
 
-    /// J7: a reply waiting for room makes and enables its wait before each attempt, so room made
+    /// A reply waiting for room makes and enables its wait before each attempt, so room made
     /// between a failed attempt and the wait wakes it. A gate run there takes what the channel
     /// holds and wakes the waiters, once; a wait made after the attempt misses that wake, and the
     /// send waits for one that never comes.
@@ -2839,7 +2883,7 @@ mod tests {
             }
         }
 
-        /// F414: connecting over `mqtts://` does not stall the thread polling the connect, the
+        /// Connecting over `mqtts://` does not stall the thread polling the connect, the
         /// suite's `connecting_does_not_stall_the_thread` against [`TlsMosquitto`] with a bound of
         /// [`STALL`], each link's roots blocking twice the bound while they load. Each link loads
         /// them once, the server's and each of the scenario's three clients'.

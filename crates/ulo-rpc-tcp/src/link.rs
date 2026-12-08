@@ -296,7 +296,7 @@ mod tests {
         tcp
     }
 
-    /// F416: each connect looks the name up again, so a connect made after the name's address
+    /// Each connect looks the name up again, so a connect made after the name's address
     /// changed reaches the new one. The lookup answers the first listener, then the second.
     #[tokio::test(flavor = "multi_thread")]
     async fn each_connect_resolves_the_name_again() {
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2, "the lookups two connects made");
     }
 
-    /// F416: a connect tries each address the name resolves to, in order, until one connects.
+    /// A connect tries each address the name resolves to, in order, until one connects.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connect_tries_each_address_until_one_connects() {
         let closed = ulo_conformance_support::relay::refusing_addr();
@@ -330,7 +330,7 @@ mod tests {
         accepted(&live, "the second address").await;
     }
 
-    /// F416: the lookup runs as the runtime's blocking work, off the thread polling the connect. On a
+    /// The lookup runs as the runtime's blocking work, off the thread polling the connect. On a
     /// current-thread runtime the lookup waits for a release that a task on that thread sends, which
     /// it can send only while the connect leaves the thread free.
     #[tokio::test(flavor = "current_thread")]
@@ -355,7 +355,7 @@ mod tests {
         releasing.await.expect("the releasing task ends");
     }
 
-    /// F416: a link whose runtime has shut down runs no lookup, and its connect fails as
+    /// A link whose runtime has shut down runs no lookup, and its connect fails as
     /// `RuntimeShutDown`, as every other refusal of that runtime does, not as an unresolved name.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lookup_its_runtime_refuses_is_runtime_shut_down() {

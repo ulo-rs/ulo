@@ -1,19 +1,17 @@
-//! The enhancer pipeline in the core (DESIGN section 7), run through `dispatch` over mounted
-//! handlers of the fixture transports in `common::pipeline`.
+//! The enhancer pipeline in the core, run through `dispatch` over mounted handlers of the fixture
+//! transports in `common::pipeline`.
 //!
-//! Capabilities pinned: 24 (an enhancer declared by type takes the scope its type declares, a
-//! singleton or one per execution, and reads what the container holds), 26 (declared by type, by
-//! value and by closure; the stack order global, controller, method in written order; a closure's
-//! scope follows the `Auto` rule and an explicit scope overrides it), 27 (each guard is built only
-//! once the one before it admits, nothing below the guards before all admit), and the run-time
-//! rows of section 3 of the plan: a guard's refusal reaches the error handlers as `GuardRejected`,
-//! a panic is caught at its stage as `PanicRecovered` (a panicking closure counts as the stage of the
-//! enhancer it builds), and `is_panic` reads both shapes.
-//! Error handlers run method, controller, global, each tier last declared first, and the first
-//! `Ok` claims (DESIGN 7, step 4). A controller-level value is built once and shared by every
-//! handler of the controller (transports DESIGN X2).
+//! Pinned here: an enhancer declared by type takes the scope its type declares, a singleton or one
+//! per execution, and reads what the container holds. Enhancers are declared by type, by value and
+//! by closure; they stack global, controller, method, in written order; a closure's scope follows
+//! the `Auto` rule and an explicit scope overrides it. Each guard is built only once the one before
+//! it admits, and nothing below the guards before all admit. A guard's refusal reaches the error
+//! handlers as `GuardRejected`, a panic is caught at its stage as `PanicRecovered` (a panicking
+//! closure counts as the stage of the enhancer it builds), and `is_panic` reads both shapes. Error
+//! handlers run method, controller, global, each tier last declared first, and the first `Ok`
+//! claims. A controller-level value is built once and shared by every handler of the controller.
 //!
-//! The role-key rows (25, 28, 29) are in `enhancer_roles.rs`.
+//! Role keys are in `enhancer_roles.rs`.
 
 #[macro_use]
 mod common;

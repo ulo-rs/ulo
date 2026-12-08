@@ -1,5 +1,5 @@
 //! A `value = expr` written on a `#[handlers]` impl is built once for the whole impl and shared by
-//! every handler on it (transports DESIGN X2); written on a method it is that handler's alone.
+//! every handler on it; written on a method it is that handler's alone.
 //!
 //! Each guard instance takes an id from a counter when its `new` runs and records `(id, n)` when
 //! it admits a call, `n` being how many calls that instance has admitted. One shared instance

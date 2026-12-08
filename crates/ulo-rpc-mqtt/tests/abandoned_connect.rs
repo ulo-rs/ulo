@@ -1,5 +1,5 @@
-//! F369: a `connect` or a `listen` dropped while the broker has not yet answered takes its event
-//! loop with it, and so does one its `connect_within` cuts short (F642). The broker here is a
+//! A `connect` or a `listen` dropped while the broker has not yet answered takes its event
+//! loop with it, and so does one its `connect_within` cuts short. The broker here is a
 //! socket that reads the CONNECT, waits for the drop or the cut, then answers CONNACK: a loop left
 //! running would go on to SUBSCRIBE, and an ended one has closed the connection.
 //!

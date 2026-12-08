@@ -12,6 +12,7 @@ use crate::derives::Refusal;
 use crate::enhancers::{Allow, Pass, Relay, Tag};
 use crate::lints::{self, Number};
 
+/// The `lints.v1.Lints` service.
 #[controller]
 pub struct LintsService;
 

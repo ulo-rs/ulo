@@ -1,8 +1,20 @@
-//! The frozen, validated result of registering every module (§2, §10.1).
+//! The frozen, validated result of registering every module.
 //!
-//! `wire()` registers the root and everything it imports, freezes the records into a `Graph`,
-//! and runs the six checks of §10.1, collecting every error. Nothing is built and nothing does
-//! I/O. A `Graph` is immutable once frozen; `load` builds an extended copy and swaps it in.
+//! `wire()` registers the root and everything it imports (`register`), freezes the records into
+//! a `Graph` (`wire::freeze`), and runs six checks over it, collecting every error (`wire`). Each
+//! check is a numbered step, and the report lists errors in step order:
+//!
+//! 1. modules: self-imports, settings, nested keys, exports and re-exports (`wire`, `cycles`);
+//! 2. bindings: duplicates, kind mixes, controllers bound as providers, aliases, readiness
+//!    checks, inputs, `try_value` failures and test overrides (`wire`, `scopes`);
+//! 3. dependencies: every injection point resolved against its module's visibility table
+//!    (`visibility`);
+//! 4. dependency cycles (`cycles`);
+//! 5. scopes: what needs an execution, and where that is refused (`scopes`);
+//! 6. environment: bounds and waits that need a `Timer` (`wire`).
+//!
+//! Nothing is built and nothing does I/O. A `Graph` is immutable once frozen; `load` builds an
+//! extended copy and swaps it in. `order` computes the connect order the lifecycle walks.
 
 pub(crate) mod cycles;
 pub(crate) mod order;
@@ -96,7 +108,7 @@ pub(crate) struct FrozenBinding {
     /// The record as registered; `record.keys()` yields the qualified keys.
     pub(crate) record: BindingRecord,
     pub(crate) role: Role,
-    /// Decided by the scope pass (§6.2).
+    /// Decided by the scope pass, `scopes::needs_execution`.
     pub(crate) effective: Effective,
     pub(crate) needs_execution: bool,
     /// One per dependency read, resolved against the origin module's visibility by step 3. A
@@ -107,7 +119,7 @@ pub(crate) struct FrozenBinding {
 }
 
 /// What `Auto` resolves against: a provider is a singleton; a controller or an enhancer is
-/// inferred (§3.3).
+/// a singleton unless it needs an execution, and per-execution then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
     Provider,
@@ -169,7 +181,8 @@ pub(crate) enum Visible {
 #[derive(Clone)]
 pub(crate) struct InputDecl {
     pub(crate) key: Key,
-    /// Every transport that seeds the key, the declaring one first, each once (X19).
+    /// Every transport that seeds the key, the declaring one first, each once. A transport's
+    /// `also_seeded_by` adds the others.
     pub(crate) seeders: Vec<TypeName>,
     pub(crate) origin: InputOrigin,
 }
@@ -204,10 +217,6 @@ impl Graph {
         }
     }
 
-    /// The one registered module of type `ty` (the type a module's identity names) and
-    /// qualifier: `LookupError::AmbiguousModule` over several configurations, `NotFound` with
-    /// `LookupKind::Module` over none. `None` matches every instance of the type, keyed or not,
-    /// so a type imported bare and keyed, or under two keys, is ambiguous without a qualifier.
     /// The module registered under `identity`; `NotFound` naming its type and qualifier otherwise.
     pub(crate) fn module_of(&self, identity: &ModuleIdentity) -> Result<ModuleId, LookupError> {
         if let Some(&id) = self.by_identity.get(identity) {
@@ -220,6 +229,10 @@ impl Graph {
         })
     }
 
+    /// The one registered module of type `ty` (the type a module's identity names) and
+    /// qualifier: `LookupError::AmbiguousModule` over several configurations, `NotFound` with
+    /// `LookupKind::Module` over none. `None` matches every instance of the type, keyed or not,
+    /// so a type imported bare and keyed, or under two keys, is ambiguous without a qualifier.
     pub(crate) fn find_module(&self, ty: TypeId, type_name: &'static str, qualifier: Option<Qualifier>) -> Result<ModuleId, LookupError> {
         let found: Vec<&FrozenModule> = self
             .modules
@@ -403,7 +416,7 @@ pub(in crate::graph) fn record_key(record: &BindingRecord) -> Key {
 }
 
 /// An export key as it leaves a module: an unqualified key leaving a keyed module becomes
-/// `T @ Q`; anything else leaves as written (§8.3).
+/// `T @ Q`; anything else leaves as written.
 pub(in crate::graph) fn boundary_key(keyed: Option<Qualifier>, key: Key) -> Key {
     match keyed {
         Some(q) if key.is_unqualified() => key.with_qualifier(q.id, q.name),

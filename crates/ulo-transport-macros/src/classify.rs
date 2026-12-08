@@ -1,3 +1,5 @@
+//! `#[derive(Classify)]`: the kind words and the impl they expand to.
+
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::{Data, DeriveInput, Ident};

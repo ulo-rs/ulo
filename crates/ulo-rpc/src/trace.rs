@@ -1,4 +1,4 @@
-//! W3C Trace Context on an RPC call (integrations §6.2, §6.3, I6, I8, I9): extracted from the
+//! W3C Trace Context on an RPC call: extracted from the
 //! frame's `h`, or the broker's own headers, before the execution opens, an event through the same
 //! path as a request; injected into an outgoing frame's headers by the client on every shape,
 //! events included. The client's refusal of a caller's `traceparent`, and of its `tracestate` beside
@@ -17,7 +17,7 @@ const TRACESTATE: &str = "tracestate";
 
 /// The context `headers`' `traceparent` and `tracestate` carry, every value under each name,
 /// through `TraceContext::extract`; `None` when there is none to continue, which never fails the
-/// call (H4).
+/// call.
 ///
 /// The names are matched without regard to case, as W3C Trace Context matches them: a broker's
 /// headers keep the case a producer wrote, and a `Traceparent` beside a `traceparent` is two fields,
@@ -37,7 +37,7 @@ fn values<'a>(headers: &'a CallHeaders, name: &'static str) -> impl Iterator<Ite
 /// its place.
 ///
 /// A caller's `tracestate` off the grammar is dropped, logged at `warn`, and the context's list is
-/// written alone: §3.3 discards an invalid list whole, and a bad list never affects `traceparent`.
+/// written alone: W3C Trace Context §3.3 discards an invalid list whole, and a bad list never affects `traceparent`.
 pub(crate) fn inject(headers: &mut CallHeaders, context: &TraceContext) {
     let tracestate = match context.origin() {
         TraceOrigin::Received => context.tracestate(),

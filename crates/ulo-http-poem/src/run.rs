@@ -15,6 +15,12 @@ use crate::Handle;
 ///
 /// The bounds are the ones poem puts on `run_with_graceful_shutdown`, with the endpoint `Send`
 /// since the host's future is.
+///
+/// # Errors
+///
+/// Without serving, after closing the app, when `handle` already has a host future or its
+/// embedding is closed or dropped. Otherwise what `app.serve(signal)` answers: a shutdown that
+/// recorded failures, a host server that ended before the shutdown began among them.
 pub async fn run<L, A, E>(
     app: App<Bound>,
     handle: &Handle,

@@ -2,6 +2,8 @@
 //! them, so CI's `cargo clippy -p ulo-macro-lints --all-targets --no-deps -- -D warnings` fails on
 //! the first lint generated code trips. Nothing here runs: each item exists to be expanded, and
 //! the hand-written bodies are as small as the macros allow, so a warning names generated code.
+//! The crate is never published and nothing depends on it. It holds the expansions apart from any
+//! framework crate, so the clippy run reports the generated code alone.
 //!
 //! Each transport's handlers cover the forms its attribute expands differently: sync and `async`,
 //! a plain value, a `Result` and a stream, the body-consuming parameters, `self: Arc<Self>`, the

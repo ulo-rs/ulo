@@ -25,7 +25,7 @@ struct Query {
 }
 
 /// The store's `close` closes the client: a query through the client the module bound, kept past
-/// the app's close, fails, where the same query succeeded before it (F439). A host declared
+/// the app's close, fails, where the same query succeeded before it. A host declared
 /// without `close`, as Redis's `ConnectionManager` has none, skips it. Planted break: a `close`
 /// that does nothing.
 pub async fn refuses_queries_after_close<H: Host>() {

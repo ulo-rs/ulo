@@ -21,9 +21,10 @@ pub(crate) enum Kind {
 }
 
 /// One RPC handler: the value a controller's [`mount`](ulo::Handlers::mount) passes to
-/// [`HandlerSpec::new`](ulo::HandlerSpec::new), which the server reads back when it prepares.
-/// `#[ulo_rpc::message]` and `#[ulo_rpc::event]` build this value, and a controller written
-/// without them builds it by hand.
+/// [`HandlerSpec::new`](ulo::HandlerSpec::new), which the [`Server`](crate::Server) reads back when
+/// it prepares. [`#[message]`](crate::message) and [`#[event]`](crate::event) build this value; a
+/// controller written without them builds it by hand with [`message`](Self::message) or
+/// [`event`](Self::event).
 ///
 /// The pattern is the spec's [`route`](ulo::HandlerSpec::route) and the call shape the spec's
 /// [`shape`](ulo::HandlerSpec::shape), `Unary` unless set, which a handler reading an
@@ -49,8 +50,9 @@ pub(crate) enum Kind {
 /// shape on the spec, set from an `Inbound<T>` parameter and a stream reply, and the payload kind
 /// through [`payload`](Self::payload), set from a `Payload<Bytes>` or an `Inbound<Bytes>`, and the
 /// reply's through [`reply_payload`](Self::reply_payload), set from a return type of `Bytes`. A shape
-/// that does not match the reply is refused per call rather than at compile time. The costs every
-/// transport shares are on [`HandlerSpec`](ulo::HandlerSpec).
+/// that does not match the reply is refused per call rather than at compile time. The checks a
+/// hand-written handler gives up on every transport are listed on
+/// [`HandlerSpec`](ulo::HandlerSpec).
 ///
 /// ```
 /// use ulo::scope::Auto;

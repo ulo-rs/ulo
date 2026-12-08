@@ -1,4 +1,5 @@
-//! Declarative, opt-in validation through the parameter type (transports DESIGN §2.2).
+//! Declarative, opt-in validation through the parameter type: [`Validate`], and [`Valid`], the
+//! extractor that applies it.
 
 use std::any::type_name;
 use std::future::Future;
@@ -15,8 +16,31 @@ use crate::extract::{ExtractError, FromCall, ParamNotes};
 ///
 /// A transport implements it for its wrapping extractors by delegating to the value inside, as
 /// `ulo-http` does for `Json<T>`, `Form<T>`, `Query<T>` and `Path<T>`, so `Valid<Json<NewUser>>`
-/// checks the `NewUser`.
+/// checks the `NewUser`. A type whose rules the derive cannot spell implements it by hand.
+///
+/// ```
+/// use ulo_transport::{FieldViolation, Validate};
+///
+/// #[derive(Validate)]
+/// struct NewUser {
+///     #[validate(length(min = 1, max = 64))]
+///     name: String,
+///     #[validate(email)]
+///     email: String,
+///     #[validate(range(min = 13))]
+///     age: u32,
+/// }
+///
+/// let user = NewUser { name: String::new(), email: "ada@example.com".into(), age: 9 };
+/// let violations = user.validate().unwrap_err();
+/// assert_eq!(violations, [
+///     FieldViolation::new("name", "length must be between 1 and 64"),
+///     FieldViolation::new("age", "must be at least 13"),
+/// ]);
+/// ```
 pub trait Validate {
+    /// Checks every rule, `Ok(())` when all pass and otherwise one [`FieldViolation`] per
+    /// failing rule, in field order.
     fn validate(&self) -> Result<(), Vec<FieldViolation>>;
 }
 
@@ -25,10 +49,13 @@ pub trait Validate {
 /// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is.
 ///
 /// `Invalid`'s `param` is `P`'s type name without its path or generic arguments, `"Json"` for
-/// `Valid<Json<NewUser>>`; each violation names the field that failed.
+/// `Valid<Json<NewUser>>`; each violation names the field that failed. A handler names it as a
+/// parameter, `Valid(Json(user)): Valid<Json<NewUser>>`, and the transport's attribute does the
+/// rest; it derefs to `P`.
 pub struct Valid<P>(pub P);
 
 impl<P> Valid<P> {
+    /// The validated extractor.
     pub fn into_inner(self) -> P {
         self.0
     }
@@ -87,9 +114,9 @@ fn outer_name(full: &'static str) -> &'static str {
     }
 }
 
-/// Rules written for the `validator` crate, read as [`FieldViolation`]s. The bridge is this one
-/// function: a type validated by `validator` implements [`Validate`](crate::Validate) by calling
-/// it.
+/// Rules written for the `validator` crate, read as [`FieldViolation`]s, behind the `validator`
+/// cargo feature. The bridge is this one function: a type validated by `validator` implements
+/// [`Validate`] by calling it.
 ///
 /// ```
 /// # use ulo_transport::{validator_bridge, FieldViolation};

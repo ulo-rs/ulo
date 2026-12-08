@@ -1,4 +1,4 @@
-//! Clean end versus cut off (transports DESIGN §2.6, X5).
+//! [`Tracked`]: whether a streamed reply ended cleanly or was cut off.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -17,6 +17,21 @@ pin_project! {
     /// reason. A transport drops the wrapper once it has finished writing the stream's end, the
     /// terminating chunk, `END_STREAM`, an `end` frame or a `complete` envelope, so a stream whose
     /// end never reached the wire reports as cut off.
+    ///
+    /// ```
+    /// use futures_util::stream::{self, StreamExt};
+    /// use ulo::ExecutionRef;
+    /// use ulo_transport::Tracked;
+    ///
+    /// async fn write_reply(exec: ExecutionRef) {
+    ///     let mut reply = Tracked::new(stream::iter([1, 2, 3]), exec);
+    ///     while let Some(item) = reply.next().await {
+    ///         let _ = item; // write the item
+    ///     }
+    ///     // write the stream's end, then drop the wrapper: reported `Completed`.
+    ///     drop(reply);
+    /// }
+    /// ```
     pub struct Tracked<S> {
         #[pin]
         inner: S,
@@ -38,6 +53,7 @@ pin_project! {
 }
 
 impl<S> Tracked<S> {
+    /// `inner`, reporting its end to `exec` when the wrapper drops.
     pub fn new(inner: S, exec: ExecutionRef) -> Self {
         Tracked { inner, exec, ended: false }
     }

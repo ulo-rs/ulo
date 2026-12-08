@@ -264,7 +264,7 @@ mod tests {
         tcp
     }
 
-    /// F416: each connect looks the name up again on the runtime the client hands it, so a
+    /// Each connect looks the name up again on the runtime the client hands it, so a
     /// connect made after the name's address changed reaches the new one.
     #[test]
     fn each_connect_resolves_the_name_again() {
@@ -289,7 +289,7 @@ mod tests {
         });
     }
 
-    /// F416: a connect tries each address the name resolves to, in order, until one connects.
+    /// A connect tries each address the name resolves to, in order, until one connects.
     #[test]
     fn a_connect_tries_each_address_until_one_connects() {
         OnSmol::block_on(async {
@@ -303,7 +303,7 @@ mod tests {
         });
     }
 
-    /// F416: the lookup runs as the runtime's blocking work, off every thread running its
+    /// The lookup runs as the runtime's blocking work, off every thread running its
     /// executor. With the test's thread the executor's only one, the lookup waits for a release
     /// that a task on that executor sends, which it can send only while the connect leaves the
     /// thread free.

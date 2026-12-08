@@ -3,17 +3,24 @@ use ulo::Secret;
 use ulo_config::Problems;
 use ulo_db_sqlx::{Engine, validate_url};
 
-/// SeaORM options. `Debug` prints the URL redacted, and no `ConnectOptions` value is formatted.
+/// The options of [`SeaOrm`](crate::SeaOrm). `Debug` prints the URL redacted, and no
+/// `ConnectOptions` value is formatted.
+///
+/// `validate` refuses a scheme other than `postgres`, `postgresql`, `mysql` or `sqlite`, one whose
+/// engine feature is off, a URL SQLx's parser refuses, a `max_connections` of 0, a
+/// `min_connections` above a `max_connections` that is set, and an `acquire_timeout_secs` of 0.
 ///
 /// A pool of `max_connections` at 1 cannot run migrations on Postgres or MySQL: the migration lock
 /// holds one pooled connection while the migrator takes another.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct SeaOrmOptions {
-    /// A `postgres://`, `mysql://` or `sqlite:` URL.
+    /// A `postgres://`, `postgresql://`, `mysql://` or `sqlite:` URL, compared without regard to
+    /// case. Its password is registered as a secret.
     pub url: Secret<String>,
     /// On SQLite, 1 when unset, as SeaORM's own SQLite connector defaults it; on the other engines
     /// SQLx's 10.
     pub max_connections: Option<u32>,
+    /// Connections the pool keeps open, filled in the background. Unset, SQLx's 0.
     pub min_connections: Option<u32>,
     /// The wait for a pooled connection. Unset, SQLite's pool waits 5 s as `ulo-db-sqlx`'s pools do;
     /// Postgres and MySQL keep SQLx's 30 s default.

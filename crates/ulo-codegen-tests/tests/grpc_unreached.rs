@@ -1,6 +1,6 @@
 //! A scope of a `PreDispatch<Grpc>` entry that covers no method of the service table is refused by
 //! `listen()`, as it is on HTTP: per scope, with exclusions taken out first, naming the line that
-//! wrote the entry. The check runs once in the shared stage for both transports (X23).
+//! wrote the entry. The check runs once in the shared stage for both transports.
 
 mod support;
 mod wire;

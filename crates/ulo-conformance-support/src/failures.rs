@@ -1,7 +1,7 @@
 //! Startup failures written to files: a scenario whose environment did not start fails through
-//! [`startup_failed!`](macro@crate::startup_failed), which writes the message, with its full error chain,
-//! to a file of its own before panicking with it, so the cause survives a runner that keeps only
-//! part of the test output. CI uploads the directory when a job fails.
+//! [`startup_failed!`](macro@crate::startup_failed), which writes the message, with its full error
+//! chain, to a file of its own before panicking with it, so the cause survives a runner that keeps
+//! only part of the test output. A CI job can upload [`failures_dir`] when it fails.
 
 use std::fs;
 use std::io;
@@ -36,6 +36,11 @@ fn target_dir(binary: &Path) -> PathBuf {
 
 /// The function [`startup_failed!`](macro@crate::startup_failed) expands to: writes `message`
 /// under [`failures_dir`], then panics with it and the file's path, at the caller's location.
+///
+/// # Panics
+///
+/// Always. When the file cannot be written, the panic carries the message and why it was not
+/// written.
 #[track_caller]
 pub fn startup_failed(message: String) -> ! {
     match write(&message) {

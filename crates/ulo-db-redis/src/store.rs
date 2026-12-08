@@ -16,10 +16,10 @@ use crate::options::RedisOptions;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The manager's own reconnect attempts per command, `set_number_of_retries`, switched off so that
-/// `.ready` is the one retry policy (DESIGN decision 48). It governs every reconnect, not only the
-/// first connection (PROBES_db.md sections 9 and 9.1): a wrong password fails in 2 ms instead of
-/// 1.2 s at 3 and 9.5 s at 6. Recovery from an outage takes the same time at every setting, so the
+/// `.ready` is the one retry policy. It governs every reconnect, not only the first connection: a
+/// wrong password fails in 2 ms instead of 1.2 s at 3 and 9.5 s at 6. Recovery from an outage takes the same time at every setting, so the
 /// retries buy a command nothing but a longer wait before it fails.
+// DESIGN decision 48; the timings are from PROBES_db.md sections 9 and 9.1.
 const RECONNECT_RETRIES: usize = 0;
 
 /// Set once the process's runtime-preference step has run.
@@ -55,7 +55,8 @@ fn classify(error: RedisError) -> BoxError {
     }
 }
 
-/// The Redis store.
+/// The Redis store; the client is redis-rs's `ConnectionManager`, configured by
+/// [`RedisOptions`].
 ///
 /// `create` builds the manager without connecting; the first command, which is the first ping under
 /// `.ready` or under `.lazy()`, makes the connection. `.ready` is therefore the retry loop.

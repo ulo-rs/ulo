@@ -1,4 +1,4 @@
-//! `GraphqlModule` and its configuration.
+//! [`GraphqlModule`] and its configuration, [`GraphqlConfig`].
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -18,10 +18,13 @@ use crate::controller::{EndpointSettings, GraphqlEndpoint};
 /// a second schema with no GraphQL rule added.
 ///
 /// The module registers the endpoint, and with `GraphqlConfig::subscriptions` (the default
-/// `subscriptions` feature) the graphql-transport-ws gateway, as its own controllers, so the engine binding has to be visible
-/// from it. [`GraphqlConfig::engine_from`] names the module that binds and exports the engine, and
-/// this module imports it; the module that imports this one is not visible from it. The gateway
-/// also needs `WsModule` imported once by the application.
+/// `subscriptions` feature) the graphql-transport-ws gateway, as its own controllers, so the
+/// engine binding has to be visible from it. [`GraphqlConfig::engine_from`] names the module that
+/// binds and exports the engine, and this module imports it; the module that imports this one is
+/// not visible from it. The gateway also needs `WsModule` imported once by the application.
+///
+/// With `ulo-graphql-async-graphql` as the engine (the crate documentation has a compiled example
+/// with an engine of the application's own):
 ///
 /// ```ignore
 /// # // reason: names an engine adapter crate (ulo-graphql-async-graphql) this crate does not depend on
@@ -45,6 +48,7 @@ pub struct GraphqlModule<Q = ()> {
 }
 
 impl<Q: Send + Sync + 'static> GraphqlModule<Q> {
+    /// The module serving `config`. Import it once per endpoint.
     pub fn for_root(config: GraphqlConfig<Q>) -> Self {
         GraphqlModule { config }
     }
@@ -107,7 +111,12 @@ impl<Q> Hash for GraphqlModule<Q> {
     }
 }
 
-/// Where the endpoint is served and what it offers.
+/// Where the endpoint is served and what it offers, built from [`GraphqlConfig::at`]. `Q` is the
+/// qualifier of the engine binding, `()` for the unqualified `dyn Engine`.
+///
+/// Paths are read with one leading `/` and no trailing one, so `graphql/` serves `/graphql`.
+/// Equal configurations are one module, imported once however many times the application names
+/// it.
 pub struct GraphqlConfig<Q = ()> {
     pub(crate) path: Cow<'static, str>,
     pub(crate) subscriptions: Option<Cow<'static, str>>,
@@ -140,7 +149,8 @@ impl Module for EngineModule {
 }
 
 impl GraphqlConfig {
-    /// The endpoint at `path`, the engine bound unqualified, the playground on in debug builds.
+    /// The endpoint at `path`, the engine bound unqualified, the playground on in debug builds, no
+    /// subscriptions.
     pub fn at(path: impl Into<Cow<'static, str>>) -> Self {
         GraphqlConfig {
             path: path.into(),
@@ -164,8 +174,10 @@ impl<Q> GraphqlConfig<Q> {
         self
     }
 
-    /// Serves the engine's playground on a GET with `Accept: text/html` and no `query`:
-    /// `cfg!(debug_assertions)` unset.
+    /// Serves the engine's playground on a GET whose `Accept` names `text/html` and which carries
+    /// no `query` parameter. Unset, the playground is on in debug builds
+    /// (`cfg!(debug_assertions)`) and off in release builds. An engine with no page answers such a
+    /// GET as any other.
     pub fn playground(mut self, enabled: bool) -> Self {
         self.playground = enabled;
         self
@@ -182,7 +194,8 @@ impl<Q> GraphqlConfig<Q> {
         self
     }
 
-    /// Serves the engine bound as `dyn Engine @ E`.
+    /// Serves the engine bound as `dyn Engine @ E`, for a second schema beside the unqualified
+    /// one: `GraphqlConfig::at("/admin/graphql").engine::<Admin>()`.
     pub fn engine<E: 'static>(self) -> GraphqlConfig<E> {
         GraphqlConfig {
             path: self.path,

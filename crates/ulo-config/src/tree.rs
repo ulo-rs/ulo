@@ -1,7 +1,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-/// Where a value came from, carried by every leaf of the tree.
+/// Where a value came from, carried by every leaf of the tree and by a [`Problem`](crate::Problem)
+/// about a supplied value.
+///
+/// It renders as `config/app.toml:3:9`, `variable APP_HTTP__PORT`, `value set for http.port` or
+/// `default`. The variants are `#[non_exhaustive]`, so code outside the crate builds one with
+/// [`file`](Self::file), [`variable`](Self::variable) or [`explicit`](Self::explicit), and a
+/// `match` on it carries a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
@@ -9,26 +15,43 @@ pub enum Origin {
     /// failure of the file as a whole carries neither: a zero line or column is "not known" and is
     /// left out of the rendering.
     #[non_exhaustive]
-    File { path: Arc<str>, line: u32, column: u32 },
+    File {
+        /// The path as the source was given it, not canonicalised.
+        path: Arc<str>,
+        /// 1-based; 0 when not known.
+        line: u32,
+        /// 1-based, counted in characters; 0 when not known.
+        column: u32,
+    },
     /// An environment variable, by name.
     #[non_exhaustive]
-    Variable { name: String },
-    /// A value set in code through `Values`, by key.
+    Variable {
+        /// The variable's full name, prefix included: `APP_HTTP__PORT`.
+        name: String,
+    },
+    /// A value set in code through [`Values`](crate::Values), by key.
     #[non_exhaustive]
-    Explicit { key: String },
-    /// The type's `Default`.
+    Explicit {
+        /// The path as written in [`Values::set`](crate::Values::set).
+        key: String,
+    },
+    /// The type's `Default`, through [`Defaults::of`](crate::Defaults::of).
     Default,
 }
 
 impl Origin {
+    /// A file origin; `line` and `column` are 1-based. A `line` of 0 renders the path alone, and
+    /// a `column` of 0 renders `path:line`.
     pub fn file(path: impl Into<Arc<str>>, line: u32, column: u32) -> Self {
         Origin::File { path: path.into(), line, column }
     }
 
+    /// An environment-variable origin, by the variable's full name.
     pub fn variable(name: impl Into<String>) -> Self {
         Origin::Variable { name: name.into() }
     }
 
+    /// The origin of a value set in code at `key`.
     pub fn explicit(key: impl Into<String>) -> Self {
         Origin::Explicit { key: key.into() }
     }
@@ -69,6 +92,9 @@ pub(crate) enum Value {
 }
 
 /// The merged value tree. Its `Debug` prints no value, since a leaf may be a secret.
+///
+/// `pub` in a private module: it is reachable only inside the crate, as the field of a
+/// [`Layer`](crate::Layer) and of the loaded `Config`.
 #[derive(Default)]
 pub struct Tree {
     pub(crate) root: Option<Node>,

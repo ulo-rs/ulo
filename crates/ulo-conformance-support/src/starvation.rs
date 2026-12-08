@@ -1,6 +1,6 @@
-//! The test shape every starvation case shares (transports DESIGN §3.7): a loop that reads a peer
-//! which never stops writing must hand the executor a turn now and then, or every other task on
-//! its thread waits for it. A case names the loop it pins and runs on a one-thread smol executor
+//! The test shape every starvation case shares, behind the `smol` feature: a loop that reads a
+//! peer which never stops writing must hand the executor a turn now and then, or every other task
+//! on its thread waits for it. A case names the loop it pins and runs on a one-thread smol executor
 //! beside a ticker task, against a flooding peer on threads of its own, under a watchdog the
 //! executor cannot starve.
 //!
@@ -15,6 +15,37 @@
 //! [`Budget::boot`] plus [`Budget::recovery`] plus the time the case [`allow`](Starvation::allow)s.
 //! Every wait a scenario makes goes through [`Probe::until`], which fails the same way, so no
 //! starvation case ends in a kill from the outside.
+//!
+//! A [`Flood`] is the peer: a thread writing to a socket until it is dropped.
+//!
+//! ```
+//! use std::future::poll_fn;
+//! use std::task::Poll;
+//!
+//! use ulo_conformance_support::starvation::Starvation;
+//!
+//! Starvation::new("the example loop").run(|probe| async move {
+//!     let meter = probe.meter();
+//!     probe.ticks_advance(1).await;
+//!     probe.reset_gap();
+//!     for step in 1..=1_000u64 {
+//!         meter.add(1);
+//!         if step % 8 == 0 {
+//!             // A yield: pending once, woken at once.
+//!             let mut yielded = false;
+//!             poll_fn(|cx| {
+//!                 if std::mem::replace(&mut yielded, true) {
+//!                     return Poll::Ready(());
+//!                 }
+//!                 cx.waker().wake_by_ref();
+//!                 Poll::Pending
+//!             })
+//!             .await;
+//!         }
+//!     }
+//!     probe.expect_gap_within(8, "steps");
+//! });
+//! ```
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -34,7 +65,9 @@ use crate::Budget;
 /// How often the watchdog and [`Probe::until`] look.
 const LOOK: Duration = Duration::from_millis(2);
 
-/// One starvation case: the loop it pins and the bounds its waits are scaled from.
+/// One starvation case: the loop it pins and the bounds its waits are scaled from. Built with
+/// [`new`](Self::new), adjusted with [`budget`](Self::budget) and [`allow`](Self::allow), and run
+/// with [`run`](Self::run).
 #[derive(Clone, Debug)]
 pub struct Starvation {
     loop_name: &'static str,
@@ -44,11 +77,15 @@ pub struct Starvation {
 
 impl Starvation {
     /// A case pinning `loop_name`, which every failure names: the loop whose yield the case
-    /// removes the need for, spelled as a reader of the code finds it.
+    /// guards, spelled as a reader of the code finds it. The budget is [`Budget::default`] and
+    /// nothing is allowed beyond it.
     pub fn new(loop_name: &'static str) -> Self {
         Starvation { loop_name, budget: Budget::default(), allowed: Duration::ZERO }
     }
 
+    /// The case with its budget set: the watchdog fails a ticker idle for four
+    /// [`settle`](Budget::settle)s, and a scenario still running after `boot` plus `recovery`
+    /// plus the allowance.
     pub fn budget(self, budget: Budget) -> Self {
         Starvation { budget, ..self }
     }
@@ -59,8 +96,14 @@ impl Starvation {
         Starvation { allowed: extra, ..self }
     }
 
-    /// Runs `scenario` on a one-thread executor beside the ticker, to its end. Panics, naming the
-    /// loop, when the watchdog trips; a panic of the scenario itself is resumed as it was.
+    /// Runs `scenario` on a one-thread executor of its own, on a thread of its own, beside the
+    /// ticker, and blocks the calling thread until the scenario ends.
+    ///
+    /// # Panics
+    ///
+    /// Naming the loop, when the ticker runs no turn for four settle budgets or the scenario
+    /// outlives its deadline; the executor's thread is then left running. A panic of the scenario
+    /// itself is resumed as it was. Also when the executor's thread cannot be spawned.
     pub fn run<F, Fut>(self, scenario: F)
     where
         F: FnOnce(Probe) -> Fut + Send + 'static,
@@ -145,7 +188,8 @@ async fn tick(shared: Arc<Shared>) {
     }
 }
 
-/// What a scenario holds: the runtime it runs on, the ticker's counts and the bounded wait.
+/// What a scenario holds: the runtime it runs on, the ticker's counts and the bounded waits.
+/// Every failure of its waits and checks panics naming the case's loop.
 #[derive(Clone)]
 pub struct Probe {
     loop_name: &'static str,
@@ -154,11 +198,13 @@ pub struct Probe {
     runtime: Smol,
 }
 
-/// A count the code under test advances and the ticker samples.
+/// A count the code under test advances and the ticker samples, taken from
+/// [`Probe::meter`]. Clones share the count.
 #[derive(Clone)]
 pub struct Meter(Arc<Shared>);
 
 impl Meter {
+    /// Advances the count by `by`, in whatever unit the case reports: bytes read, items handled.
     pub fn add(&self, by: u64) {
         self.0.meter.fetch_add(by, Ordering::AcqRel);
     }
@@ -170,6 +216,7 @@ impl Probe {
         self.runtime.clone()
     }
 
+    /// The case's budget, which the scenario scales its own waits from.
     pub fn budget(&self) -> Budget {
         self.budget
     }
@@ -179,6 +226,7 @@ impl Probe {
         self.shared.ticks.load(Ordering::Acquire)
     }
 
+    /// The count the ticker samples, for the code under test to advance.
     pub fn meter(&self) -> Meter {
         Meter(Arc::clone(&self.shared))
     }
@@ -196,7 +244,7 @@ impl Probe {
 
     /// Fails, naming the loop, unless the meter advanced by at most `limit` between any two turns
     /// of the ticker since the last [`reset_gap`](Self::reset_gap): the loop gave the executor a
-    /// turn at least that often.
+    /// turn at least that often. `unit` names what the meter counts in the failure.
     pub fn expect_gap_within(&self, limit: u64, unit: &str) {
         let gap = self.max_gap();
         assert!(
@@ -206,6 +254,9 @@ impl Probe {
         );
     }
 
+    /// Forgets the largest gap recorded so far, so [`max_gap`](Self::max_gap) and
+    /// [`expect_gap_within`](Self::expect_gap_within) read only what follows: a case resets it once
+    /// the loop under test is running, past whatever its setup advanced.
     pub fn reset_gap(&self) {
         self.shared.max_gap.store(0, Ordering::Release);
     }
@@ -286,11 +337,20 @@ pub struct Flood {
 
 impl Flood {
     /// Writes `batch` over and over until stopped or a write fails.
+    ///
+    /// # Panics
+    ///
+    /// When `socket` cannot be cloned.
     pub fn repeat(socket: &TcpStream, batch: Vec<u8>) -> Flood {
         Flood::start(socket, batch, true)
     }
 
-    /// Writes `bytes` once, with one `write_all`, then holds the socket open and silent.
+    /// Writes `bytes` once, with one `write_all`, then holds the socket open and silent until
+    /// dropped.
+    ///
+    /// # Panics
+    ///
+    /// When `socket` cannot be cloned.
     pub fn once(socket: &TcpStream, bytes: Vec<u8>) -> Flood {
         Flood::start(socket, bytes, false)
     }
@@ -332,7 +392,8 @@ impl Flood {
         self.done.load(Ordering::Acquire)
     }
 
-    /// The write that failed, once the thread has ended on one.
+    /// The write that failed, once the thread has ended on one. Taken: a second call answers
+    /// `None`.
     pub fn failure(&self) -> Option<io::Error> {
         self.failure.lock().unwrap_or_else(PoisonError::into_inner).take()
     }

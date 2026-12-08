@@ -1,6 +1,6 @@
-//! The one order every reader of the graph uses (§3.2, §9.2): collection order for collections,
-//! and its stable topological refinement for the connect walk, hooks and readiness checks.
-//! Close runs the exact reverse.
+//! The one order every reader of the graph uses: collection order for collections, and its
+//! stable topological refinement for the connect walk, hooks and readiness checks. Shutdown runs
+//! the exact reverse.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
@@ -106,8 +106,8 @@ fn singleton_deps(graph: &Graph, is_singleton: &[bool], id: BindingId) -> Vec<Bi
 }
 
 /// The singletons the `OnModuleDestroy` hooks among `hooks`, resolved in `module`, read, each
-/// once, a transient followed through what it builds at the read: what a teardown needs built
-/// before it runs them (§9.2). A trait hook reads nothing but its own instance.
+/// once, a transient followed through what it builds at the read: what a teardown after a failed
+/// `connect` needs built before it runs them. A trait hook reads nothing but its own instance.
 pub(crate) fn destroy_hook_reads(graph: &Graph, module: ModuleId, hooks: &[HookRecord]) -> Vec<BindingId> {
     let reads = hooks
         .iter()

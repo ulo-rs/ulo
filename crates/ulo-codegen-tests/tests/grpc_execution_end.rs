@@ -1,4 +1,4 @@
-//! A gRPC call's execution ends when the server drops it with the reply body (DESIGN §3.8): a
+//! A gRPC call's execution ends when the server drops it with the reply body: a
 //! streaming reply keeps its execution, its instances and its lookups, until the stream ends, and
 //! the drain waits for it; an execution-scoped service holding its own `ExecutionRef` drops as the
 //! reply finishes. A caller leaving a call before it answers, a unary one or a stream, cancels its

@@ -17,30 +17,85 @@ use crate::type_name::TypeName;
 
 type ContributeMarker<U, Q, M> = PhantomData<fn() -> (PhantomData<U>, Q, M)>;
 
-/// Contributions to the collection `U @ Q`, read as `Many<U, Q>` or, by a transport, through
-/// `Resolver::entries` (§3.2, §7).
+/// The builder [`ModuleDef::contribute`](crate::ModuleDef::contribute) and
+/// [`ModuleDef::enhancer`](crate::ModuleDef::enhancer) return: each call adds one contribution to
+/// the collection `U @ Q`, read as [`Many<U, Q>`](crate::Many) or, by a transport, through
+/// [`Resolver::entries`](crate::Resolver::entries).
 ///
-/// Each contribution is built as its own type and widened to `U` by the coercion closure,
-/// written `|a| a`. Contributions are app-wide: they are not exports, and a keyed module's keep
-/// their key.
+/// A collection gathers every contribution from every module of the application, in collection
+/// order: depth-first post-order over imports from the root, then the order written inside a
+/// module. Contributions are not exports and need none: a module that contributes is read by
+/// every reader of the collection, and a keyed module's contributions keep their key. A
+/// collection nothing contributes to reads as empty. A single binding under the same key is
+/// [`WiringError::KindMix`](crate::WiringError::KindMix), or under a role key
+/// [`WiringError::SingleRoleBinding`](crate::WiringError::SingleRoleBinding).
 ///
-/// A contribution under a role key is an enhancer, whichever builder registered it, when a
-/// mounted handler's transport reads that key or when any module contributes under it through
-/// [`ModuleDef::enhancer`](crate::ModuleDef::enhancer); scope inference treats an enhancer as it
-/// treats a controller (§3.3, §7). Any other contribution is a provider contribution. `enhancer`
-/// returns this builder marked [`Enhancer`], which has no `qualified`; it is also how a role key
-/// is marked when no mounted handler's transport reads it.
+/// Each contribution is built as its own type and widened to `U` by the coercion closure, written
+/// `|a| a`, where `Arc<T>` unsizes to `Arc<U>`. [`provide`](Self::provide) takes a
+/// [`Construct`] type with its declared scope; [`value`](Self::value) a shared instance;
+/// [`with`](Self::with) a factory closure with `Auto` scope, and [`singleton`](Self::singleton),
+/// [`execution`](Self::execution) and [`transient`](Self::transient) a factory with that scope.
+/// Every method returns the contribution's [`Handle`], which writes its bound and, on a singleton
+/// or `Auto` contribution, its readiness check and hooks; a contribution has no `also_as` or
+/// `qualified` of its own.
 ///
-/// A factory contribution's scope is written by the method that registers it:
-/// [`with`](Self::with) declares `Auto`, and [`singleton`](Self::singleton),
-/// [`execution`](Self::execution) and [`transient`](Self::transient) override it.
+/// A contribution under a role key, such as `AnyGuard<Http>`, is an enhancer, whichever builder
+/// registered it, when a mounted handler's transport reads that key or when any module contributes
+/// under it through `ModuleDef::enhancer`. An `Auto` enhancer is built per execution when what it
+/// reads needs one, as a controller is. Any other contribution is a provider contribution, and
+/// `Auto` means singleton for it.
 ///
-/// ```ignore
-/// # // reason: the fragment names transports and roles defined in downstream crates (Http, AnyGuard), and a module's builder
-/// m.contribute::<dyn Plugin>().provide::<MetricsPlugin>(|a| a);
-/// m.enhancer::<AnyGuard<Http>>().provide::<AuthGuard>(|a| a);
-/// m.contribute::<dyn HealthIndicator>()
-///     .singleton(|pool: Dep<PgPool>| async move { PgHealth::new(pool) }, |a| a);
+/// ```
+/// use std::sync::Arc;
+/// use ulo::{App, Many, Module, ModuleDef, ModuleIdentity, injectable};
+///
+/// trait Plugin: Send + Sync {
+///     fn name(&self) -> &'static str;
+/// }
+///
+/// #[injectable]
+/// struct Metrics;
+/// impl Plugin for Metrics {
+///     fn name(&self) -> &'static str { "metrics" }
+/// }
+///
+/// struct Audit;
+/// impl Plugin for Audit {
+///     fn name(&self) -> &'static str { "audit" }
+/// }
+///
+/// struct Tracing;
+/// impl Plugin for Tracing {
+///     fn name(&self) -> &'static str { "tracing" }
+/// }
+///
+/// #[injectable]
+/// struct Registry {
+///     plugins: Many<dyn Plugin>,
+/// }
+///
+/// struct AppModule;
+///
+/// impl Module for AppModule {
+///     fn identity(&self) -> ModuleIdentity {
+///         ModuleIdentity::of_type::<Self>()
+///     }
+///
+///     fn register(&self, m: &mut ModuleDef<'_>) {
+///         m.contribute::<dyn Plugin>().provide::<Metrics>(|a| a);
+///         m.contribute::<dyn Plugin>().value(Arc::new(Audit));
+///         m.contribute::<dyn Plugin>().singleton(|| async { Tracing }, |a| a);
+///         m.provide::<Registry>();
+///     }
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let app = App::builder(AppModule).wire()?.connect().await?;
+/// let names: Vec<_> = app.get::<Registry>().await?.plugins.iter().map(|p| p.name()).collect();
+/// assert_eq!(names, ["metrics", "audit", "tracing"]);
+/// # Ok(())
+/// # }
 /// ```
 pub struct Contribute<'m, U: ?Sized, Q = (), M = Plain> {
     node: &'m mut ModuleNode,
@@ -50,12 +105,14 @@ pub struct Contribute<'m, U: ?Sized, Q = (), M = Plain> {
     _u: ContributeMarker<U, Q, M>,
 }
 
-/// The mark of the builder [`ModuleDef::contribute`](crate::ModuleDef::contribute) returns.
+/// The mark on the [`Contribute`] builder [`ModuleDef::contribute`](crate::ModuleDef::contribute)
+/// returns, which has [`qualified`](Contribute::qualified). Uninhabited: it is only a type
+/// parameter.
 pub enum Plain {}
 
-/// The mark of the builder [`ModuleDef::enhancer`](crate::ModuleDef::enhancer) returns. It has no
-/// `qualified`: a transport reads only a role key's unqualified collection, so a qualified
-/// enhancer would be read by nothing.
+/// The mark on the [`Contribute`] builder [`ModuleDef::enhancer`](crate::ModuleDef::enhancer)
+/// returns. It has no `qualified`: a transport reads only a role key's unqualified collection, so
+/// a qualified enhancer would be read by nothing. Uninhabited: it is only a type parameter.
 pub enum Enhancer {}
 
 impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static> Contribute<'m, U, Q, Plain> {
@@ -63,8 +120,10 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static> Contribute<'m, U, Q, Pla
         Contribute { node, enhancer: false, _u: PhantomData }
     }
 
-    /// Contributes to `U @ Q2` instead of the unqualified collection. Under a role key `wire()`
-    /// refuses it: a transport reads only the unqualified collection.
+    /// Contributes to `U @ Q2` instead of the unqualified collection, read as `Many<U, Q2>`. Under
+    /// a role key `wire()` refuses it as
+    /// [`WiringError::QualifiedRoleContribution`](crate::WiringError::QualifiedRoleContribution):
+    /// a transport reads only the unqualified collection.
     pub fn qualified<Q2: 'static>(self) -> Contribute<'m, U, Q2, Plain> {
         Contribute { node: self.node, enhancer: self.enhancer, _u: PhantomData }
     }
@@ -118,7 +177,11 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push(record)
     }
 
-    /// A `Construct` type, with its declared scope, its `CONSTRUCT_TIMEOUT` and its trait hooks.
+    /// Contributes a [`Construct`] type, built by `T::construct` with its declared scope, its
+    /// `CONSTRUCT_TIMEOUT` as the construction bound and its trait hooks. `T` is built for the
+    /// collection alone: a binding of `T` registered with [`ModuleDef::provide`](crate::ModuleDef::provide)
+    /// is a second instance. A `T` marked as a controller is refused at `wire()` as
+    /// [`WiringError::ControllerProvided`](crate::WiringError::ControllerProvided).
     #[track_caller]
     pub fn provide<T: Construct>(
         self,
@@ -144,8 +207,8 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
 
     /// The binding `T` the same module provides, contributed as that binding's instance: a factory
     /// reading `Dep<T>` in `T`'s declared scope, so the collection's item is the instance a direct
-    /// read in the same scope returns, and `T`'s hooks run on its own binding alone. The lowering
-    /// of an `into` item naming a type its `providers` list binds (§4).
+    /// read in the same scope returns, and `T`'s hooks run on its own binding alone. Written by
+    /// `#[module]` for an `into` item naming a type its `providers` list also binds.
     #[doc(hidden)]
     #[track_caller]
     pub fn reuse<T: Construct>(
@@ -158,7 +221,8 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<Dep<T>, T::Scope, (Dep<T>,), Read<T>, _>(ctor, coerce, Location::caller())
     }
 
-    /// A shared value, already built.
+    /// Contributes a value already built. It is a singleton, and its bound is
+    /// [`Set`] since nothing is constructed.
     #[track_caller]
     pub fn value(self, value: Arc<U>) -> Handle<'m, U, Contribution<Singleton, Set>> {
         let location = Location::caller();
@@ -173,9 +237,11 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push(record)
     }
 
-    /// The lowering of `value = expr?` in an `into` list. An `Err` is recorded, redacted, under a
-    /// `WiringErrors` entry naming the module and the collection; `register` carries on. An `Ok`
-    /// is contributed as [`value`](Self::value) contributes it.
+    /// Contributes the `Ok` value as [`value`](Self::value) does. An `Err` is recorded and
+    /// `register` carries on: `wire()` reports it, redacted, as
+    /// [`WiringError::ValueFailed`](crate::WiringError::ValueFailed) naming the module and the
+    /// collection, beside every other wiring error. `#[module]` writes it for `value = expr?` in
+    /// an `into` list.
     #[track_caller]
     pub fn try_value<E: Into<BoxError>>(self, value: Result<Arc<U>, E>) -> Handle<'m, U, Contribution<Singleton, Set>> {
         let location = Location::caller();
@@ -197,16 +263,21 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push(record)
     }
 
-    /// A factory contribution with `Auto` scope, the lowering of `with = closure` in an `into`
-    /// list. As a provider contribution it is a singleton, refused at `wire()` if it reads
-    /// execution data. As an enhancer it is built once when nothing it reads needs an execution,
-    /// and per execution otherwise (§3.3). [`singleton`](Self::singleton),
-    /// [`execution`](Self::execution) and [`transient`](Self::transient) write the scope instead;
-    /// a closure that creates per-call state while reading nothing per call takes `execution`.
+    /// Contributes what `factory` builds, with `Auto` scope. `factory` is a closure whose
+    /// parameters are injection points, returning a future of the instance ([`Factory`]).
+    /// `#[module]` writes it for `with = closure` in an `into` list.
     ///
-    /// The handle's hooks and readiness check run as a singleton's; on an enhancer the wiring
-    /// pass infers per-execution, `wire()` refuses them, since a binding built per call never
-    /// reaches `connect`.
+    /// As a provider contribution it is a singleton, and `wire()` refuses it as
+    /// [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation) if it reads execution
+    /// data. As an enhancer it is built once when nothing it reads needs an execution, and per
+    /// execution otherwise. Inference reads the closure's parameters, not its body: a closure that
+    /// creates per-call state while reading nothing per call is written with
+    /// [`execution`](Self::execution).
+    ///
+    /// The handle's hooks and readiness check run as a singleton's. On an enhancer the wiring pass
+    /// infers per-execution, `wire()` refuses them as
+    /// [`WiringError::HooksOnPerExecution`](crate::WiringError::HooksOnPerExecution): a binding
+    /// built per call never reaches `connect`.
     #[track_caller]
     pub fn with<Args, F>(
         self,
@@ -221,8 +292,8 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<F::Output, Auto, Args, F, _>(ctor, coerce, Location::caller())
     }
 
-    /// [`with`](Self::with) for a factory returning a `Result`: its `Err` fails the construction,
-    /// as [`try_singleton`](Self::try_singleton)'s does.
+    /// [`with`](Self::with) for a factory returning a `Result`: the `Ok` value is contributed and
+    /// an `Err` fails the construction as `FailureReason::Errored`, redacted.
     #[track_caller]
     pub fn try_with<Args, F, T, E>(
         self,
@@ -238,6 +309,9 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<T, Auto, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// Contributes what `factory` builds, once, during `connect`, shared by every reader. A
+    /// factory reading execution data is refused at `wire()` as
+    /// [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation).
     #[track_caller]
     pub fn singleton<Args, F>(
         self,
@@ -252,6 +326,9 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<F::Output, Singleton, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// [`singleton`](Self::singleton) for a factory returning a `Result`. An `Err` fails `connect`
+    /// as [`ConnectError::Construct`](crate::ConnectError::Construct) with
+    /// `FailureReason::Errored`, redacted.
     #[track_caller]
     pub fn try_singleton<Args, F, T, E>(
         self,
@@ -267,6 +344,9 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<T, Singleton, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// Contributes what `factory` builds once per execution, shared by every reader inside it.
+    /// Reading the collection outside an execution fails with `LookupError::ExecutionRequired`.
+    /// The handle has no hooks or readiness check.
     #[track_caller]
     pub fn execution<Args, F>(
         self,
@@ -281,6 +361,9 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<F::Output, PerExecution, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// [`execution`](Self::execution) for a factory returning a `Result`. An `Err` fails the read
+    /// inside the execution as `LookupError::Construct` with `FailureReason::Errored`, and every
+    /// later read in that execution receives the same error.
     #[track_caller]
     pub fn try_execution<Args, F, T, E>(
         self,
@@ -296,6 +379,9 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<T, PerExecution, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// Contributes what `factory` builds, built anew for every read of the collection. A
+    /// transient reading execution data passes that need to whatever reads it. The handle has no
+    /// hooks or readiness check.
     #[track_caller]
     pub fn transient<Args, F>(
         self,
@@ -310,6 +396,8 @@ impl<'m, U: ?Sized + Send + Sync + 'static, Q: 'static, M> Contribute<'m, U, Q, 
         self.push_factory::<F::Output, Transient, Args, F, _>(ctor, coerce, Location::caller())
     }
 
+    /// [`transient`](Self::transient) for a factory returning a `Result`. An `Err` fails that read
+    /// as `LookupError::Construct` with `FailureReason::Errored`.
     #[track_caller]
     pub fn try_transient<Args, F, T, E>(
         self,

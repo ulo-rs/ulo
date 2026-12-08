@@ -1,6 +1,5 @@
 //! The reply side of a handler: the probe that sends every error side to the error handlers
-//! whatever the return type is spelled as, and the `+ use<>` rewrite on streaming returns
-//! (transports DESIGN §2.3).
+//! whatever the return type is spelled as, and the `+ use<>` rewrite on streaming returns.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -23,11 +22,16 @@ use crate::paths::Paths;
 /// probe type's parameter, since method lookup checks an impl's where-clauses and never a
 /// method's, and `V: IntoReply<T>` is one of them.
 ///
-/// The probe's three arms, each one reference deeper than the priority reads, so the first that
-/// applies wins: `Result<V, E: Into<CallError>>` on `&&IntoReplyProbe` (`Err` becomes
-/// `BoxError::from(CallError::from(e))`), `Result<V, E: Into<BoxError>>` on `&IntoReplyProbe`
-/// (`Err` boxed unchanged), any `V: IntoReply<T>` on `IntoReplyProbe`. The compiler resolves a type
-/// alias before method lookup, so an alias of `Result` takes the arm the `Result` takes.
+/// The probe has three arms, implemented on `&&IntoReplyProbe`, `&IntoReplyProbe` and
+/// `IntoReplyProbe`. Method lookup on `&&&IntoReplyProbe` tries the most-referenced receiver
+/// first, so the first arm that applies wins:
+///
+/// 1. `Result<V, E: Into<CallError>>`: `Err` becomes `BoxError::from(CallError::from(e))`.
+/// 2. `Result<V, E: Into<BoxError>>`: `Err` is boxed unchanged.
+/// 3. any `V: IntoReply<T>`: the value becomes the reply.
+///
+/// The compiler resolves a type alias before method lookup, so an alias of `Result` takes the arm
+/// the `Result` takes.
 pub fn reply_call(out: &Ident, cx: &Ident, paths: &Paths) -> TokenStream {
     let transport = &paths.transport;
     let marker = &paths.marker;

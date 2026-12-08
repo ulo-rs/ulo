@@ -1,5 +1,5 @@
-//! Transport keys (transports DESIGN §2.1, X1): the constant each transport attribute emits per
-//! handler, and the assertions `#[handlers]` emits over every controller-level scoped key.
+//! Transport keys: the constant each transport attribute emits per handler, and the assertions
+//! `#[handlers]` emits over every controller-level scoped key.
 //!
 //! A free `const _` after the impl is evaluated unconditionally; inside the impl a constant needs
 //! a name, and a named associated constant is evaluated only where it is read, so a misspelled
@@ -63,6 +63,7 @@ pub fn scoped_keys(controller: &[EnhancerAttr]) -> Vec<Ident> {
 
 /// A handler as the assertions read it.
 pub struct GatedHandler<'a> {
+    /// The method's name as written.
     pub name: &'a Ident,
     /// The attributes that decide whether the handler is compiled, from
     /// [`crate::cfg::presence_gates`], plus a `#[cfg(..)]` per predicate of the `cfg_attr` around
@@ -70,7 +71,8 @@ pub struct GatedHandler<'a> {
     pub gates: &'a [Attribute],
 }
 
-/// What `#[handlers]` emits for the X1 key assertions and for the per-handler checks constants.
+/// What `#[handlers]` emits for the scoped-key assertions and for the per-handler checks
+/// constants.
 pub struct Assertions {
     /// Free items after the impl: per scoped key, spanned on the key,
     ///

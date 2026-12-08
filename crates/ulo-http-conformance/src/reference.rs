@@ -14,7 +14,14 @@ use ulo_http_hyper::{HyperOn, ReadCount, ServerOn};
 
 use crate::{Harness, Host, Mode, report};
 
-/// The reference host on harness `R`'s runtime and listener: `HyperHost<OnTokio>` on tokio.
+/// The reference host, `ulo-http-hyper`'s server on harness `R`'s runtime and listener:
+/// `HyperHost<OnTokio>` on tokio, `HyperHost<OnSmol>` on smol.
+///
+/// Every other host's responses are compared with this one's. It serves on `127.0.0.1` at a port
+/// the OS chooses, with h2c on, declares [`EmbedLimits::NONE`], and counts the connections it
+/// reads from. It has no host around the app: in [`Mode::Nested`] it serves the app at its root,
+/// and it writes no [`ROUTING_HEADER`](crate::ROUTING_HEADER). Its own suite declares
+/// `routing_extension` not applicable.
 pub struct HyperHost<R: Harness> {
     pub(crate) base_url: String,
     read_count: ReadCount,

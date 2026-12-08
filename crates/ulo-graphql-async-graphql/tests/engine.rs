@@ -1,9 +1,9 @@
-//! The async-graphql engine behind `ulo_graphql::Engine` (transports DESIGN §7; SWITCH_INVENTORY
-//! G18): a query's round trip, the three outcomes a response carries, the per-execution context,
-//! a subscription's responses, and the schema and playground the HTTP binding serves.
+//! The async-graphql engine behind `ulo_graphql::Engine`: a query's round trip, the three outcomes
+//! a response carries, the per-execution context, a subscription's responses, and the schema and
+//! playground the HTTP binding serves.
 //!
-//! The outcome decides the HTTP status, so each test asserts it, with the fields of the errors
-//! and not their text. Every call runs under a real-clock deadline.
+//! The outcome decides the HTTP status, so each test asserts it, with the fields of the errors and
+//! not their text. Every call runs under a real-clock deadline.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;

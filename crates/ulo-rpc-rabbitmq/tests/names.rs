@@ -1,4 +1,4 @@
-//! Q29-9, Q30-7: a pattern whose exchange or queue name is over AMQP's 255 bytes fails the start
+//! A pattern whose exchange or queue name is over AMQP's 255 bytes fails the start
 //! in `prepare`, as a permanent `Configure` failure naming the pattern, its length and the limit,
 //! reported with the other servers' configuration failures before any server binds; a pattern at
 //! the limit goes on to connect. Patterns of 241 bytes, and of 208 for an event declared
@@ -150,7 +150,7 @@ async fn a_241_byte_pattern_is_served_and_a_242_byte_one_refused_before_the_conn
     refused::<242, false>(&[format!("pattern `{}` is 242 bytes", pattern(242)), "256 bytes".into(), "AMQP's 255-byte limit".into()]).await;
 }
 
-/// Q30-7: the refusal is collected with the configuration failures of every server before any
+/// The refusal is collected with the configuration failures of every server before any
 /// binds: two servers on a 242-byte pattern, the first also refusing `max_inflight(Count::Max(0))`,
 /// each report their own, and neither link connects. Planted break: the check left in `listen`,
 /// where the first server's refusal is a `Bind` and the second is never prepared past it.

@@ -39,7 +39,7 @@ pub(crate) struct AppShared {
     pub(crate) config: AppConfig,
     pub(crate) singletons: SingletonStore,
     /// The enhancers declared by closure that the wiring pass decided are built once, each on
-    /// its first use by a call (§7).
+    /// its first use by a call.
     pub(crate) closures: OnceCells,
     pub(crate) phase: PhaseCell,
     /// Fired as the drain begins, ahead of the servers' own drains: `draining()` on executions and handles.
@@ -181,7 +181,7 @@ impl AppShared {
         })
     }
 
-    /// Opens an execution in `module`; refused with `Closed` by phase (§9.5): ordinary
+    /// Opens an execution in `module`; refused with `Closed` by phase: ordinary
     /// executions from Draining on, terminal ones from the drain's end on. A refused terminal
     /// execution counts in `Shutdown::terminal_skipped`.
     ///
@@ -230,7 +230,7 @@ impl AppShared {
     /// cancellation at the deadline while still polling the closure, drop the execution when the
     /// closure's future completes.
     ///
-    /// With a span in `opts` (I16), the source is called with it before the closure first runs,
+    /// With a span in `opts`, the source is called with it before the closure first runs,
     /// the span not yet entered, and the closure runs inside it.
     pub(crate) async fn execute<F, R>(
         self: &Arc<Self>,
@@ -458,8 +458,8 @@ impl LiveSet {
     }
 
     /// Fires cancellation on every live execution and returns how many were abandoned, those whose
-    /// answer was not committed, and how many of them were terminal: the drain's end (§9.5 step
-    /// 4). An execution whose `Execution` is dropping has ended and is not counted.
+    /// answer was not committed, and how many of them were terminal: the drain's end, shutdown
+    /// step 4. An execution whose `Execution` is dropping has ended and is not counted.
     pub(crate) fn cancel_all(&self) -> (usize, usize) {
         // Upgraded under the lock and released after it: an upgraded handle may be the last one,
         // and what its shared state holds may drop an `Execution`, whose slot takes the lock.

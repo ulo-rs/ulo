@@ -841,7 +841,7 @@ fn unavailable(id: u64) -> Frame {
 /// the call table's lock, which each reply path takes to queue its frame: a call's own answer is
 /// queued before these or refused. The writer sends what is queued when the link drops, so a
 /// `close` cut after this sends them, where a call's task rendering the drain's `unavailable` on
-/// another worker may queue it after the writer has ended, and the answer is lost (F586).
+/// another worker may queue it after the writer has ended, and the answer is lost.
 fn answer_held(calls: &Mutex<Ids>, writes: &ordered::Sender<Datagram>, codec: Codec) {
     let mut ids = lock(calls);
     for (peer, caller) in ids.forget_all() {
@@ -1653,7 +1653,7 @@ mod host_names {
             .unwrap_or_else(|error| panic!("{which} failed to receive: {error}"));
     }
 
-    /// F416: each connect looks the name up again, so a connect made after the name's address
+    /// Each connect looks the name up again, so a connect made after the name's address
     /// changed sends to the new one. The lookup answers the first socket, then the second.
     #[tokio::test(flavor = "multi_thread")]
     async fn each_connect_resolves_the_name_again() {
@@ -1676,7 +1676,7 @@ mod host_names {
         assert_eq!(asked.load(Ordering::SeqCst), 2, "the lookups two connects made");
     }
 
-    /// F416: the lookup runs on the link's blocking pool, off the thread polling the connect. On a
+    /// The lookup runs on the link's blocking pool, off the thread polling the connect. On a
     /// current-thread runtime the lookup waits for a release that a task on that thread sends, which
     /// it can send only while the connect leaves the thread free.
     #[tokio::test(flavor = "current_thread")]
@@ -1711,7 +1711,7 @@ mod host_names {
         fn register(&self, _m: &mut ulo::ModuleDef<'_>) {}
     }
 
-    /// F416: a server binds the first of its host name's addresses that binds, as
+    /// A server binds the first of its host name's addresses that binds, as
     /// `std::net::UdpSocket::bind` does: `192.0.2.1`, a documentation address no interface holds,
     /// is refused by the OS, and the loopback address after it binds.
     #[tokio::test(flavor = "multi_thread")]
@@ -1726,7 +1726,7 @@ mod host_names {
         let _ = app.close(ulo::Signal::new("host_names")).await;
     }
 
-    /// F416: a server on a host name resolves it once, in `prepare`, and binds the first address
+    /// A server on a host name resolves it once, in `prepare`, and binds the first address
     /// it answers that binds; `listen` looks nothing up.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_resolves_its_host_name_once_and_binds_the_first_address() {
@@ -1886,7 +1886,7 @@ mod host_names {
         answering.abort();
     }
 
-    /// F693: a call made once another was told its socket failed connects again. The reply lane
+    /// A call made once another was told its socket failed connects again. The reply lane
     /// is held after it has answered the refused call and before it returns, the window in which
     /// the client could still read the connection as open; the next call, made in that window,
     /// follows the name to `127.0.0.1:p` and is answered.

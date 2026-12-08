@@ -7,17 +7,22 @@ use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::{Ident, parenthesized};
 
+/// The three scope words as a diagnostic lists them.
 pub const SCOPE_WORDS: &str = "`singleton`, `execution` or `transient`";
 
 /// A scope written out, with the span of the word. Writing none declares `Auto`.
 #[derive(Clone, Copy)]
 pub enum ScopeArg {
+    /// `singleton`: `::ulo::scope::Singleton`.
     Singleton(Span),
+    /// `execution`: `::ulo::scope::PerExecution`.
     Execution(Span),
+    /// `transient`: `::ulo::scope::Transient`.
     Transient(Span),
 }
 
 impl ScopeArg {
+    /// The scope `ident` names, `r#` ignored; `None` for any other word.
     pub fn from_ident(ident: &Ident) -> Option<Self> {
         match ident.unraw().to_string().as_str() {
             "singleton" => Some(ScopeArg::Singleton(ident.span())),

@@ -15,13 +15,16 @@ use ulo_http::{ConnInfo, HttpBody, OnUpgrade, Request, Upgraded};
 
 use crate::Handle;
 
-/// The endpoint a poem route mounts, from [`endpoint`].
+/// The endpoint a poem route mounts, from [`endpoint`]. Each call converts poem's request into the
+/// app's, with the peer, the local address and the upgrade future, and answers through the
+/// embedding's `Service::respond`. It never answers `Err`: every failure is the app's response.
 #[derive(Clone)]
 pub struct PoemEndpoint {
     pub(crate) handle: Handle,
 }
 
 /// The endpoint over `handle`, for `Route::nest(..)`, which strips the prefix, or as the fallback.
+/// `Route::at` with a wildcard leaves the prefix on the path and is not supported.
 pub fn endpoint(handle: &Handle) -> PoemEndpoint {
     PoemEndpoint { handle: handle.clone() }
 }
@@ -61,8 +64,8 @@ impl poem::Endpoint for PoemEndpoint {
 }
 
 /// The app's body behind a mutex, which poem's boxed body requires to be `Sync`, its error as
-/// poem's `io::Error`. The body is only ever polled through `&mut`, so the lock is taken
-/// uncontended, for the size hint alone.
+/// poem's `io::Error`. The body is polled through `&mut`, which needs no lock; the lock is taken
+/// only for `is_end_stream` and the size hint, and never contended.
 struct SyncBody(Mutex<HttpBody>);
 
 impl http_body::Body for SyncBody {

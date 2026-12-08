@@ -1,8 +1,7 @@
-//! A call shed over `max_inflight` is counted into the server's `ShedLog` (transports DESIGN §2.8),
-//! a request refused with its `RetryAfter` and an event left unacknowledged alike: the first
-//! refusal writes a `warn` naming the transport, and the server by its link and bound address, at
-//! once, and the refusals after it within the interval are written when the server drops with the
-//! app, none lost.
+//! A call shed over `max_inflight` is counted into the server's `ShedLog`, a request refused with
+//! its `RetryAfter` and an event left unacknowledged alike: the first refusal writes a `warn`
+//! naming the transport, and the server by its link and bound address, at once, and the refusals
+//! after it within the interval are written when the server drops with the app, none lost.
 //!
 //! One test in this binary: a `tracing` callsite first reached on a thread with no subscriber,
 //! while another thread installs one, can keep the interest it computed without it.

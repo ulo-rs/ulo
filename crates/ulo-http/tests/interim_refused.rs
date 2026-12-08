@@ -1,8 +1,8 @@
-//! A final 1xx reaches the backend only as an `UpgradeHandler`'s 101 (transports DESIGN decision
-//! 280): a handler, a pre-dispatch entry or an error handler answering one, and an upgrade
-//! handler answering any other 1xx, are answered 500 as the internal-error problem document,
-//! logged once at `error`, the handler's by its route and name. The tracing capture lives in this
-//! file alone, so no callsite here is first reached on a thread without a subscriber.
+//! A final 1xx reaches the backend only as an `UpgradeHandler`'s 101: a handler, a pre-dispatch
+//! entry or an error handler answering one, and an upgrade handler answering any other 1xx, are
+//! answered 500 as the internal-error problem document, logged once at `error`, the handler's by
+//! its route and name. The tracing capture lives in this file alone, so no callsite here is first
+//! reached on a thread without a subscriber.
 
 mod o1_support;
 

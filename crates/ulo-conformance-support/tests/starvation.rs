@@ -88,7 +88,7 @@ const PROGRESS: u64 = 50;
 const BOUND: Duration = Duration::from_millis(50);
 
 /// A wait bounded by its total fails a flood that keeps progressing but takes longer than the
-/// bound, which is what a loaded machine makes of one (F671): the progress here is one step per
+/// bound, which is what a loaded machine makes of one: the progress here is one step per
 /// look, so the total is past the bound on any machine.
 #[test]
 #[should_panic(expected = "self-test progress: the progress did not happen within 50ms")]

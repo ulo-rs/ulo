@@ -2,7 +2,7 @@
 //! `Send` future, as a user's own extractor or a hand-written handler awaits one. Compiling this
 //! file is the assertion: a wrapper whose `from_call` is an `async fn` fails it with
 //! "implementation of `Deserialize` is not general enough", or, for `Injected<Dep<dyn Timer>>`,
-//! "implementation of `Send` is not general enough" (transports DESIGN decision 107).
+//! "implementation of `Send` is not general enough".
 
 use std::borrow::Cow;
 use std::future::Future;

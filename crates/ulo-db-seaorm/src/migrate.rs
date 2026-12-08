@@ -33,6 +33,8 @@ pub struct SeaOrmMigrations<M> {
 }
 
 impl<M> SeaOrmMigrations<M> {
+    /// The migrations of the `sea-orm-migration` migrator `M`, written
+    /// `SeaOrmMigrations::<Migrator>::new()`.
     pub fn new() -> Self {
         SeaOrmMigrations { _migrator: PhantomData }
     }

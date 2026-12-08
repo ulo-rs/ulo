@@ -1,4 +1,4 @@
-//! Scenarios: errors.
+//! Scenarios: how a call's failures reach the caller, each as an error of the kind it names.
 
 use std::future::IntoFuture;
 use std::time::Duration;
@@ -15,21 +15,21 @@ use crate::cases::app::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// A handler's domain error, as the `err` envelope with its `kind`.
+/// A handler's domain error reaches the caller with the kind the error classifies as, `Conflict`.
 pub async fn domain_error<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     failed(fixture.rpc().request::<_, ()>(CONFLICT, &()).timeout(WAIT).await, ErrorKind::Conflict);
     fixture.stop().await;
 }
 
-/// A guard's refusal, as `forbidden`.
+/// A guard's refusal reaches the caller as `Forbidden`.
 pub async fn guard_refusal<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     failed(fixture.rpc().request::<_, ()>(GUARDED, &()).timeout(WAIT).await, ErrorKind::Forbidden);
     fixture.stop().await;
 }
 
-/// A handler's panic, as `internal`.
+/// A handler's panic reaches the caller as `Internal`.
 pub async fn panic<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     failed(fixture.rpc().request::<_, ()>(BOOM, &()).timeout(WAIT).await, ErrorKind::Internal);
@@ -37,8 +37,8 @@ pub async fn panic<B: Broker>() {
 }
 
 /// A `Payload<T>` that fails to decode, a string where the handler reads a struct: on a JSON link
-/// the payload parses and does not fit, `unprocessable`, and on a CBOR link, whose decode is the
-/// parse, `bad_request`.
+/// the payload parses and does not fit, `Unprocessable`, and on a link declaring `binary`, whose
+/// decode is the parse, `BadRequest`.
 pub async fn undecodable_payload<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let kind = if fixture.capabilities().binary { ErrorKind::BadRequest } else { ErrorKind::Unprocessable };
@@ -62,9 +62,10 @@ pub async fn substituted<B: Broker>() {
     fixture.stop().await;
 }
 
-/// A reply the link's codec cannot encode, the server's own failure: answered `internal` under the
-/// call's id at once, never left to the caller's own `Timeout`; on a link carrying streamed
-/// replies, an item it cannot encode ends the stream the same way after the items before it.
+/// A reply the link's codec cannot encode, the server's own failure: answered `Internal` under the
+/// call's id at once, never left to the caller's own `Timeout`. On a link carrying streamed
+/// replies, an item the codec cannot encode, and an item the link's frame encoding refuses, each
+/// end the stream the same way after the item before them.
 pub async fn unencodable_reply<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     // Twice the wait, so a server that sends nothing fails with the caller's `Timeout` rather

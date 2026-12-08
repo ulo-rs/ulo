@@ -1,9 +1,77 @@
-//! The HTTP transport (transports DESIGN §3): the [`Http`] marker and its context [`HttpCx`], the
-//! router every backend shares, extractors, responses and Server-Sent Events, the pre-dispatch
-//! stage ([`PreDispatch`], [`Middleware`], tower layers, [`Cors`]), the WebSocket upgrade hand-off
-//! point, the [`Backend`] SPI with [`Server`], [`embed`], which runs the app inside another
-//! framework's server, and [`config`], the other `ulo` crates' types the two servers' builders
-//! take.
+//! The HTTP transport of `ulo`: routing, extractors, responses, Server-Sent Events, the
+//! pre-dispatch stage, and the two ways an application meets the network, a standalone [`Server`]
+//! over a [`Backend`] or an [`embed`] inside another framework's server.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-http = "=0.1.0-alpha.3"
+//! ulo-http-hyper = "=0.1.0-alpha.3"     # the standalone server backend
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"  # `run`, the runtime and signal handling
+//! serde = { version = "1", features = ["derive"] }
+//! ```
+//!
+//! The crate has no cargo features. `ulo-http-hyper` re-exports [`Server`] over its backend as
+//! `ulo_http_hyper::Server`. To serve inside an existing axum, actix-web, poem, rocket or salvo
+//! application instead, use that framework's `ulo-http-*` crate, built on [`embed`].
+//!
+//! # First use
+//!
+//! ```no_run
+//! use ulo::{controller, handlers, module};
+//!
+//! #[controller]
+//! struct HelloController;
+//!
+//! #[handlers]
+//! impl HelloController {
+//!     #[ulo_http::get("/")]
+//!     fn hello(&self) -> &'static str {
+//!         "Hello, ulo!"
+//!     }
+//! }
+//!
+//! #[module(controllers = [HelloController])]
+//! struct AppModule;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     ulo_runtime_tokio::run(AppModule, ulo_http_hyper::Server::new("127.0.0.1:3000"))?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Handlers and extractors
+//!
+//! A handler is a method of a `#[handlers]` impl marked with one of [`get`], [`post`], [`put`],
+//! [`patch`], [`delete`], [`head`] or [`options`]. Its parameters are extractors, read in the order
+//! written after every guard admits and inside the interceptors; the first that fails ends the call
+//! and the handler does not run. At most one parameter consumes the body, checked at compile time.
+//! An unclaimed failure is answered as an `application/problem+json` document with the status
+//! below, and reaches the error handlers first as the source of a [`CallError`].
+//!
+//! | Extractor | Body | Fails with |
+//! | --- | --- | --- |
+//! | [`Json<T>`] | consumes | 400 empty or not JSON, 415 media type, 413 over the limit, 422 shape |
+//! | [`Form<T>`] | consumes | 400 empty, 415 media type, 413 over the limit, 422 shape |
+//! | [`Bytes`] | consumes | 413 over the limit |
+//! | [`BodyStream`] | consumes | 413 on a declared length over the limit; later errors arrive as items |
+//! | [`Multipart`] | consumes | 400 empty, 415 without `multipart/form-data` and a boundary, 413 |
+//! | [`Path<T>`] | none | 400 a value that does not parse; a shape the route lacks fails at startup |
+//! | [`Query<T>`] | none | 400 missing field or a value that does not parse |
+//! | [`Header<H>`] | none | 400 absent or unparsable |
+//! | [`HeaderMap`], [`HttpCx`] | none | never |
+//! | [`LastEventId`] | none | 400 not UTF-8 |
+//! | [`Host<T>`] | none | 500 when the hosting framework did not supply `T` |
+//!
+//! `Option<E>` is `None` where `E` finds nothing, and [`Valid<E>`] runs [`Validate`] on what `E`
+//! read, failing with 422. The body limit is the route's [`MaxBody`], else the server's
+//! (2 MiB by default).
+//!
+//! Every body extractor also fails 500 when a guard or interceptor took the body first
+//! ([`HttpCx::take_body`]), and 499 when the caller goes away mid-body. A body read outside an
+//! extractor, by a guard or a middleware, is bounded by no limit.
+//!
+//! # Handler example
 //!
 //! ```
 //! # use serde::Serialize;
@@ -45,8 +113,23 @@
 //! The method attributes build an [`HttpHandler`] for each handler, and a controller written without
 //! them builds the same value in its `Handlers::mount`.
 //!
+//! # Where things live
+//!
+//! - Requests through the server: [`AppService`] runs each one, [`Routing`] records the outcome.
+//! - Before routing: [`PreDispatch`] holds [`Middleware`], [`Cors`] and tower layers, each a
+//!   `tower::Layer` over [`Service`].
+//! - Answers: [`Response`], [`Created`], [`NoContent`], [`WithHeaders`], [`Sse`]; a miss is one of
+//!   [`NoRoute`], [`MethodNotAllowed`], [`MethodNotImplemented`], [`NotAcceptable`].
+//! - Errors: [`status_for`] maps an [`ErrorKind`] to its status, and [`WithHttpStatus`] gives one
+//!   [`CallError`] a status of its own.
+//! - Route metadata: [`MaxBody`], [`Timeout`].
+//! - WebSocket and other upgrades: [`Upgrades`], [`UpgradeHandler`].
+//! - Writing a backend: [`Backend`], [`BackendLimits`], [`HttpConfig`], [`config`].
+//!
 //! `ulo-http` owns routing, so every backend routes identically; a backend crate converts between
 //! its server and the `http` crate's types and maps the drain.
+
+#![warn(missing_docs)]
 
 mod backend;
 mod body;
@@ -99,7 +182,7 @@ pub mod multipart {
     pub use multer::{Error, Field};
 }
 
-/// The pre-dispatch stage as another transport runs it (X23): `ulo-grpc` builds
+/// The pre-dispatch stage as another transport runs it: `ulo-grpc` builds
 /// [`Stage<Grpc>`](stage::Stage) from `mounted.module_meta::<PreDispatch<Grpc>>()` in `prepare`,
 /// takes each method path's [`ScopedStage`](stage::ScopedStage), and runs both around its
 /// dispatcher with a [`StageHost`](stage::StageHost) that renders a failure as a gRPC status.
@@ -108,9 +191,13 @@ pub mod stage {
     pub use ulo_transport::prepare::Failure;
 }
 
+/// Support for generated code and sibling crates; see the module's own doc.
 #[doc(hidden)]
 pub mod __private;
 
+/// The `Classify` and `Validate` derives' support, named as `::ulo_http::__derive` by the code
+/// `ulo-transport-macros` writes in a crate whose manifest finds `ulo-http` before
+/// `ulo-transport` and `ulo-rpc`.
 #[doc(hidden)]
 pub use ulo_transport::__derive;
 
@@ -137,6 +224,9 @@ pub use transport::{ClientAddr, Http, HttpCarried, RequestHead};
 pub use upgrade::{UpgradeHandler, Upgrades};
 pub use ulo_http_macros::{delete, get, head, options, patch, post, put};
 
+/// `bytes::Bytes`, and as a handler parameter the whole request body, read up to the route's
+/// [`MaxBody`] whatever its `Content-Type`. It consumes the body: a handler has at most one
+/// body-consuming parameter, a second failing to compile.
 pub use bytes::Bytes;
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode};
 pub use ulo_transport::{

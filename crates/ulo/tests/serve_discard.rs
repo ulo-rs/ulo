@@ -1,13 +1,13 @@
-//! A transport's `serve` that fails once another trigger has arrived (section 9.5): the outcome
-//! reports the trigger alone, as ruled, and the failure is written to the log as a `warn` naming
-//! the transport and its error.
+//! A transport's `serve` that fails once another trigger has arrived: the outcome reports the
+//! trigger alone, and the failure is written to the log as a `warn` naming the transport and its
+//! error, so it is not lost without a trace.
 //!
-//! Capability pinned: 45 (no failure is lost without a trace). The outcome side of these races is
-//! `ulo-runtime-tokio/tests/app.rs`'s `two_serves_ending_on_one_poll_record_the_first_bound_once`
-//! and `a_serve_failing_after_a_close_is_no_failure`.
+//! The outcome side of these races is `ulo-runtime-tokio/tests/app.rs`'s
+//! `two_serves_ending_on_one_poll_record_the_first_bound_once` and
+//! `a_serve_failing_after_a_close_is_no_failure`.
 //!
-//! The file is its own test binary because it installs the process's global `tracing` subscriber:
-//! a runtime polls `serve` on whatever thread it likes, which a thread-local one would miss.
+//! The file is its own test binary because it installs the process's global `tracing` subscriber: a
+//! runtime polls `serve` on whatever thread it likes, which a thread-local one would miss.
 
 #[macro_use]
 mod common;

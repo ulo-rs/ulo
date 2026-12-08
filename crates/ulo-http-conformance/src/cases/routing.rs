@@ -1,4 +1,5 @@
-//! Scenarios: routing.
+//! Routing: a hit, the 404, 405, 501, `OPTIONS` and `HEAD` answers, and how a path is read:
+//! percent-decoding, dot segments, backslashes and a trailing slash.
 
 use http::Method;
 

@@ -1,4 +1,4 @@
-//! HTTP's rendering of the one error model (transports DESIGN §2.4, §3.6): RFC 9457
+//! HTTP's rendering of the one error model: RFC 9457
 //! `application/problem+json`, `type` `about:blank`, `title` the status phrase, `status` the code,
 //! `detail` the public message, `details` as an extension member.
 
@@ -98,6 +98,7 @@ pub fn status_for(kind: ErrorKind) -> StatusCode {
 /// }
 /// ```
 pub trait WithHttpStatus: sealed::Sealed {
+    /// The error with `status` in place of its kind's on HTTP; a later call replaces an earlier.
     fn with_http_status(self, status: StatusCode) -> Self;
 
     /// The status [`with_http_status`](Self::with_http_status) set, as it was set, so an error
@@ -240,7 +241,7 @@ pub(crate) fn draining(config: &HttpConfig) -> Response {
     response
 }
 
-/// 503 with `Retry-After`: a request an embedding received before the app listened (R14).
+/// 503 with `Retry-After`: a request an embedding received before the app listened.
 pub(crate) fn not_listening(config: &HttpConfig) -> Response {
     refusal(&CallError::new(ErrorKind::Unavailable, "the application is not yet listening"), config)
 }

@@ -5,10 +5,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::source::{Source, SourceFailure};
 use crate::tree::{Origin, Tree};
 
-/// The sources merged into one origin-carrying tree, as `main` loaded them.
+/// Every source's values merged into one tree, each value carrying its [`Origin`], as
+/// [`ConfigBuilder::load`] read them.
 ///
-/// A `Config` is a cheap handle: clone it into every module that reads a section. It holds the
-/// values of every source, secrets included, and its `Debug` prints none of them.
+/// Build one in `main` with [`Config::builder`], then read it with [`Section::read`] or import a
+/// [`ConfigModule`] over it. A `Config` is a cheap handle: clone it into every module that reads a
+/// section. The clones share one record of which keys a section has read, which
+/// `ConfigModule` reports from at `connect`. It holds the values of every source, secrets
+/// included, and its `Debug` prints none of them.
+///
+/// [`Section::read`]: crate::Section::read
+/// [`ConfigModule`]: crate::ConfigModule
 #[derive(Clone)]
 pub struct Config {
     pub(crate) loaded: Arc<Loaded>,
@@ -17,8 +24,9 @@ pub struct Config {
 pub(crate) struct Loaded {
     pub(crate) tree: Tree,
     pub(crate) failures: Vec<SourceFailure>,
-    /// Whether a `Defaults` source was added. A typed read is bounded by `DeserializeOwned` alone,
-    /// so it cannot call `Default`; the type's `#[serde(default)]` supplies what is missing.
+    /// Whether a `Defaults` source was added. Nothing reads it: a typed read is bounded by
+    /// `DeserializeOwned` alone, so it cannot call `Default`, and the type's `#[serde(default)]`
+    /// supplies what is missing.
     #[allow(dead_code)]
     pub(crate) defaults: bool,
     /// The paths of the leaves a section read consumed, shared by every clone of the `Config`.
@@ -26,6 +34,8 @@ pub(crate) struct Loaded {
 }
 
 impl Config {
+    /// An empty builder; add sources with [`ConfigBuilder::source`] in the order they layer, then
+    /// [`ConfigBuilder::load`].
     pub fn builder() -> ConfigBuilder {
         ConfigBuilder { sources: Vec::new() }
     }
@@ -54,22 +64,30 @@ impl fmt::Debug for Config {
     }
 }
 
-/// Collects sources in the order they layer.
+/// Collects sources in the order they layer; built by [`Config::builder`].
 pub struct ConfigBuilder {
     sources: Vec<Box<dyn Source>>,
 }
 
 impl ConfigBuilder {
     /// Adds a source that overrides every source added before it.
+    ///
+    /// A value from this source replaces the value at the same path in an earlier one, and tables
+    /// merge key by key, so a later source that sets `http.port` keeps an earlier `http.host`. A
+    /// table replaces a scalar at its path, and a scalar a table. An array is a value like any
+    /// other: a later array replaces an earlier one whole.
     pub fn source(mut self, source: impl Source + 'static) -> Self {
         self.sources.push(Box::new(source));
         self
     }
 
-    /// Reads every source and merges them. Never fails: a source that is missing (unless
-    /// `.optional()`), unreadable or malformed is recorded in the value, and each module that reads
-    /// a section from it reports that failure through `wire()`. Reads files, so it runs in `main`
-    /// and not inside a runtime worker.
+    /// Reads every source in the order added and merges them.
+    ///
+    /// Never fails: a source that is missing (unless `.optional()`), unreadable or malformed is
+    /// recorded in the value, and every section read of the result reports that failure, so it
+    /// reaches [`AppBuilder::wire`](ulo::AppBuilder::wire) through each module that reads one.
+    /// Reads files and the process environment synchronously, so it runs in `main` and not inside a
+    /// runtime worker.
     pub fn load(self) -> Config {
         let mut tree = Tree::empty();
         let mut failures = Vec::new();

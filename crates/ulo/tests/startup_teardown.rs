@@ -1,11 +1,10 @@
-//! The teardown of a connect walk that fails (section 9.2): the `OnModuleDestroy` hooks of every
-//! binding and module that had initialized run in the exact reverse of their startup order,
-//! each under its bound and all under `shutdown_timeout`, as at close, and what they record travels
-//! in the `teardown` field beside the failure's `error`. A binding with no init hook has
-//! initialized once it is built and checked, and a module with none once every singleton it
-//! registers has initialized, wherever either sits relative to the failure; either also waits for
-//! every singleton its destroy hooks read. A failed `load` tears down what it started the same
-//! way.
+//! The teardown of a connect walk that fails: the `OnModuleDestroy` hooks of every binding and
+//! module that had initialized run in the exact reverse of their startup order, each under its
+//! bound and all under `shutdown_timeout`, as at close, and what they record travels in the
+//! `teardown` field beside the failure's `error`. A binding with no init hook has initialized once
+//! it is built and checked, and a module with none once every singleton it registers has
+//! initialized, wherever either sits relative to the failure; either also waits for every singleton
+//! its destroy hooks read. A failed `load` tears down what it started the same way.
 //!
 //! Timeouts run on `Frozen`, whose every sleep ends at once, and where the cap starts on `Stepped`,
 //! whose clock the hooks move.

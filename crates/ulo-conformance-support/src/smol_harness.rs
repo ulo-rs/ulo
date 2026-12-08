@@ -10,10 +10,16 @@ use crate::Harness;
 /// The threads running a scenario's executor beside the test's own.
 const WORKERS: usize = 3;
 
-/// smol as a broker's [`Harness`]: each scenario on an `async-executor` `Executor` of its own, run
+/// smol as a suite's [`Harness`]: each scenario on an `async-executor` `Executor` of its own, run
 /// by the test's thread and three more through `Smol::block_on`, so a task may be polled on
 /// another thread than the one that spawned it, and finds the runtime there too; the scenario that
 /// runs on one thread runs its executor on the test's thread alone. No tokio runtime runs.
+///
+/// # Panics
+///
+/// [`runtime`](Harness::runtime) panics outside [`block_on`](Harness::block_on) and
+/// [`block_on_one_thread`](Harness::block_on_one_thread), on a thread running no scenario's
+/// executor.
 pub struct OnSmol;
 
 impl Harness for OnSmol {

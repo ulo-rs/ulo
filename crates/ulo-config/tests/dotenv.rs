@@ -1,7 +1,7 @@
-//! The `.env` subset the crate's own parser reads (integrations DESIGN §2.1, the table of
-//! forms): `KEY=VALUE` with an optional `export ` prefix, single quotes literal, `\n` `\"` `\\`
-//! in double quotes, `#` comments, no expansion, no multi-line values, a line number for every
-//! value and every problem, and a key written twice a problem naming both lines.
+//! The `.env` subset the crate's own parser reads: `KEY=VALUE` with an optional `export ` prefix,
+//! single quotes literal, `\n` `\"` `\\` in double quotes, `#` comments, no expansion, no
+//! multi-line values, a line number for every value and every problem, and a key written twice a
+//! problem naming both lines.
 
 mod common;
 

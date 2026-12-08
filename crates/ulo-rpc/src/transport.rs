@@ -15,9 +15,14 @@ use crate::frame::Data;
 use crate::link::Pattern;
 use crate::queue::Drain;
 
-/// The RPC transport, key `"rpc"`: one execution per call or event. `#[guards(rpc = ..)]` scopes an
-/// entry to its handlers. Its inputs, [`CallHeaders`] and [`LinkInfo`], are seeded into every
-/// call's execution and declared by the transport itself.
+/// The RPC transport's marker type, key `"rpc"`: the `T` in `Guard<Rpc>`, `Interceptor<Rpc>`,
+/// `HandlerSpec<Rpc, _>` and [`FromCall<Rpc>`](FromCall).
+///
+/// Every call and every event runs in an execution of its own, whose context is [`RpcCx`] and
+/// whose answer is a [`Reply`]. In an enhancer attribute, `rpc = ..` scopes an entry to RPC
+/// handlers, as in `#[guards(rpc = ServiceTokenGuard)]`. The execution inputs [`CallHeaders`] and
+/// [`LinkInfo`] are seeded into every call's execution, so a dependency resolved inside it can
+/// read them.
 pub struct Rpc;
 
 impl Transport for Rpc {
@@ -31,8 +36,11 @@ impl Transport for Rpc {
     }
 }
 
-/// One call's context: `Clone + Send + Sync`, every clone the same call. The execution, the
-/// pattern, the headers, the link, and the app's `Timer`.
+/// One call's or event's context: what a guard, an interceptor or an error handler receives as
+/// `&RpcCx`, and what a handler takes as a `cx: RpcCx` parameter.
+///
+/// It carries the call's execution, the pattern the call named, its headers, the link it arrived
+/// on, the app and the app's `Timer`. Cloning is cheap, and every clone is the same call.
 #[derive(Clone)]
 pub struct RpcCx {
     pub(crate) inner: Arc<CxInner>,
@@ -73,15 +81,21 @@ impl RpcCx {
 }
 
 impl RpcCx {
+    /// The call's execution: its deadline, its cancellation and the dependencies resolved in it.
     pub fn exec(&self) -> &ExecutionRef {
         &self.inner.exec
     }
 
+    /// The execution's extensions, where a guard or an interceptor leaves values for the handler.
     pub fn extensions(&self) -> &Extensions {
         self.inner.exec.extensions()
     }
 
-    /// The extension `T` a guard wrote, as `Ext<T>` reads it.
+    /// The extension `T` a guard or an interceptor wrote, as an `Ext<T>` parameter reads it.
+    ///
+    /// # Errors
+    ///
+    /// A [`LookupError`], `NotFound` when this execution holds no `T`.
     pub fn ext<T: Send + Sync + 'static>(&self) -> Result<Ext<T>, LookupError> {
         self.inner.exec.resolver().ext::<T>()
     }
@@ -91,14 +105,17 @@ impl RpcCx {
         self.inner.pattern.as_str()
     }
 
+    /// The headers the call carried.
     pub fn headers(&self) -> &CallHeaders {
         &self.inner.headers
     }
 
+    /// The link the call arrived on.
     pub fn link(&self) -> &LinkInfo {
         &self.inner.link
     }
 
+    /// The app serving the call.
     pub fn app(&self) -> &AppHandle {
         &self.inner.app
     }
@@ -115,9 +132,7 @@ impl RpcCx {
 
     /// `value` encoded by the link's codec as the call's one `res`, as a handler returning a
     /// `Serialize` value is answered: what an error handler claiming an error answers with a value
-    /// of its own. `Reply::None` is the empty answer. On a call whose reply reaches its caller, a value
-    /// that writes raw bytes, `Bytes`, `Some(Bytes)` or `BytesMut` among them, fails with the
-    /// reason `binary_unsupported` on a link whose codec is JSON.
+    /// of its own. `Reply::None` is the empty answer.
     ///
     /// ```
     /// # use ulo::BoxError;
@@ -134,6 +149,13 @@ impl RpcCx {
     ///     }
     /// }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// An [`IntoReplyError`], which the caller reads as `Internal`: a value the codec refuses, and,
+    /// on a call whose reply reaches its caller over a link whose codec is JSON, a value that
+    /// writes raw bytes, `Bytes`, `Some(Bytes)` or `BytesMut` among them, carrying the reason
+    /// `binary_unsupported`.
     pub fn reply<T: Serialize + ?Sized>(&self, value: &T) -> Result<Reply, IntoReplyError> {
         encode_reply(self.codec(), self.inner.answers, value).map(Reply::One)
     }
@@ -196,18 +218,25 @@ impl FromCall<Rpc> for RpcCx {
     }
 }
 
-/// What a handler answers, and what an interceptor's `next.run()` returns: nothing (an event, or
-/// a call answered with an empty `res`), one payload written as `res`, or a stream of payloads,
-/// each written as `item` and the end as `end`. An `Err` item runs `dispatch_late` and is written
-/// as `err`, which ends the stream and is reported `CutOff`. An error handler builds one from a
-/// value with [`RpcCx::reply`] or [`RpcCx::reply_stream`], which encode with the link's codec.
+/// An RPC call's answer: what a handler's return value becomes, what an interceptor's `next.run()`
+/// returns, and what an error handler answers with in place of an error.
 ///
-/// The dispatcher tracks a stream for `on_stream_end` once it writes it as the call's reply. A
-/// stream an interceptor discards, answering something else, was never the reply and reports
+/// Most code never names it: a handler returns a `Serialize` value or a stream, and the attributes
+/// convert it. An interceptor or an error handler builds one from a value with [`RpcCx::reply`] or
+/// [`RpcCx::reply_stream`], which encode with the link's codec, and a hand-written handler answers
+/// one directly.
+///
+/// An `Err` item of a `Many` stream goes to the matched handler's error handlers through
+/// [`ulo::dispatch_late`] and is then written as an `err` frame, which ends the stream; the stream
+/// is reported to stream-end hooks as cut off. Those hooks see a stream once the server writes it
+/// as the call's reply: a stream an interceptor discards in favour of another answer reports
 /// nothing.
 pub enum Reply {
+    /// No payload: an empty `res` for a call, and nothing for an event.
     None,
+    /// One payload, already encoded by the link's codec, written as a `res` frame.
     One(Data),
+    /// A streamed reply: each `Ok` payload written as an `item` frame, then `end`.
     Many(BoxStream<'static, Result<Data, BoxError>>),
 }
 
@@ -235,12 +264,22 @@ impl fmt::Debug for Reply {
     }
 }
 
-/// A call's headers, the frame's `h` or the broker's own headers, as an execution input and as a
-/// handler parameter. Reserved: `deadline-ms`, the remaining time, which the client writes from a
-/// call's bound, refusing a call whose caller set it, and which becomes the execution's deadline,
-/// a call whose value the server cannot read being refused `BadRequest` before its handler runs.
+/// A call's headers: the frame's `h` on TCP, UDP and Redis, the broker's own message headers on
+/// NATS, AMQP, MQTT and Kafka. A handler takes them as a `CallHeaders` parameter, a guard reads
+/// them through [`RpcCx::headers`], and the client sets them with `.header(name, value)` on a call.
 ///
-/// The W3C Trace Context headers are reserved per call (integrations §6.3). On a call made
+/// Names are kept as sent, in order, and a name may repeat. [`get`](Self::get) matches a name
+/// exactly, case included; the framework's own reads of `traceparent` and `tracestate` ignore
+/// case.
+///
+/// `deadline-ms` is reserved: the client writes it from the call's bound, the time left in
+/// milliseconds, and refuses a call whose caller set it. The server makes it the execution's
+/// deadline, and refuses a call whose value it cannot read `BadRequest` with the reason
+/// `bad_deadline` before the handler runs. Both match the name exactly, case included: a
+/// `Deadline-Ms` header is neither refused by the client nor read by the server, and travels as an
+/// ordinary header.
+///
+/// The W3C Trace Context headers are reserved per call. On a call made
 /// `.within` an execution that carries a trace context, forwarded or its own, the client writes
 /// `traceparent` from it and refuses a caller's, `BadRequest` with the reason `"reserved_header"`.
 /// It writes `tracestate` too: a context the execution received is forwarded as it arrived, and a
@@ -265,27 +304,32 @@ impl fmt::Debug for CallHeaders {
 }
 
 impl CallHeaders {
+    /// No headers.
     pub fn new() -> Self {
         CallHeaders::default()
     }
 
-    /// The first value under `name`.
+    /// The first value under `name`, matched exactly.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.entries.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
     }
 
+    /// Appends `value` under `name`, keeping any value already under it.
     pub fn insert(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.entries.push((name.into(), value.into()));
     }
 
+    /// Every `(name, value)` pair, in the order received or inserted.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.entries.iter().map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
+    /// The number of `(name, value)` pairs, a repeated name counted once per value.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether there are no headers.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -305,9 +349,9 @@ impl FromCall<Rpc> for CallHeaders {
     }
 }
 
-/// The link a call arrived on, as an execution input: its name, the registry's
-/// `messaging.system` value on a broker, and the peer on TCP and UDP, which those links attach to
-/// every delivery's reply path, an event's included.
+/// The link a call arrived on, read with [`RpcCx::link`] and seeded into the execution as an
+/// input: its name, which on a broker is also the OpenTelemetry `messaging.system` value, and the
+/// caller's address on TCP and UDP, events included.
 #[derive(Clone, Debug)]
 pub struct LinkInfo {
     pub(crate) name: &'static str,
@@ -326,10 +370,14 @@ impl LinkInfo {
     }
 }
 
-/// The source of the `Unavailable` a pattern nothing handles raises on TCP and UDP through
-/// `recover(None, ..)`, answered as `err` with `reason: "pattern_unhandled"`:
-/// `err.downcast_ref::<CallError>()?.source_as::<NoHandler>()` tells it from a handler's own
-/// `Unavailable`.
+/// The source of the `Unavailable` error a request raises when it names a pattern no handler on
+/// the server takes. On TCP and UDP a caller can name any pattern. A broker link delivers what the
+/// server subscribed to, and the server routes by the exact pattern, so on NATS and MQTT a handler
+/// pattern holding a wildcard subscribes to subjects or topics that then reach no handler.
+///
+/// The global error handlers receive the error; unclaimed, it is answered as an `err` frame with
+/// the reason `pattern_unhandled`. An error handler tells it from a handler's own `Unavailable`
+/// with `err.downcast_ref::<CallError>().and_then(|call| call.source_as::<NoHandler>())`.
 #[derive(Debug)]
 pub struct NoHandler {
     pub(crate) pattern: String,
@@ -342,6 +390,7 @@ impl NoHandler {
         NoHandler { pattern: pattern.to_owned() }
     }
 
+    /// The pattern the request named.
     pub fn pattern(&self) -> &str {
         &self.pattern
     }

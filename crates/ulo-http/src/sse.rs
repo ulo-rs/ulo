@@ -1,4 +1,4 @@
-//! Server-Sent Events, following the WHATWG HTML specification (transports DESIGN §3.1, §2.6).
+//! Server-Sent Events, following the WHATWG HTML specification.
 
 use std::error::Error;
 use std::fmt;
@@ -47,6 +47,8 @@ pub struct Sse<S> {
 }
 
 impl<S> Sse<S> {
+    /// The response for `stream`, whose items are [`SseItem`]s: no keep-alive and no end event
+    /// until set.
     pub fn new(stream: S) -> Self {
         Sse { stream, keep_alive: None, end_event: None }
     }
@@ -86,6 +88,8 @@ pub struct Event {
 }
 
 impl Event {
+    /// Sets the event's data, replacing any set before; see [`Event`] for how it is split into
+    /// lines.
     pub fn data(self, data: impl Into<String>) -> Self {
         Event { data: Some(data.into()), ..self }
     }
@@ -95,10 +99,13 @@ impl Event {
         Ok(Event { data: Some(serde_json::to_string(value)?), ..self })
     }
 
+    /// Sets the event's `id`, which a reconnecting client returns as `Last-Event-ID`.
     pub fn id(self, id: EventId) -> Self {
         Event { id: Some(id), ..self }
     }
 
+    /// Sets the event's `event` name, which a browser's `EventSource` dispatches it under; unset, it
+    /// dispatches as `message`.
     pub fn event(self, name: EventName) -> Self {
         Event { event: Some(name), ..self }
     }
@@ -155,6 +162,11 @@ impl Event {
 pub struct EventId(String);
 
 impl EventId {
+    /// `id` as an event id.
+    ///
+    /// # Errors
+    ///
+    /// [`EventFieldError`] when `id` holds CR, LF or U+0000.
     pub fn new(id: impl Into<String>) -> Result<Self, EventFieldError> {
         let id = id.into();
         if id.contains(['\r', '\n']) {
@@ -166,6 +178,7 @@ impl EventId {
         Ok(EventId(id))
     }
 
+    /// The id as given.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -176,6 +189,11 @@ impl EventId {
 pub struct EventName(String);
 
 impl EventName {
+    /// `name` as an event name.
+    ///
+    /// # Errors
+    ///
+    /// [`EventFieldError`] when `name` holds CR or LF.
     pub fn new(name: impl Into<String>) -> Result<Self, EventFieldError> {
         let name = name.into();
         if name.contains(['\r', '\n']) {
@@ -184,6 +202,7 @@ impl EventName {
         Ok(EventName(name))
     }
 
+    /// The name as given.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -215,6 +234,7 @@ impl Error for EventFieldError {}
 /// `CallError`, a `Classify` error among them, so its kind survives into the error handlers on the
 /// late path.
 pub trait SseItem: Send + 'static {
+    /// The event to write, or the error to send down the late path.
     fn into_event(self) -> Result<Event, CallError>;
 }
 

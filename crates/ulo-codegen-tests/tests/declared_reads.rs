@@ -1,5 +1,5 @@
-//! A generated `Construct` declares every injection point it reads, so the declared-read check
-//! (DESIGN section 3.4) never refuses it: a field of each shape constructs.
+//! A generated `Construct` declares every injection point it reads, so the check that a
+//! construction reads only what it declared never refuses it: a field of each shape constructs.
 
 use ulo::{App, Dep, ExecOptions, Ext, Many, injectable, module};
 

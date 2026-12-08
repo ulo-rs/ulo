@@ -1,4 +1,4 @@
-//! Scenarios: sse.
+//! Server-sent events: a failing item and delivery as each event is produced.
 
 use crate::wire::{Exchange, same_as_reference, start};
 use crate::{Host, Mode};

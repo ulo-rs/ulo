@@ -74,7 +74,7 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 ///
 /// A server's `listen` and a client's connect wait for Redis at most
 /// [`connect_within`](Self::connect_within), 30 s unset, and a wait that runs out fails with
-/// [`ConnectTimedOut`](ulo_rpc::ConnectTimedOut).
+/// [`ConnectTimedOut`].
 ///
 /// The link reads two things off the receiver count a `PUBLISH` answers. A request or streamed
 /// request that no subscriber receives fails the call `Unavailable` with
@@ -92,10 +92,6 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 /// reaching different nodes, across a Cluster's nodes, through a replica read or after a failover
 /// behind one address moved either connection, would see a delivered request answered
 /// `no_destination` and a waiting caller's calls cancelled.
-///
-/// The MQTT link reads no lost caller, though its PUBACK reason 0x10 resembles this count: a broker
-/// may omit it, may answer it for a caller whose reply subscription has not reached the publishing
-/// node yet, and `rumqttc` keeps a published reply's packet id out of reach.
 pub struct Redis {
     pub(crate) url: String,
     pub(crate) codec: Codec,
@@ -562,7 +558,7 @@ struct ServerSide {
 
 /// A held call's reply path holds the table it is held in and the writer's queue, so a side
 /// dropped with calls held, its link dropped without `close`, would keep them, the writer and its
-/// publisher connection (F429).
+/// publisher connection.
 impl Drop for ServerSide {
     fn drop(&mut self) {
         self.calls.clear();

@@ -1,4 +1,4 @@
-//! Scenarios: payloads.
+//! Scenarios: binary payloads and payloads over the link's frame bound.
 
 use std::time::Duration;
 
@@ -12,7 +12,9 @@ use crate::cases::app::{BYTES, ECHO, Fixture, Mounts, failed, refused_at_startup
 /// every broker that has one.
 const LARGE: usize = 8 * 1024 * 1024;
 
-/// A binary payload round trip where the link reports `binary`, the pre-I/O refusal with `binary_unsupported` where it reports JSON.
+/// A binary payload makes the round trip where the link declares `binary`. Where it does not, the
+/// client refuses the call before any I/O, `BadRequest` with the reason `binary_unsupported`, and
+/// a server mounting a binary handler is refused at startup.
 pub async fn binary<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let payload = Bytes::from_static(&[0x00, 0x01, 0xfe, 0xff]);
@@ -28,7 +30,9 @@ pub async fn binary<B: Broker>() {
     fixture.stop().await;
 }
 
-/// An oversized payload, as `bad_request` with `payload_too_large`.
+/// A payload one byte over the link's declared `max_frame` fails `BadRequest` with the reason
+/// `payload_too_large`. A link declaring no `max_frame` either carries an 8 MiB payload or refuses
+/// it the same way.
 pub async fn oversized<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     match fixture.capabilities().max_frame {

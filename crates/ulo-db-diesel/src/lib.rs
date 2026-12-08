@@ -1,52 +1,141 @@
-//! The Diesel store for `ulo-db` (integrations DESIGN §4.6): a deadpool `Pool` of diesel-async
-//! connections for Postgres and MySQL, and for SQLite through `SyncConnectionWrapper`.
+//! Diesel stores for ulo: [`Postgres`], [`MySql`] and [`Sqlite`] as [`Store`](ulo_db::Store)s.
+//! Each binds a deadpool pool of diesel-async connections, [`PgPool`], [`MySqlPool`] or
+//! [`SqlitePool`], so a provider takes `Dep<PgPool>`, checks out a connection and queries it with
+//! diesel-async's `RunQueryDsl`. SQLite's connection is diesel's own `SqliteConnection` inside
+//! diesel-async's `SyncConnectionWrapper`. The connect, retry, close, health and migration-lock
+//! policy is `ulo-db`'s, and [`DieselModule`] is its [`StoreModule`](ulo_db::StoreModule).
 //!
-//! ```ignore
-//! # // reason: embed_migrations! reads a migrations directory beside the manifest at compile time, and this crate has none
-//! use diesel_migrations::EmbeddedMigrations;
-//! use ulo_db_diesel::{DieselMigrations, DieselModule, Postgres};
-//!
-//! const MIGRATIONS: EmbeddedMigrations = diesel_migrations::embed_migrations!();
-//!
-//! m.import(DieselModule::<Postgres>::from_config(&config, "database")
-//!     .migrate(DieselMigrations::new(MIGRATIONS)));
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-config = "=0.1.0-alpha.3"
+//! ulo-db-diesel = { version = "=0.1.0-alpha.3", features = ["postgres"] }
+//! diesel = "2"
+//! diesel-async = "0.9"
+//! diesel_migrations = "2"
 //! ```
 //!
-//! One feature per engine, `postgres`, `mysql` and `sqlite`, each bringing its store. Every store
-//! needs the app to run on tokio, and an app on any other runtime fails `connect` with
-//! `ulo_db::UnsupportedRuntime` inside `ulo::Permanent`.
+//! ```
+//! # #[cfg(feature = "postgres")]
+//! # mod example {
+//! use diesel_async::RunQueryDsl;
+//! use ulo::{Dep, Module, ModuleDef, ModuleIdentity, injectable};
+//! use ulo_config::Config;
+//! use ulo_db_diesel::{DieselModule, PgPool, Postgres};
 //!
-//! diesel-async's Postgres and MySQL connections are async, so no query blocks a worker. The crate's
-//! blocking path is `Given`, a `SpawnBlocking` over the handle of the runtime the app was given: the
-//! name check proves the app's runtime is tokio's, not that the thread polling a query has tokio's
-//! context, and diesel-async's default `SpawnBlocking` builds a hidden runtime where it finds none,
-//! a runtime found rather than given. The migrations run through `Given` on that runtime's blocking
-//! pool.
+//! #[injectable]
+//! pub struct Maintenance {
+//!     pool: Dep<PgPool>,
+//! }
 //!
-//! `build` of deadpool's pool connects nothing, so `.lazy()` is offered. diesel-async's errors lose
-//! the SQLSTATE, so wrong credentials and an unknown database arrive alike as
-//! `DatabaseError(Unknown, message)`, and the store tells a permanent failure from a retryable one
-//! by the message. A server writing its messages in a language other than English reports bad
-//! credentials in text the store does not recognise, and the start then retries them to the connect
-//! bound.
+//! impl Maintenance {
+//!     pub async fn vacuum(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//!         let mut conn = self.pool.get().await?;
+//!         diesel::sql_query("VACUUM").execute(&mut *conn).await?;
+//!         Ok(())
+//!     }
+//! }
 //!
-//! `validate` parses a Postgres URL with tokio-postgres's parser and a MySQL URL with mysql_async's,
-//! the parsers diesel-async connects through. A SQLite location is a path, `:memory:`, a `file:`
-//! URI or `sqlite://<path>`.
+//! pub struct Root {
+//!     config: Config,
+//! }
+//!
+//! impl Module for Root {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         // The section `database` holds `url` and, optionally, `max_size` and
+//!         // `wait_timeout_secs`: `DieselOptions`.
+//!         m.import(DieselModule::<Postgres>::from_config(&self.config, "database"));
+//!         m.provide::<Maintenance>();
+//!     }
+//! }
+//! # }
+//! ```
+//!
+//! Embedded migrations go through [`DieselMigrations`]:
+//!
+//! ```ignore
+//! // reason: `embed_migrations!` reads a `migrations` directory beside the manifest at compile
+//! // time, and this crate has none.
+//! use diesel_migrations::{EmbeddedMigrations, embed_migrations};
+//! use ulo::{Module, ModuleDef, ModuleIdentity};
+//! use ulo_config::Config;
+//! use ulo_db_diesel::{DieselMigrations, DieselModule, Postgres};
+//!
+//! const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
+//!
+//! pub struct Root {
+//!     config: Config,
+//! }
+//!
+//! impl Module for Root {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.import(
+//!             DieselModule::<Postgres>::from_config(&self.config, "database")
+//!                 .migrate(DieselMigrations::new(MIGRATIONS)),
+//!         );
+//!     }
+//! }
+//! ```
+//!
+//! # Features
+//!
+//! `postgres`, `mysql` and `sqlite`, one per engine, each bringing its store. None is on by
+//! default.
+//!
+//! # Runtime
+//!
+//! Every store needs the app to run on tokio, through `ulo-runtime-tokio`; any other runtime
+//! fails `connect` with `ulo_db::UnsupportedRuntime` inside `ulo::Permanent`.
+//!
+//! diesel-async's Postgres and MySQL connections are async, so no query blocks a worker. SQLite
+//! queries, the Postgres connect and the migrations run on the blocking pool of the runtime the
+//! app was given, through a handle read inside the store's own tasks. diesel-async's default for
+//! SQLite would build a hidden runtime wherever it finds none; this crate never does.
+//!
+//! # Errors
+//!
+//! deadpool's `build` connects nothing, so `create` makes no connection and `.lazy()` is
+//! available. diesel-async's errors lose the SQLSTATE: wrong credentials and an unknown database
+//! both arrive as `DatabaseError(Unknown, message)`, so the store tells a permanent failure from
+//! a retryable one by the message. A server writing its messages in a language other than English
+//! reports bad credentials in text the store does not recognise, and the start then retries them
+//! to the connect bound.
+//!
+//! `validate` parses a Postgres URL with tokio-postgres's parser and a MySQL URL with
+//! mysql_async's, the parsers diesel-async connects through. A SQLite location is a path,
+//! `:memory:`, a `file:` URI or `sqlite://<path>`.
+//!
+//! # Migrations
 //!
 //! `.migrate(..)` runs `diesel_migrations`, which takes no lock, under `ulo-db`'s migration lock:
-//! `pg_advisory_lock` and `GET_LOCK` on a session of their own, and for a SQLite file an OS lock on
-//! `<file>.ulo-migrate.lock` beside it, which is left in place. A migration using
-//! `CREATE INDEX CONCURRENTLY` can deadlock against a session waiting on the advisory lock.
+//! `pg_advisory_lock` and `GET_LOCK` on a session of their own, and for a SQLite file an OS lock
+//! on `<file>.ulo-migrate.lock` beside it, which is left in place. The MySQL lock name is
+//! `ulo-db-sqlx`'s, so a SQLx store and a Diesel store migrating one database take turns. A
+//! migration using `CREATE INDEX CONCURRENTLY` can deadlock against a session waiting on the
+//! advisory lock.
 //!
 //! The SQLite wait polls the file lock and makes its last attempt 10 ms before the bound, so that
-//! its answer reaches `ulo-db`'s clock first. A lock freed in those last 10 ms is missed by design:
-//! the start fails with the retryable lock timeout, and the restart takes the lock. A wait whose
-//! thread panics is `Permanent` and logged at `error` with the panic's message.
+//! its answer reaches `ulo-db`'s clock first. A lock freed in those last 10 ms is missed: the start
+//! fails with the retryable lock timeout, and the restart takes the lock. A wait whose thread
+//! panics is `Permanent` and logged at `error` with the panic's message.
 //!
-//! # TLS coverage
+//! # TLS
 //!
-//! No test exercises a TLS connection through this store, for Postgres or MySQL.
+//! diesel-async connects Postgres with tokio-postgres's `NoTls`, so the default `sslmode=prefer`
+//! connects in plain text even to a server that offers TLS, and `sslmode=require` fails every
+//! connect with `error performing TLS handshake`. That failure is not classified permanent, so a
+//! start under `sslmode=require` retries until `connect_within` runs out. This crate builds
+//! mysql_async without a TLS backend. No test exercises a TLS connection through this store.
+
+#![warn(missing_docs)]
 
 mod classify;
 mod lock;
@@ -66,5 +155,10 @@ pub use store::{PgPool, Postgres};
 #[cfg(feature = "sqlite")]
 pub use store::{Sqlite, SqlitePool};
 
-/// `StoreModule` for this crate's stores: `DieselModule::<Postgres>`.
+/// The store module for this crate's stores: `DieselModule::<Postgres>`, `DieselModule::<MySql>`,
+/// `DieselModule::<Sqlite>`.
+///
+/// A name for [`ulo_db::StoreModule`], whose page documents the builder: `from_config`,
+/// `from_options`, `connect_within`, `retries`, `backoff`, `lazy`, `without_health_check`,
+/// `migrate` and `migrate_within`.
 pub type DieselModule<S> = ulo_db::StoreModule<S>;

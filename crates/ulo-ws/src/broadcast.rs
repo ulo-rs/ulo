@@ -1,5 +1,4 @@
-//! The broadcast adapter SPI, written without macros, and the in-memory adapter (transports
-//! DESIGN §4.3).
+//! The broadcast adapter SPI, written without macros, and the in-memory adapter.
 //!
 //! An adapter carries a frame between the processes of one application: `publish` sends it to
 //! every process, and each process's `subscribe` stream delivers it to that process's own members
@@ -20,9 +19,16 @@ use ulo::{BoxError, BoxFuture, ModuleSettings, Timer};
 
 use crate::connection::ConnId;
 
-/// The broadcast SPI: an in-memory adapter for one process, `ulo_ws_redis::Redis` across
-/// processes. Set on the module, `WsModule::for_root().broadcast(adapter)`; the module binds it
-/// as `dyn BroadcastAdapter`.
+/// What carries a broadcast between the processes of one application: [`InMemory`] for one
+/// process, `ulo_ws_redis::Redis` across processes.
+///
+/// Set on the module, `WsModule::for_root().broadcast(adapter)`; the module binds it as
+/// `dyn BroadcastAdapter`. [`Broadcast::emit`](crate::Broadcast::emit) calls
+/// [`publish`](Self::publish) once per [`Target`]. The first server serving gateways to bind
+/// calls [`subscribe`](Self::subscribe) once for the application, and delivers what the stream
+/// yields to this process's members of each target until the server closes. An adapter carrying
+/// broadcasts between processes writes them in the form [`wire`] defines. Delivery is best effort: an adapter may drop a broadcast,
+/// and nothing retries it.
 pub trait BroadcastAdapter: Send + Sync + 'static {
     /// What the adapter refuses before any I/O: on an adapter tied to a tokio runtime, being built
     /// outside one and given none. `WsModule`'s init hook calls it, so the refusal fails `connect`
@@ -72,12 +78,14 @@ pub trait BroadcastAdapter: Send + Sync + 'static {
 pub struct Target {
     /// The gateway path or namespace addressed; `None` addresses every gateway.
     pub gateway: Option<String>,
+    /// Which connections of the addressed gateways it reaches.
     pub audience: Audience,
     /// Connections left out.
     pub except: Vec<ConnId>,
 }
 
 impl Target {
+    /// The target with these fields, for an adapter reading one back.
     pub fn new(gateway: Option<String>, audience: Audience, except: Vec<ConnId>) -> Self {
         Target { gateway, audience, except }
     }
@@ -87,8 +95,11 @@ impl Target {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Audience {
+    /// Every connection.
     All,
+    /// The connections that joined the room.
     Room(String),
+    /// One connection, on the process its id names.
     Client(ConnId),
 }
 
@@ -150,6 +161,7 @@ impl Default for Channel {
 }
 
 impl InMemory {
+    /// An adapter with a channel of its own.
     pub fn new() -> Self {
         InMemory::default()
     }
@@ -424,7 +436,7 @@ pub mod wire {
     mod tests {
         use super::cut_between;
 
-        /// Q34-29: the head and the tail are kept, each cut inward at a character boundary, and a
+        /// The head and the tail are kept, each cut inward at a character boundary, and a
         /// text within the two is kept whole. Planted break: the head cut alone, which loses the
         /// tail serde writes its position into.
         #[test]

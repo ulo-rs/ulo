@@ -1,4 +1,4 @@
-//! Shared harness for the core test series (`CORE_TEST_PLAN.md` section 0).
+//! Shared harness for the core tests.
 //!
 //! Every integration test file declares `#[macro_use] mod common;` and uses the value-level API
 //! only; no macro from `ulo-macros` appears here. Not every file uses every helper, so unused
@@ -15,7 +15,7 @@
 //! - [`wires`]: the opposite, `wire()` must succeed.
 //! - [`entry!`] and [`entries!`]: pick the entries of one variant out of a report and destructure
 //!   them in one expression, so an assertion names variant and fields and not message text.
-//! - [`variants`]: the variant name of each entry, in report order (steps 1 to 6 of section 10.1).
+//! - [`variants`]: the variant name of each entry, in report order, which is the order of the wiring passes.
 //! - [`Probe`]: records the order in which fixtures were constructed or hooks ran.
 //! - [`Frozen`]: a `Timer` whose every sleep ends at once, so an app has a clock without a runtime.
 //! - [`TA`], [`TB`], [`GuardA`]: two test transports and a guard for one of them, for role keys.
@@ -25,7 +25,7 @@
 //! - [`Boom`]: an error type with a message, for failing factories and `try_value`.
 //!
 //! Tests that need a runtime (hooks, constructor waits) use `#[tokio::test]` with
-//! `ulo_runtime_tokio::Tokio::current()`; B1 needs none, since wiring is synchronous.
+//! `ulo_runtime_tokio::Tokio::current()`; a wiring test needs none, since wiring is synchronous.
 
 #![allow(dead_code, unused_macros)]
 
@@ -143,8 +143,8 @@ pub fn wires_with(builder: AppBuilder) -> App<Wired> {
     }
 }
 
-/// The variant name of every entry, in report order. The report lists entries by step, so this is
-/// also the order of section 10.1.
+/// The variant name of every entry, in report order. The report lists entries by the wiring pass
+/// that found them.
 pub fn variants(errors: &WiringErrors) -> Vec<String> {
     errors.iter().map(variant).collect()
 }
@@ -306,8 +306,6 @@ impl ulo::Construct for GuardA {
     }
 }
 
-// ---- Appended by batch B3 (scopes, executions, lookups, overrides). Nothing above changed. ----
-
 /// A shared construction counter: clone it into a factory, `bump` where the instance is built.
 #[derive(Clone, Default)]
 pub struct Count(Arc<std::sync::atomic::AtomicUsize>);
@@ -365,8 +363,6 @@ macro_rules! controller {
         }
     };
 }
-
-// Appended by batch B2: connect and qualified-read helpers.
 
 /// `wire()` then `connect()` on `root` with the default builder (no `Timer`, no runtime). Panics
 /// with the startup error when either step fails.
@@ -433,8 +429,6 @@ pub async fn connected_on_tokio(root: impl Module) -> ulo::App<ulo::Connected> {
 pub async fn close(app: ulo::App<ulo::Connected>) {
     app.close(ulo::Signal::new("test")).await.unwrap_or_else(|error| panic!("close() failed: {error:?}"));
 }
-
-// ---- Appended by batch B4 (hooks, readiness, phases, lazy loading, shutdown). Nothing above changed. ----
 
 /// What happened, in order, with owned text: a [`Probe`] whose entries are built at run time.
 #[derive(Clone, Default)]
@@ -727,9 +721,7 @@ pub async fn within<F: std::future::Future>(what: &str, fut: F) -> F::Output {
     }
 }
 
-// ---- Appended by batch B5 (enhancer pipeline). Nothing above changed. ----
-
-/// The pipeline fixture: transports `TP` and `TQ`, the guard, interceptor and error handler every
-/// B5 test composes, and `call`.
+/// The pipeline fixture: transports `TP` and `TQ`, the guard, interceptor and error handler the
+/// enhancer tests compose, and `call`.
 #[macro_use]
 pub mod pipeline;

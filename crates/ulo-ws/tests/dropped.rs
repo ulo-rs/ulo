@@ -1,9 +1,9 @@
 //! An app serving a gateway through the hand-off on the HTTP server's port, bound and dropped
 //! without `serve` or `close`, lets go of its WebSocket hub once its last handle drops: the hub's
 //! delivery task ends, its subscription to the broadcast adapter with it, the adapter drops, no
-//! task is left on the runtime, and the app's singletons drop (F434). An HTTP server refused at
-//! `listen()` releases the hand-off it prepared (F449). Two HTTP servers sharing the hand-off: the
-//! first one's drop leaves the gateways to the second.
+//! task is left on the runtime, and the app's singletons drop. An HTTP server refused at `listen()`
+//! releases the hand-off it prepared. Two HTTP servers sharing the hand-off: the first one's drop
+//! leaves the gateways to the second.
 
 mod support;
 
@@ -162,9 +162,9 @@ async fn dropped_unclosed(stalls: bool) {
     until("every task's end", || alive_tasks() == before).await;
 }
 
-/// An HTTP server refused at `listen()` by its own configuration has run the hand-off's
-/// `prepare`, which built a table holding the app, and releases it as it drops: the app's
-/// singletons drop once the refusal does (F449).
+/// An HTTP server refused at `listen()` by its own configuration has run the hand-off's `prepare`,
+/// which built a table holding the app, and releases it as it drops: the app's singletons drop once
+/// the refusal does.
 #[tokio::test]
 async fn an_http_server_refused_at_listen_releases_the_hand_off() {
     let flags = Arc::new(Flags::default());
@@ -296,9 +296,9 @@ async fn a_hand_off_two_servers_share_serves_the_second_after_the_first_drops() 
 }
 
 /// An app dropped unclosed while a client is upgraded on its gateway ends the connection: the
-/// client reads its end, the app's singletons drop and no task is left on the runtime (F435).
-/// The app serves on a task the test aborts, which drops it with nothing closed. Planted breaks:
-/// the table's drop aborting nothing, and an aborted connection left in the rooms, whose membership
+/// client reads its end, the app's singletons drop and no task is left on the runtime. The app
+/// serves on a task the test aborts, which drops it with nothing closed. Planted breaks: the
+/// table's drop aborting nothing, and an aborted connection left in the rooms, whose membership
 /// keeps the app's singletons.
 #[tokio::test]
 async fn an_app_dropped_unclosed_ends_its_upgraded_connections() {

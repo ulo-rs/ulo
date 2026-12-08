@@ -1,4 +1,4 @@
-//! The dispatch pipeline for one call (§7), shared by every transport:
+//! The dispatch pipeline for one call, shared by every transport:
 //!
 //! 1. The transport opens an `Execution` in the handler's module, seeds the inputs, and builds
 //!    its `Cx` around a handle to it.
@@ -25,8 +25,8 @@
 //! 5. The transport drops its `Cx` when the reply is written; a streaming reply holds a clone.
 //!
 //! A panic inside a construction the container runs, a per-execution guard or the controller,
-//! is caught by that build and arrives as `LookupError::Construct` with `FailureReason::Panicked`
-//! (§3.4). [`is_panic`](crate::is_panic) answers true for both shapes, so an error handler that
+//! is caught by that build and arrives as `LookupError::Construct` with `FailureReason::Panicked`.
+//! [`is_panic`](crate::is_panic) answers true for both shapes, so an error handler that
 //! treats every panic alike tests it instead of matching each. Under `panic = "abort"` nothing
 //! can be caught.
 
@@ -50,15 +50,32 @@ use crate::transport::enhancer::{ClosureDecl, Decl};
 use crate::transport::next::{HandlerFn, Next};
 use crate::transport::{AnyErrorHandler, AnyGuard, AnyInterceptor, ErasedErrorHandler, ErasedGuard, Transport};
 
-/// Runs `handler`'s enhancer stack around `call` for one call. `exec` is the call's execution,
-/// the one `cx` wraps; `call` receives a clone of `cx` and answers the handler's reply.
+/// Runs `handler`'s guards, interceptors and error handlers around `call` for one call: the
+/// function a transport's server calls once per call it serves, inside the call's execution.
+///
+/// `exec` is the call's execution, the one `cx` wraps, opened in the handler's module or routed
+/// to it. `call` receives a clone of `cx` and answers the handler's reply; a transport's handler
+/// value supplies it. The [`HandlerInfo`](crate::HandlerInfo) is set on the execution before the
+/// first guard runs, so every enhancer reads it through `cx.exec().handler()`. The order is: the
+/// global guards, then the controller's, then the method's; once every guard admits, the
+/// interceptors, then the controller's construction (on a transport whose
+/// [`Transport::BUILDS_CONTROLLER`] is `true`), then `call` inside the interceptor chain.
 ///
 /// Every declaration resolves with the controller module's visibility, inside `exec`, so a
 /// per-execution enhancer is built once per call and shared with the handler's own dependencies.
 /// An enhancer declared by closure that the wiring pass decided is built once resolves outside
-/// it.
-/// A panic in a guard, an interceptor, `call` or an error handler is caught here and offered to
-/// the error handlers as [`PanicRecovered`](crate::PanicRecovered).
+/// it. A panic in a guard, an interceptor, `call` or an error handler is caught here and offered
+/// to the error handlers as [`PanicRecovered`].
+///
+/// A streamed reply is returned without being pulled; an `Err` item it yields later goes to
+/// [`dispatch_late`]. See the example on [`Server`](crate::Server).
+///
+/// # Errors
+///
+/// The error no error handler claimed, for the transport to render: a guard's refusal as
+/// [`GuardRejected`], a panic as `PanicRecovered`, a failed construction of
+/// an enhancer or the controller as [`LookupError`], or what the handler or an
+/// interceptor returned, as the last error handler to see it left it.
 pub async fn dispatch<T, F, Fut>(handler: &MountedHandler<T>, exec: &ExecutionRef, cx: &T::Cx, call: F) -> Result<T::Reply, BoxError>
 where
     T: Transport,
@@ -84,8 +101,8 @@ where
 }
 
 /// What [`dispatch_late`] tells the transport to do with an error raised after its reply began
-/// streaming (transports DESIGN §2.3, X7). An `Err` item cannot change a status, so every outcome
-/// is rendered in the transport's mid-stream form.
+/// streaming. An `Err` item cannot change a status, so every outcome is rendered in the
+/// transport's mid-stream form.
 #[non_exhaustive]
 pub enum LateOutcome {
     /// Render this error in the mid-stream form: the original when no error handler claimed it,
@@ -101,7 +118,7 @@ pub enum LateOutcome {
 
 /// Runs `handler`'s error handlers over `err`, an error that arrived after the reply started:
 /// an `Err` item of a reply stream, the first included, since `dispatch` returns a streaming
-/// reply without pulling it (transports DESIGN §2.3, X7).
+/// reply without pulling it. A transport calls it from the stream it is writing.
 ///
 /// The error handlers run as they do in `dispatch`, method tier first, then controller, then
 /// global, each with `cx.exec().is_late() == true` from here on, so a handler written for both
@@ -116,7 +133,8 @@ pub async fn dispatch_late<T: Transport>(handler: &MountedHandler<T>, exec: &Exe
 }
 
 /// Offers `err` to the error handlers where no `dispatch` ran around it: an error or a panic in a
-/// transport's pre-dispatch stage (transports DESIGN §3.3). With `Some(handler)`, a route matched:
+/// transport's pre-dispatch stage, such as a middleware or routing. With `Some(handler)`, a route
+/// matched:
 /// `handler`'s method tier, then its controller tier, then the global tier. With `None`, nothing
 /// matched, and only the global error handlers of `T` apply.
 ///
@@ -124,8 +142,12 @@ pub async fn dispatch_late<T: Transport>(handler: &MountedHandler<T>, exec: &Exe
 /// the execution first, as `dispatch` sets it, so an error handler reads the matched route through
 /// `cx.exec().handler()`; with none, `handler()` stays `None`. With a handler, the error handlers
 /// resolve with the controller's module; with none, with the execution's current module, the root
-/// for a transport that routes after opening. Each runs under its own catch, as in `dispatch`. An
-/// error no handler claims is returned for the transport to render.
+/// for a transport that routes after opening. Each runs under its own catch, as in `dispatch`.
+///
+/// # Errors
+///
+/// The error no error handler claimed, as the last one to see it left it, for the transport to
+/// render.
 pub async fn recover<T: Transport>(
     handler: Option<&MountedHandler<T>>,
     exec: &ExecutionRef,

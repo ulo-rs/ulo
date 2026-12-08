@@ -23,7 +23,14 @@ impl Slots {
     }
 
     /// A slot when the suite's `declared` bound or the host's [`PARALLEL_VAR`] bounds the
-    /// suite, the smaller when both do, held until the guard drops; `None` otherwise.
+    /// suite, the smaller when both do, held until the guard drops; `None`, at once, when neither
+    /// does. Blocks the calling thread while every slot under the bound is held.
+    ///
+    /// # Panics
+    ///
+    /// Through [`startup_failed!`](macro@crate::startup_failed) when [`PARALLEL_VAR`] is set to
+    /// something other than a positive integer; set empty or to whitespace, it counts as unset.
+    /// The variable is read once per test binary.
     pub fn hold(&'static self, declared: Option<NonZeroUsize>) -> Option<Slot> {
         let parallel = bound(declared, host_parallel())?;
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);

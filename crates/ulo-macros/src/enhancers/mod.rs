@@ -1,6 +1,5 @@
 //! The enhancer attributes reached outside `#[handlers]`, and `__enhancer_specs!`, which a
-//! transport's mount function calls to build one handler's two `EnhancerSpec` tiers (§7,
-//! transports DESIGN §2.1).
+//! transport's mount function calls to build one handler's two `EnhancerSpec` tiers.
 //!
 //! The grammar of `#[guards(..)]`, `#[interceptors(..)]` and `#[error_handlers(..)]` and of the
 //! `__handler` tokens lives in `ulo_handler_codegen::protocol`, read the same way by `#[handlers]`
@@ -13,7 +12,7 @@
 //! `|| RequestTimer::start()`, is written `with(execution)`.
 //!
 //! An impl-level `value` entry is built once by `Handlers::mount` and reaches each handler
-//! through the mount function's `shared` parameter, registered with `*_arc` (X2); a method-level
+//! through the mount function's `shared` parameter, registered with `*_arc`; a method-level
 //! one is built once when its handler mounts. On a method, a transport-scoped entry for another
 //! transport than the handler's applies to nothing and is an error.
 //!

@@ -37,7 +37,7 @@ use crate::transport::{ClientAddr, Http, RequestHead};
 use crate::upgrade::{ServingConfig, UpgradeHandler};
 
 /// What a backend calls per request: load shedding, the pre-dispatch stage, routing, `dispatch`,
-/// rendering (transports DESIGN §3.7). `Clone`, an `Arc` inside, so each connection task holds its
+/// rendering. `Clone`, an `Arc` inside, so each connection task holds its
 /// own.
 ///
 /// Per request, in order:
@@ -52,7 +52,7 @@ use crate::upgrade::{ServingConfig, UpgradeHandler};
 ///    `Connection: close`, answered directly, no pre-dispatch stage.
 /// 4. The inputs `RequestHead` and `ClientAddr` seeded, as the client sent them; the
 ///    `ulo_transport::span::call` span entered, its `url.path` the request's
-///    [`OriginalPath`](crate::embed::OriginalPath) when an embedding's adapter supplied one, and
+///    [`OriginalPath`] when an embedding's adapter supplied one, and
 ///    the path received otherwise.
 /// 5. A path holding a `.` or `..` segment, each dot raw, `%2E` or `%2e`, or a `\`, raw, `%5C` or
 ///    `%5c`, answers 400 as a problem document, offered to no error handler and seen by no
@@ -1140,7 +1140,7 @@ struct ExecBody {
 
 impl ExecBody {
     /// A body that has nothing to write commits the answer here: the backend's write of the head,
-    /// which follows, is the final one (§9.5 step 4).
+    /// which follows, is the final one.
     fn new(inner: HttpBody, holder: Arc<Execution>, exec: ExecutionRef, app: AppHandle, permit: Permit, unwritten: bool) -> Self {
         let ended = unwritten || inner.is_end_stream();
         if ended {

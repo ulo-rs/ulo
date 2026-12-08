@@ -1,5 +1,4 @@
-//! The hidden `__handler` protocol between `#[handlers]` and a transport's handler attribute
-//! (transports DESIGN §2.1, §2.5, X1, X2).
+//! The hidden `__handler` protocol between `#[handlers]` and a transport's handler attribute.
 //!
 //! `#[handlers]` expands first. For each handler it removes the method's enhancer and `#[meta]`
 //! attributes and appends, after the transport attribute,
@@ -21,7 +20,8 @@
 //! The transport attribute removes it with [`take_handler_attr`] and owes three items inside the
 //! impl, every `<name>` the method's identifier without `r#`:
 //!
-//! 1. `const __ULO_KEY_<name>: &'static str = <Tr as ::ulo::Transport>::KEY;` (X1).
+//! 1. `const __ULO_KEY_<name>: &'static str = <Tr as ::ulo::Transport>::KEY;`, which
+//!    `#[handlers]` compares against every transport key an impl-level entry is scoped to.
 //! 2. `const __ULO_CHECKS_<name>: () = { .. };`, the pairwise body-consumer assertions, `()` when
 //!    the handler has fewer than two parameters. `#[handlers]` reads it from a free
 //!    `const _: () = <Ctrl>::__ULO_CHECKS_<name>;`, which evaluates it unconditionally, or on a
@@ -29,7 +29,7 @@
 //! 3. `fn __ulo_mount_<name><__UloV0, ..>(m: &mut ::ulo::Mount<'_>, shared: &::ulo::__private::Shared<(Arc<__UloV0>, ..)>)`,
 //!    one type parameter per impl-level `value` entry in the order written across the impl's
 //!    enhancer attributes, each bounded by its role for this transport when the entry applies to
-//!    it and unbounded otherwise (X2). `#[handlers]`'s `Handlers::mount` builds the `Shared` once
+//!    it and unbounded otherwise. `#[handlers]`'s `Handlers::mount` builds the `Shared` once
 //!    and calls every mount function with it.
 //!
 //! [`crate::emit::MountFn`] writes all three.
@@ -50,16 +50,22 @@ pub use scope::{SCOPE_WORDS, ScopeArg};
 /// The tokens `__handler(..)` carries for one handler.
 #[derive(Clone)]
 pub struct HandlerTokens {
+    /// The method's identifier as written, `r#` included; [`HandlerTokens::name`] strips it.
     pub handler: Ident,
+    /// The impl's enhancer attributes, in the order written.
     pub controller: Vec<EnhancerAttr>,
+    /// The method's enhancer attributes, in the order written.
     pub method: Vec<EnhancerAttr>,
+    /// The `#[meta(..)]` expressions at both tiers.
     pub meta: MetaTokens,
 }
 
 /// The `#[meta(..)]` expressions of one handler, at both tiers, in the order written.
 #[derive(Clone, Default)]
 pub struct MetaTokens {
+    /// The impl's expressions.
     pub controller: Vec<MetaExpr>,
+    /// The method's expressions.
     pub method: Vec<MetaExpr>,
 }
 
@@ -68,6 +74,7 @@ pub struct MetaTokens {
 pub struct MetaExpr {
     /// The `#[cfg(..)]` attributes it is compiled under, as on [`EnhancerAttr::gates`].
     pub gates: Vec<Attribute>,
+    /// The expression as written; its value becomes the metadata entry.
     pub expr: Expr,
 }
 

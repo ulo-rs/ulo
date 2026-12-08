@@ -1,6 +1,5 @@
-//! Declared metadata on an RPC handler: the `#[handlers]` impl's declarations apply to every handler
-//! in it, the method's own come first and win per type, and every declaration is
-//! listable. Capability: declared metadata on RPC (G15).
+//! Declared metadata on an RPC handler: the `#[handlers]` impl's declarations apply to every
+//! handler in it, the method's own come first and win per type, and every declaration is listable.
 
 use std::sync::Arc;
 use std::time::Duration;

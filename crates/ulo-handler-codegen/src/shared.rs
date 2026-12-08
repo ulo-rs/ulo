@@ -1,4 +1,4 @@
-//! Impl-level shared values (transports DESIGN §2.1, X2).
+//! Impl-level shared values.
 //!
 //! A controller-level `value = expr` is built once, in the `Handlers::mount` `#[handlers]`
 //! generates, into an `Arc`, and every handler's mount function receives the same
@@ -22,9 +22,11 @@ use crate::protocol::{EnhancerAttr, Form, Role};
 pub struct SharedValue {
     /// The position in `Shared`'s tuple.
     pub index: usize,
+    /// The enhancer attribute it was written in.
     pub role: Role,
     /// The transport key the entry is scoped to; `None` for every handler.
     pub transport: Option<Ident>,
+    /// The expression after `value =`.
     pub expr: Expr,
 }
 

@@ -1,5 +1,5 @@
-//! The codecs a link's frames travel in (transports DESIGN §5.2): JSON at `Default`, readable from
-//! any client, and CBOR through `ciborium` under `codec = cbor`, which carries raw bytes.
+//! The codecs a link's frames travel in: JSON by default, readable from any client, and CBOR
+//! through `ciborium`, which carries raw bytes.
 //!
 //! A frame is a map keyed by the one-letter names of the grammar, `t` first. `d` is spliced in as
 //! the payload item it already is: raw JSON text on a JSON link, a CBOR item on a CBOR link. `h`
@@ -23,13 +23,32 @@ use crate::frame::{Data, ErrorBody, Frame};
 use crate::link::{Capabilities, FrameUnencodable};
 use crate::transport::CallHeaders;
 
-/// A link's codec, chosen on its builder: `Json` unset, or `Cbor`, which carries raw bytes. A link
-/// declares it through [`Capabilities::codec`].
+/// The encoding of a link's frames and payloads, chosen on the link's builder (the TCP link's
+/// `.codec(Codec::Cbor)`): JSON unless set. A link declares it through [`Capabilities::codec`],
+/// and the server and the client both read it from there.
+///
+/// Choose CBOR to carry raw bytes, a [`Bytes`] payload or reply; on a JSON link the server refuses
+/// such a handler at startup and the client refuses such a call before any I/O. Both sides of a
+/// link must use the same codec.
+///
+/// A link implementation encodes and decodes whole frames with [`encode_frame`](Self::encode_frame)
+/// and [`decode_frame`](Self::decode_frame); [`encode`](Self::encode) and [`decode`](Self::decode)
+/// work on one payload.
+///
+/// ```
+/// use ulo_rpc::Codec;
+///
+/// let data = Codec::Cbor.encode(&("sku-1", 3u32)).expect("a tuple encodes");
+/// let back: (String, u32) = Codec::Cbor.decode(&data).expect("it decodes as written");
+/// assert_eq!(back, ("sku-1".to_owned(), 3));
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Codec {
+    /// JSON text. `Bytes` would travel only as an array of numbers, so a binary payload is refused.
     #[default]
     Json,
+    /// CBOR through `ciborium`, which carries `Bytes` as a byte string.
     Cbor,
 }
 
@@ -50,7 +69,8 @@ impl Codec {
 
     /// One whole frame, as TCP, UDP and Redis carry it and every reply lane does. A frame whose
     /// `d` is not an item of this codec, JSON bytes on a CBOR link or bytes that are no JSON on a
-    /// JSON link, fails with [`FrameUnencodable`].
+    /// JSON link, fails with [`FrameUnencodable`], and so does [`Frame::InTooLarge`], which no wire
+    /// carries.
     pub fn encode_frame(self, frame: &Frame) -> Result<Bytes, FrameUnencodable> {
         self.write_frame(frame).map_err(|source| FrameUnencodable::new(self, source))
     }
@@ -76,9 +96,14 @@ impl Codec {
         Ok(Bytes::from(out))
     }
 
-    /// One whole frame. A frame that does not decode fails with an error naming where it broke
-    /// and never a value the peer wrote: a link logs it, and the decoder's own text quotes the
-    /// frame, its headers among it.
+    /// One whole frame, as TCP, UDP and Redis carry it and every reply lane does. Members the
+    /// grammar does not name are ignored.
+    ///
+    /// # Errors
+    ///
+    /// A frame that does not decode, or whose `t` names no frame kind, or that lacks a member its
+    /// kind requires, fails with an error naming where it broke and never a value the peer wrote:
+    /// a link logs it, and the decoder's own text would quote the frame, its headers among it.
     pub fn decode_frame(self, bytes: &[u8]) -> Result<Frame, BoxError> {
         match self {
             Codec::Json => {
@@ -97,10 +122,22 @@ impl Codec {
     }
 
     /// A payload: `value` encoded as a frame's `d`.
+    ///
+    /// # Errors
+    ///
+    /// The serializer's error when `value` does not serialize, such as a map whose keys are not
+    /// strings on JSON. On JSON, raw bytes serialize as an array of numbers and are not refused
+    /// here.
     pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<Data, BoxError> {
         self.encode_checked(value).map(|(data, _)| data)
     }
 
+    /// A payload decoded as `T`. An empty payload decodes as `null`.
+    ///
+    /// # Errors
+    ///
+    /// The deserializer's error when `data` is not this codec's encoding or does not fit `T`. Its
+    /// text may quote the payload.
     pub fn decode<T: DeserializeOwned>(self, data: &Data) -> Result<T, BoxError> {
         match self {
             Codec::Json => {

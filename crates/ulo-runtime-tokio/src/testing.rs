@@ -27,6 +27,11 @@ use crate::Tokio;
 /// Wires and connects `app` on the current tokio runtime, binds `servers` and serves them in a task
 /// of that runtime, as [`TestServer::start_on`] does.
 ///
+/// `app` is a `TestApp<Settled>`. One whose last call was an `override_*` is a
+/// `TestApp<Pending>` and does not compile here: scope that override with `in_module::<M>()` or
+/// `everywhere()`, or settle it unscoped with any later builder call, such as
+/// `.runtime(Tokio::current())`.
+///
 /// # Panics
 ///
 /// Outside a tokio runtime, as [`Tokio::current`] does.

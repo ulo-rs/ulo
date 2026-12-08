@@ -1,4 +1,4 @@
-//! The connect phase (§9.2, §9.3): singletons in a stable topological order, each followed by
+//! The connect phase: singletons in a stable topological order, each followed by
 //! its readiness check, then every `OnModuleInit` hook in the same order with a module's own
 //! hooks after its providers', then every `OnApplicationBootstrap` hook. The first failure
 //! stops the walk, the `OnModuleDestroy` hooks of every owner that had initialized run in
@@ -131,7 +131,7 @@ pub(crate) struct TornDown {
     pub(crate) teardown: Vec<ShutdownFailure>,
 }
 
-/// `error` after the destroy hooks of `initialized` have run (§9.2).
+/// `error` after the destroy hooks of `initialized` have run.
 pub(crate) async fn torn_down(shared: &Arc<AppShared>, initialized: &[HookOwner], error: Box<ConnectError>) -> TornDown {
     let teardown = tear_down(shared, initialized).await;
     TornDown { error, teardown }
@@ -180,21 +180,22 @@ pub(crate) async fn build_singleton(shared: &Arc<AppShared>, id: BindingId) -> R
 /// once, with no backoff; a backoff the `Timer` refuses ends it as `Errored` holding a `Permanent`
 /// `RuntimeShutDown`, its source the last attempt's error, unless the whole-check bound had passed
 /// on the clock by then, which ends it as that bound's `TimedOut`.
-/// `Readiness { key, module, attempts, reason }` on failure, the reason by the rules of §9.3.
+/// `Readiness { key, module, attempts, reason }` on failure: the last attempt's reason, the
+/// whole-check bound's `TimedOut`, or the refusal.
 pub(crate) async fn run_readiness(shared: &Arc<AppShared>, id: BindingId, ready: &ReadyRecord) -> Result<(), Box<ConnectError>> {
     let graph = shared.graph();
     let binding = graph.binding(id);
     let secrets = &graph.secrets;
     let timer = shared.config.timer.as_deref();
     let defaults = shared.config.defaults();
-    // The record already carries §9.3's opt-out: a check that wrote `.timeout(..)` alone holds
+    // The record already carries the opt-out: a check that wrote `.timeout(..)` alone holds
     // `Unbounded` as its attempt bound.
     let whole = resolve_bound(ready.whole, BoundKind::ReadinessWhole, defaults.as_ref());
     let attempt = resolve_bound(ready.attempt, BoundKind::ReadinessAttempt, defaults.as_ref());
     let resolver = Resolver::new(shared, binding.origin, None, Purpose::Lookup);
     // Read after the whole-check bound may have dropped the loop mid-attempt.
     let attempts = AtomicU32::new(0);
-    // The whole-check bound's end on the clock, read just before `run` arms it. A backoff refused
+    // The whole-check bound's end on the clock, read before `run` arms it. A backoff refused
     // once it has passed answers in the poll the bound's expiry does and would outrank it there,
     // so the loop reports the expiry itself.
     let whole_ends = match (timer, whole) {

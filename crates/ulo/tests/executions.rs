@@ -1,14 +1,12 @@
-//! Executions (section 6.3): what one carries, what ends it, and when the app refuses to open
-//! another.
+//! Executions: what one carries, what ends it, and when the app refuses to open another.
 //!
-//! Capabilities pinned: 23 (an execution carries a typed extension bag, a cancellation signal and
-//! an optional deadline, and its `ExecutionRef` is injectable into execution-scoped services),
-//! 12 (the per-execution-data site at run time: a missing extension or input), 13 (`Option` of
-//! either is `None`), and the runtime rows of section 3: input not seeded or extension not
-//! written, and `execute` refused from Draining on.
+//! Pinned here: an execution carries a typed extension bag, a cancellation signal and an optional
+//! deadline, and its `ExecutionRef` is injectable into execution-scoped services; reading an input
+//! that was not seeded or an extension that was not written fails, and `Option` of either is
+//! `None`; and `execute` is refused from Draining on.
 //!
-//! Not pinned here: `open_terminal` during the drain. Its `DrainToken` is built only for a
-//! `Server`'s `drain`, so the allowed half belongs to a test with a server fixture (batch B4).
+//! `open_terminal` during the drain is in `phases.rs`, since its `DrainToken` is built only for a
+//! `Server`'s `drain`.
 
 #[macro_use]
 mod common;

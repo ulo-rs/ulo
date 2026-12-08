@@ -1,6 +1,5 @@
 //! Socket activation: listening sockets a supervisor binds and hands to the process through
-//! `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`, starting at file descriptor 3 (transports
-//! DESIGN §2.7, §9). Unix only.
+//! `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`, starting at file descriptor 3. Unix only.
 //!
 //! An inherited socket is accepted only when `LISTEN_PID` equals the process's ID, as the systemd
 //! protocol requires. `FD_CLOEXEC` is set on every inherited socket, so a subprocess the app
@@ -24,6 +23,10 @@ use crate::endpoint::ListenerName;
 /// The sockets this process inherited, read from the environment once per process. Each is taken
 /// at most once: a server takes its listener in `bind`, after checking in `prepare` that it is
 /// there.
+///
+/// An application names an inherited socket through [`Endpoint::inherited`](crate::Endpoint::inherited)
+/// or [`Endpoint::inherited_index`](crate::Endpoint::inherited_index) and never calls this type; a
+/// transport crate reads it through [`BoundListener::bind`](crate::BoundListener::bind).
 ///
 /// A descriptor that is not a listening TCP socket, a datagram socket among them, is not adopted
 /// and not closed; it fails only a server whose endpoint names it, with
@@ -59,6 +62,11 @@ impl Activation {
     /// The process's inherited sockets, `FD_CLOEXEC` set on each. Errs when `LISTEN_PID` names
     /// another process, when the variables are malformed, or on a platform without socket
     /// activation; a process started without them has none, which is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ActivationError::PidMismatch`], [`ActivationError::Malformed`] or
+    /// [`ActivationError::Unsupported`], the same answer on every call.
     ///
     /// A process spawned by a socket-activated one inherits the variables with a `LISTEN_PID` that
     /// is not its own, and answers `PidMismatch` here whether or not it wants a socket, so a
@@ -108,7 +116,12 @@ impl Activation {
     }
 
     /// Takes the inherited socket `name`, non-blocking: the first not yet taken among those the
-    /// name answers for.
+    /// name answers for. The caller owns the socket from here; dropping it closes the descriptor.
+    ///
+    /// # Errors
+    ///
+    /// What [`unavailable`](Self::unavailable) answers when no socket is left to take, and
+    /// [`ActivationError::Io`] when the socket cannot be made non-blocking.
     pub fn take(&self, name: &ListenerName) -> Result<TcpListener, ActivationError> {
         let listener = self
             .sockets()
@@ -141,7 +154,7 @@ mod unix {
     /// Reads the variables as `sd_listen_fds_with_names` does: no `LISTEN_PID` or no `LISTEN_FDS`
     /// means no sockets, and a `LISTEN_FDNAMES` must name every descriptor when present. A
     /// `LISTEN_PID` naming another process is an error rather than no sockets, so a server asking
-    /// for one learns why it has none (transports DESIGN §12).
+    /// for one learns why it has none.
     pub(super) fn inherited() -> Result<Vec<Inherited>, ActivationError> {
         let Some(pid) = var("LISTEN_PID")? else { return Ok(Vec::new()) };
         let found = pid.parse::<u32>().map_err(|_| malformed("LISTEN_PID"))?;
@@ -395,19 +408,35 @@ mod unix {
 pub enum ActivationError {
     /// `LISTEN_PID` names another process: the variables were meant for a parent or a sibling.
     #[non_exhaustive]
-    PidMismatch { expected: u32, found: u32 },
-    /// `LISTEN_PID`, `LISTEN_FDS` or `LISTEN_FDNAMES` is not what the protocol writes.
+    PidMismatch {
+        /// This process's ID.
+        expected: u32,
+        /// The ID `LISTEN_PID` holds.
+        found: u32,
+    },
+    /// `LISTEN_PID`, `LISTEN_FDS` or `LISTEN_FDNAMES` is not what the protocol writes: not a number,
+    /// not UTF-8, a descriptor count past the descriptor range, or a name count that differs from
+    /// `LISTEN_FDS`.
     #[non_exhaustive]
-    Malformed { variable: &'static str },
+    Malformed {
+        /// The variable's name.
+        variable: &'static str,
+    },
     /// No inherited socket answers to this name or index.
     Missing(ListenerName),
     /// An inherited descriptor the endpoint names that is not a listening TCP socket: `index` its
     /// position among `LISTEN_FDS`, `endpoint` the name the server's endpoint gave, a
     /// `LISTEN_FDNAMES` name or the index it was declared by.
     #[non_exhaustive]
-    NotListening { index: usize, endpoint: ListenerName },
+    NotListening {
+        /// The descriptor's position among `LISTEN_FDS`, from 0 (file descriptor 3).
+        index: usize,
+        /// The name or index the endpoint gave.
+        endpoint: ListenerName,
+    },
     /// Socket activation is Unix-only.
     Unsupported,
+    /// Setting a taken socket non-blocking failed. An `Arc`, so the error stays `Clone`.
     Io(Arc<io::Error>),
 }
 

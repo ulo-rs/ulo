@@ -1,6 +1,7 @@
 //! Step 5: the needs-execution pass, scope violations, hooks on bindings built per execution,
 //! the scope of each enhancer declared by closure, closures that read execution data where none
-//! exists, and the per-handler input check (§6.2, §6.4).
+//! exists, and the per-handler input check. The role assignment that runs at freeze and reports
+//! under step 2 lives here too, since the scope pass reads it.
 //!
 //! A binding needs an execution if any of its injection points is `Ext`, `ExecutionRef`, an
 //! execution input, or a dependency that itself needs one. Transient and `Auto` bindings pass the
@@ -179,7 +180,7 @@ pub(crate) fn needs_execution(graph: &mut Graph) {
     }
 }
 
-/// An `Auto` controller or enhancer that needs an execution is built per call (§6.2). An `Auto`
+/// An `Auto` controller or enhancer that needs an execution is built per call. An `Auto`
 /// provider stays a singleton and is refused by `check_scopes`.
 fn promote(binding: &mut FrozenBinding) {
     if binding.record.scope == ScopeKind::Auto && binding.role != Role::Provider {
@@ -225,7 +226,7 @@ pub(crate) fn check_scopes(graph: &Graph, errors: &mut Vec<WiringError>) {
 }
 
 /// Decides the scope of each enhancer a handler declares by closure, as `needs_execution` decides
-/// a binding's, and records it in `Graph::closures`, where the pipeline reads it (§7):
+/// a binding's, and records it in `Graph::closures`, where the pipeline reads it:
 ///
 /// | Declared | Reads execution data | Built |
 /// |---|---|---|
@@ -284,7 +285,7 @@ pub(crate) fn closure_scopes(graph: &mut Graph, declared: &Declared, errors: &mu
 
 /// A hook, readiness, module-hook or metadata closure runs where no execution exists, so one
 /// that reads `Ext`, `ExecutionRef`, an execution input or a per-execution key is refused here
-/// rather than failing at `connect` (§6.2). Enhancer closures are left to `closure_scopes`. A
+/// rather than failing at `connect`. Enhancer closures are left to `closure_scopes`. A
 /// read is refused whether or not it is optional: without an execution `Option<S>` propagates
 /// `ExecutionRequired` rather than answering `None`.
 ///

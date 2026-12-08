@@ -1,11 +1,11 @@
-//! graphql-transport-ws as the gateway speaks it (transports DESIGN §7; SWITCH_INVENTORY G18):
-//! `connection_init` and its acknowledgement, a subscription's `next` and `complete`, an `error`
-//! for a request that failed before execution, `ping` and `pong`, the cancellation a client's
-//! `complete` or a disconnect causes, and every protocol close code the gateway owns.
+//! graphql-transport-ws as the gateway speaks it: `connection_init` and its acknowledgement, a
+//! subscription's `next` and `complete`, an `error` for a request that failed before execution,
+//! `ping` and `pong`, the cancellation a client's `complete` or a disconnect causes, and every
+//! protocol close code the gateway owns.
 //!
-//! `runtime.rs` counts the tasks the gateway spawns; this file asserts only what crosses the
-//! wire and what the engine is told. Every wait is under a real-clock deadline, on a loopback
-//! port the server chooses.
+//! `runtime.rs` counts the tasks the gateway spawns; this file asserts only what crosses the wire
+//! and what the engine is told. Every wait is under a real-clock deadline, on a loopback port the
+//! server chooses.
 
 use std::net::SocketAddr;
 use std::pin::Pin;

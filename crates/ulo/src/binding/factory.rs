@@ -1,6 +1,9 @@
 //! The closure traits behind every factory, readiness check, hook closure and enhancer closure:
 //! parameters are injection points, read through the same `FromContainer::from_container` a field
-//! is, and the output type of the returned future is what the closure produces (§4, §5).
+//! is, and the output type of the returned future is what the closure produces.
+//!
+//! The `erase_*` functions turn a closure into the erased slot the binding record stores: a
+//! constructor, a readiness check or a hook, each with the error mapping its caller reports.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -15,25 +18,73 @@ use crate::signal::Signal;
 use crate::timer::{BoxError, BoxFuture};
 
 /// A closure whose parameters are injection points and which returns a future:
-/// `|cfg: Dep<DbConfig>| async move { .. }`. Implemented for closures of zero to twelve
-/// parameters.
+/// `|cfg: Dep<DbConfig>| async move { .. }`. Implemented for every `Fn` of zero to twelve
+/// parameters, each a [`FromContainer`] type, returning a `Send + 'static` future; it is not
+/// implemented by hand.
+///
+/// Every factory method on [`ModuleDef`](crate::ModuleDef) and [`Contribute`](crate::Contribute),
+/// [`Handle::ready`](crate::Handle::ready), [`Handle::on_init`](crate::Handle::on_init),
+/// [`Handle::on_destroy`](crate::Handle::on_destroy), [`ModuleDef::on_init`](crate::ModuleDef::on_init)
+/// and [`ModuleDef::on_destroy`](crate::ModuleDef::on_destroy) take one; the `before_shutdown` and
+/// `on_shutdown` hooks take a [`ShutdownFactory`]. The parameters are the closure's declared dependencies: `wire()` checks each against the module's
+/// visibility, as it checks a constructor's.
 ///
 /// Every parameter needs its type written; an unannotated closure parameter has no type for the
 /// container to read. The output of the future is the binding's key for `singleton`, `execution`
-/// and `transient`, and its `Ok` type for the `try_` forms.
+/// and `transient`, and its `Ok` type for the `try_` forms. The closure is `Fn`, called once per
+/// construction, so a value it captures is cloned into the future it returns:
+///
+/// ```
+/// use ulo::{App, Dep, Module, ModuleDef, ModuleIdentity};
+///
+/// struct DbConfig {
+///     url: String,
+/// }
+///
+/// struct Pool {
+///     url: String,
+/// }
+///
+/// struct DbModule {
+///     url: String,
+/// }
+///
+/// impl Module for DbModule {
+///     fn identity(&self) -> ModuleIdentity {
+///         ModuleIdentity::of_type::<Self>()
+///     }
+///
+///     fn register(&self, m: &mut ModuleDef<'_>) {
+///         let url = self.url.clone();
+///         m.singleton(move || {
+///             let url = url.clone();
+///             async move { DbConfig { url } }
+///         });
+///         m.singleton(|cfg: Dep<DbConfig>| async move { Pool { url: cfg.url.clone() } });
+///     }
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let app = App::builder(DbModule { url: "postgres://db".into() }).wire()?.connect().await?;
+/// assert_eq!(app.get::<Pool>().await?.url, "postgres://db");
+/// # Ok(())
+/// # }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a factory the container can call",
     label = "expected a closure returning a future, every parameter an injection point",
     note = "annotate each parameter with its type, as in `|cfg: Dep<DbConfig>| async move {{ .. }}`"
 )]
 pub trait Factory<Args>: Send + Sync + 'static {
+    /// What the closure's future produces.
     type Output: Send + 'static;
 
-    /// The parameters as injection points, in order.
+    /// Declares the parameters as injection points, in order, each named by its position.
     fn dependencies(d: &mut Dependencies);
 
-    /// Read every parameter, then call the closure and await its future. A failed read's error is
-    /// returned unchanged.
+    /// Reads every parameter through `r`, then calls the closure and awaits its future. A failed
+    /// read's error is returned unchanged and the closure is not called.
     ///
     /// Parameters are read one after another, in the order written, and the first failure ends
     /// the call: no read starts after one has failed, and none is left running when the call's
@@ -41,16 +92,21 @@ pub trait Factory<Args>: Send + Sync + 'static {
     fn call<'a>(&'a self, r: &'a Resolver<'a>) -> BoxFuture<'a, Result<Self::Output, LookupError>>;
 }
 
-/// A closure `before_shutdown` or `on_shutdown` takes on a binding handle or a `ModuleDef`: the
-/// shutdown's [`Signal`] first, then any number of injection points, returning a future of `()`.
+/// A closure `before_shutdown` or `on_shutdown` takes on a [`Handle`](crate::Handle) or a
+/// [`ModuleDef`](crate::ModuleDef): the shutdown's [`Signal`] first, then zero to twelve injection
+/// points, returning a future of `()`. Implemented for every such `Fn`; it is not implemented by
+/// hand.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a shutdown hook closure",
     label = "expected a closure taking the `Signal` first, then injection points, returning a future of `()`",
     note = "write `|signal: Signal, pool: Dep<PgPool>| async move {{ .. }}`"
 )]
 pub trait ShutdownFactory<Args>: Send + Sync + 'static {
+    /// Declares the injection points after the signal, in order, each named by its position.
     fn dependencies(d: &mut Dependencies);
 
+    /// Reads every injection point through `r`, then calls the closure with `signal` and awaits
+    /// it. A failed read's error is returned unchanged and the closure is not called.
     fn call<'a>(&'a self, signal: Signal, r: &'a Resolver<'a>) -> BoxFuture<'a, Result<(), LookupError>>;
 }
 

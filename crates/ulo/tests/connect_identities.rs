@@ -1,5 +1,4 @@
-//! Four identities a lifecycle failure or read carries, pinned where an earlier suite asserted
-//! only the variant (tenth response D3):
+//! Four identities a lifecycle failure or read carries beside its variant:
 //!
 //! - a hook resolves its parameters with the visibility of the module that declared it, not the
 //!   root's;

@@ -1,7 +1,7 @@
-//! An upgrade handler whose `prepare` panics inside the HTTP server's `prepare` (core §9.5,
-//! transports §3.5): `listen()` reports it as the server's `Configure` entry, and every handler
-//! whose `prepare` ran is released as the server drops, so a handler holding the app's handle, as
-//! the WebSocket hand-off does, lets go of the app and its singletons are freed.
+//! An upgrade handler whose `prepare` panics inside the HTTP server's `prepare`: `listen()` reports
+//! it as the server's `Configure` entry, and every handler whose `prepare` ran is released as the
+//! server drops, so a handler holding the app's handle, as the WebSocket hand-off does, lets go of
+//! the app and its singletons are freed.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};

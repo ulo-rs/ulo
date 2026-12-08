@@ -7,13 +7,14 @@ use crate::transport::Transport;
 use crate::transport::enhancer::EnhancerSpec;
 use crate::transport::metadata::{MetaTier, Metadata};
 
-/// One handler, as a transport's attribute declares it to [`Mount::handler`](crate::Mount::handler)
-/// (transports DESIGN §2.5, X3). Named as [`EnhancerSpec`] is.
+/// One handler of transport `T`, as a transport's attribute or a hand-written mount declares it
+/// to [`Mount::handler`](crate::Mount::handler).
 ///
-/// `handler` is the transport's own handler value, which its server reads back from
-/// [`MountedHandler::handler`](crate::MountedHandler::handler) when it prepares. The two
-/// `EnhancerSpec` tiers default to empty, the metadata to none, the route to none and the shape
-/// to [`Shape::Unary`].
+/// `H` is the transport's own handler value, which its server reads back from
+/// [`MountedHandler::handler`](crate::MountedHandler::handler) when it prepares and binds:
+/// `ulo_http::HttpHandler` for HTTP. The two [`EnhancerSpec`] tiers default to empty, the
+/// metadata to none, the route to none, the shape to [`Shape::Unary`] and the dependencies to
+/// none.
 ///
 /// `dependencies` lists what the handler's parameters read from the container, filled from each
 /// parameter's `FromCall::dependencies`. The wiring pass adds those reads to its roots as it adds
@@ -46,7 +47,8 @@ pub struct HandlerSpec<T: Transport, H> {
 }
 
 impl<T: Transport, H: Send + Sync + 'static> HandlerSpec<T, H> {
-    /// `name` is the method's identifier without `r#`, as reports and `HandlerInfo::name` print it.
+    /// A spec named `name` around the transport's handler value. `name` is the method's
+    /// identifier without `r#`, as reports and [`HandlerInfo::name`] print it.
     pub fn new(name: &'static str, handler: H) -> Self {
         HandlerSpec {
             name,
@@ -90,6 +92,7 @@ impl<T: Transport, H: Send + Sync + 'static> HandlerSpec<T, H> {
         self
     }
 
+    /// The call shape the handler's signature declares; [`Shape::Unary`] unless set.
     pub fn shape(mut self, shape: Shape) -> Self {
         self.shape = shape;
         self
@@ -112,7 +115,8 @@ impl<T: Transport, H: Send + Sync + 'static> HandlerSpec<T, H> {
 }
 
 /// The call shape a handler's signature declares: a streamed request comes from an inbound-stream
-/// parameter, a streamed reply from a stream return (transports DESIGN §5.1, §6.1).
+/// parameter, a streamed reply from a stream return. A transport's attribute sets it, and
+/// [`HandlerInfo::shape`] reports it.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Shape {
@@ -128,7 +132,7 @@ pub enum Shape {
 }
 
 /// A mounted handler as an enhancer and a report read it: its transport key, controller, module,
-/// name, request method, route, shape and declared metadata (transports DESIGN §2.5, X3).
+/// name, request method, route, shape and declared metadata.
 ///
 /// `dispatch` sets it on the execution before the first guard runs, so a guard reads
 /// `cx.exec().handler()`. [`App::handlers`](crate::App::handlers) lists every one once `wire()`
@@ -153,10 +157,12 @@ impl HandlerInfo {
         self.transport
     }
 
+    /// The key of the handler's controller, as reports print it.
     pub fn controller(&self) -> KeyName {
         self.controller
     }
 
+    /// The handler's method name, without `r#`.
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -186,17 +192,19 @@ impl HandlerInfo {
         self.route.as_deref()
     }
 
-    /// The prefix `ModuleDef::controller::<C>().at(prefix)` set on the controller, which a
-    /// transport whose `Transport::READS_PREFIX` is `true` joins to the handler's route or gateway
-    /// path.
+    /// The prefix [`ControllerHandle::at`](crate::ControllerHandle::at) set on the controller,
+    /// which a transport whose [`Transport::READS_PREFIX`] is `true` joins to the handler's route
+    /// or gateway path; `None` without one.
     pub fn prefix(&self) -> Option<&str> {
         self.prefix.as_deref()
     }
 
+    /// The call shape the handler's signature declares.
     pub fn shape(&self) -> Shape {
         self.shape
     }
 
+    /// Every value declared with `#[meta(..)]`, at both tiers.
     pub fn metadata(&self) -> &Metadata {
         &self.meta
     }

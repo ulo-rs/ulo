@@ -10,16 +10,19 @@ use ulo_ws::{Frame, Payload, Rooms, WsCx};
 use crate::derives::Refusal;
 use crate::enhancers::{Allow, Pass, Relay, Tag};
 
+/// A message's payload.
 #[derive(Deserialize)]
 pub struct Line {
     pub text: String,
 }
 
+/// A serialized reply.
 #[derive(Serialize)]
 pub struct Echoed {
     pub text: String,
 }
 
+/// A gateway at `/chat`.
 #[controller]
 pub struct Chat;
 

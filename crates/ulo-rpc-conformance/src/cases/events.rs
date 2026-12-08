@@ -1,4 +1,4 @@
-//! Scenarios: events.
+//! Scenarios: an event's delivery, its refusal, and its emitter's deadline and cancellation.
 
 use std::future::IntoFuture;
 use std::time::{Duration, Instant};

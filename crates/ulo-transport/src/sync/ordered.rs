@@ -16,6 +16,28 @@
 //! An item stays queued when its `Room` is dropped, and the receiver takes it in its turn. The
 //! queue holds every item whose send was called and not yet taken, so its length past `bound` is
 //! the number of sends waiting for room.
+//!
+//! ```
+//! use ulo_transport::sync::ordered;
+//!
+//! futures_executor::block_on(async {
+//!     let (frames, mut writer) = ordered::channel::<&str>(2);
+//!     // Each send takes its place at the call; the room is awaited afterwards.
+//!     let request = frames.send("request");
+//!     let item = frames.send("item");
+//!     let end = frames.send("end");
+//!     request.await.unwrap();
+//!     item.await.unwrap();
+//!     drop(end); // the item stays queued
+//!     drop(frames);
+//!
+//!     let mut written = Vec::new();
+//!     while let Some(frame) = writer.recv().await {
+//!         written.push(frame);
+//!     }
+//!     assert_eq!(written, ["request", "item", "end"]);
+//! });
+//! ```
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -26,7 +48,9 @@ use std::task::{Context, Poll};
 
 use event_listener::{Event, EventListener};
 
-/// A queue bounded at `bound` items in flight to the receiver, `bound` at least one.
+/// A queue bounded at `bound` items in flight to the receiver; a `bound` of zero is read as one.
+/// The receiver ends, answering `None`, once every [`Sender`] clone has dropped and the queue is
+/// empty.
 pub fn channel<T>(bound: usize) -> (Sender<T>, Receiver<T>) {
     let inner = Arc::new(Inner {
         state: Mutex::new(State { queue: VecDeque::new(), pushed: 0, taken: 0, senders: 1, receiving: true }),
@@ -62,7 +86,8 @@ impl<T> Inner<T> {
     }
 }
 
-/// The receiver has gone; the item was dropped with the queue.
+/// The receiver has gone; the item was dropped with the queue. [`Room`] and [`Sender::room`]
+/// answer it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Closed;
@@ -80,12 +105,13 @@ impl std::error::Error for Closed {}
 /// Why [`Sender::try_send`] refused its item, which the variant hands back. An enumeration of one
 /// operation's outcomes, closed by design: a caller matches both arms.
 ///
-/// `Debug` and `Display` print the variant and not the item, which is the caller's (DESIGN
-/// decision 74), so they hold for every `T`.
+/// `Debug` and `Display` print the variant and not the item, which is the caller's and may hold a
+/// secret, so they hold for every `T`.
 #[derive(PartialEq, Eq)]
 pub enum TrySendError<T> {
     /// `bound` items are waiting for the receiver.
     Full(T),
+    /// The receiver has gone.
     Closed(T),
 }
 
@@ -267,6 +293,8 @@ impl<T> Receiver<T> {
         poll_fn(move |cx| self.poll_recv(cx))
     }
 
+    /// [`recv`](Self::recv) as a poll, for a hand-written `Future` or `Stream`: `Pending` registers
+    /// `cx`'s waker for the next item or the last sender's drop.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         loop {
             {

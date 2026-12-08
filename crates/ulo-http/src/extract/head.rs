@@ -9,9 +9,30 @@ use crate::transport::Http;
 
 const LAST_EVENT_ID: &str = "last-event-id";
 
-/// One typed header from the `headers` crate: `Header<headers::Authorization<Bearer>>`. Absent is
-/// `ExtractError::Missing` naming the header, so `Option<Header<H>>` is `None` then; present and
-/// unparsable is `Malformed`.
+/// One typed header from the `headers` crate: `Header<headers::Authorization<Bearer>>`. Reads no
+/// body, so it sits anywhere in the signature beside a body extractor; it runs where its parameter
+/// sits, after every guard, and reads the headers as the pre-dispatch stage left them.
+///
+/// Absent is `ExtractError::Missing` (400) naming the header, so `Option<Header<H>>` is `None`
+/// then; present and unparsable is `Malformed` (400). Every line of the header is handed to
+/// `H::decode`. `Debug` prints the header's name and no value.
+///
+/// ```
+/// # use ulo::{controller, handlers};
+/// use ulo_http::Header;
+/// use ulo_http::headers::UserAgent;
+/// # #[controller]
+/// # struct Agents;
+///
+/// #[handlers]
+/// impl Agents {
+///     #[ulo_http::get("/agent")]
+///     fn agent(&self, agent: Option<Header<UserAgent>>) -> String {
+///         agent.map_or_else(|| "unknown".to_owned(), |Header(agent)| agent.as_str().to_owned())
+///     }
+/// }
+/// # fn main() {}
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct Header<H>(pub H);
 
@@ -43,7 +64,8 @@ impl<H: headers::Header + Send + 'static> FromCall<Http> for Header<H> {
     }
 }
 
-/// Every request header.
+/// Every request header, cloned, as the pre-dispatch stage left them. Reads no body and never
+/// fails.
 impl FromCall<Http> for HeaderMap {
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         Ok(cx.headers().clone())
@@ -51,8 +73,9 @@ impl FromCall<Http> for HeaderMap {
 }
 
 /// The `Last-Event-ID` a reconnecting SSE client sends: `None` on a first connection. It hands over
-/// what the client sent and resumes nothing; the handler decides what it means. A value that is
-/// not UTF-8 is `ExtractError::Malformed`. `Debug` prints whether one was sent and never the id,
+/// what the client sent and resumes nothing; the handler decides what it means. Reads no body. It
+/// never fails with `Missing`, so `Option<LastEventId>` is never `None`; a value that is not UTF-8
+/// is `ExtractError::Malformed` (400). `Debug` prints whether one was sent and never the id,
 /// which is the caller's resumption token.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct LastEventId(pub Option<String>);
@@ -75,7 +98,8 @@ impl FromCall<Http> for LastEventId {
     }
 }
 
-/// The context itself, as a handler parameter.
+/// The context itself, as a handler parameter: a clone sharing the request. Reads no body and never
+/// fails; a body taken through it with [`HttpCx::take_body`] leaves none for a body extractor.
 impl FromCall<Http> for HttpCx {
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         Ok(cx.clone())

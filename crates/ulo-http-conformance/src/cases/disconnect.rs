@@ -1,4 +1,5 @@
-//! Scenarios: disconnect, mid-stream and before the response's head.
+//! A client leaving a call, mid-stream and before the response's head, observed by the app as the
+//! execution cancelled `Disconnected` at the moment the host's declarations name.
 
 use std::time::Duration;
 
@@ -17,10 +18,10 @@ const AT_CLOSE: Duration = Duration::from_millis(300);
 /// How long a host declaring `AtNextWrite` has, the stream writing again after its idle period.
 const AT_NEXT_WRITE: Duration = Duration::from_secs(3);
 
-/// A disconnect mid-stream firing `Disconnected` at the declared `Disconnect` moment. The stream
-/// writes one event, idles for `IDLE`, then writes every 100 ms. The client leaves after the
-/// first event: a host declaring `AtClose` must observe it during the idle period, and one
-/// declaring `AtNextWrite` must not, but must once the stream writes again.
+/// A disconnect mid-stream observed as `Disconnected` at the moment the host's `disconnect`
+/// declares. The stream writes one event, idles for 600 ms, then writes every 100 ms. The client
+/// leaves after the first event: a host declaring `AtClose` must observe it during the idle period,
+/// and one declaring `AtNextWrite` must not, but must once the stream writes again.
 pub async fn mid_stream<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let mut raw = host.raw().await;

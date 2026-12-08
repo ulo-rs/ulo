@@ -1,13 +1,13 @@
-//! The per-call queues (transports DESIGN §5.2, flow control): the client's queue of one call's
+//! The per-call queues, which are the transport's flow control: the client's queue of one call's
 //! reply items and the server's of one streamed request's items, each held to `max_queued_items`
 //! and `max_queued_bytes` with no window on the wire. An item past either bound ends that call
 //! `Unavailable` with the reason `overflow`, an item over the byte bound on its own `BadRequest`
-//! with the reason `payload_too_large`, and whoever was producing is told to stop: the client
-//! sends `cancel` to a streaming server, the server's `err` ends a client's pump.
+//! with the reason `payload_too_large`, and whoever was producing is told to stop: the client sends
+//! `cancel` to a streaming server, the server's `err` ends a client's pump.
 //!
 //! The end-to-end tests run over the TCP link. The one that counts a server's queue exactly runs
-//! over a link the test feeds frame by frame, since over a socket the items a client has sent
-//! and the items the server has queued differ by whatever is in flight.
+//! over a link the test feeds frame by frame, since over a socket the items a client has sent and
+//! the items the server has queued differ by whatever is in flight.
 
 use std::error::Error;
 use std::fmt;
@@ -357,12 +357,12 @@ fn overflowed_after(items: Vec<Result<u64, RpcError>>, limit: u64) {
     assert!(error.message().contains(&format!("{limit} reply items")), "the error names the limit: {error}");
 }
 
-/// F547: a server streaming to a caller that reads nothing fills the client's queue to its limit,
-/// and the item past it ends the call: the server's producer stops before the caller reads a
-/// thing, and the caller then reads exactly the items held and the overflow. The producer is
-/// always ready: an item it sends once the TCP link has read the client's `cancel`, and before the
-/// server has taken it, is dropped before the wire, and the server records `ClientCancelled`; the
-/// unit test beside the client asserts the `cancel` frame itself.
+/// A server streaming to a caller that reads nothing fills the client's queue to its limit, and the
+/// item past it ends the call: the server's producer stops before the caller reads a thing, and the
+/// caller then reads exactly the items held and the overflow. The producer is always ready: an item
+/// it sends once the TCP link has read the client's `cancel`, and before the server has taken it,
+/// is dropped before the wire, and the server records `ClientCancelled`; the unit test beside the
+/// client asserts the `cancel` frame itself.
 #[tokio::test]
 async fn a_reply_stream_nobody_reads_ends_overflow_after_its_limit_and_its_producer_is_cancelled() {
     let running = start(Count::Default).await;
@@ -404,9 +404,9 @@ fn ended_reply(items: Vec<Result<String, RpcError>>, width: usize, expected: (Er
     (read, error)
 }
 
-/// F584: a few large reply items meet the client's byte bound with its item bound, 1,024, far
-/// away: three items of 302 encoded bytes fit 1,000 and the fourth ends the call, the producer
-/// cancelled before the caller reads anything.
+/// A few large reply items meet the client's byte bound with its item bound, 1,024, far away: three
+/// items of 302 encoded bytes fit 1,000 and the fourth ends the call, the producer cancelled before
+/// the caller reads anything.
 #[tokio::test]
 async fn a_few_large_reply_items_meet_the_client_s_byte_bound_far_below_its_item_bound() {
     let running = start(Count::Default).await;
@@ -421,8 +421,8 @@ async fn a_few_large_reply_items_meet_the_client_s_byte_bound_far_below_its_item
     running.stop().await;
 }
 
-/// F584: the client's byte bound is 4 MiB unset: 63 items of 65,538 encoded bytes fit, the 64th
-/// would pass 4,194,304.
+/// The client's byte bound is 4 MiB unset: 63 items of 65,538 encoded bytes fit, the 64th would
+/// pass 4,194,304.
 #[tokio::test]
 async fn a_client_s_default_byte_bound_is_4_mib() {
     let running = start(Count::Default).await;
@@ -435,10 +435,9 @@ async fn a_client_s_default_byte_bound_is_4_mib() {
     running.stop().await;
 }
 
-/// F584, Q29-15: a reply item over the client's byte bound on its own ends the call at its
-/// arrival, `BadRequest` with the reason `payload_too_large` and the message naming the item's
-/// size, rather than waiting for room no read can make; its producer is cancelled as at an
-/// overflow.
+/// A reply item over the client's byte bound on its own ends the call at its arrival, `BadRequest`
+/// with the reason `payload_too_large` and the message naming the item's size, rather than waiting
+/// for room no read can make; its producer is cancelled as at an overflow.
 #[tokio::test]
 async fn a_reply_item_over_the_client_s_byte_bound_on_its_own_ends_the_call_at_once() {
     let running = start(Count::Default).await;
@@ -453,8 +452,8 @@ async fn a_reply_item_over_the_client_s_byte_bound_on_its_own_ends_the_call_at_o
     running.stop().await;
 }
 
-/// F584: a streamed request of large items meets the server's byte bound, 4 MiB unset, with its
-/// item bound far away, and the caller is answered `overflow` naming the byte bound.
+/// A streamed request of large items meets the server's byte bound, 4 MiB unset, with its item
+/// bound far away, and the caller is answered `overflow` naming the byte bound.
 #[tokio::test]
 async fn a_server_s_default_byte_bound_is_4_mib() {
     let running = start(Count::Default).await;
@@ -466,12 +465,11 @@ async fn a_server_s_default_byte_bound_is_4_mib() {
     running.stop().await;
 }
 
-/// F548: a streamed request whose handler reads none of it fills the server's queue, and the item
-/// past the limit ends the call: the caller is answered `Unavailable` with the reason `overflow`,
-/// and its pump stops pulling from the source, which would otherwise run without end. The source
-/// is always ready, so the queue may overflow before the call's task first runs, and then the
-/// handler never starts; the exact count, and the handler's cancellation, are the fed link's
-/// test below.
+/// A streamed request whose handler reads none of it fills the server's queue, and the item past
+/// the limit ends the call: the caller is answered `Unavailable` with the reason `overflow`, and
+/// its pump stops pulling from the source, which would otherwise run without end. The source is
+/// always ready, so the queue may overflow before the call's task first runs, and then the handler
+/// never starts; the exact count, and the handler's cancellation, are the fed link's test below.
 #[tokio::test]
 async fn a_streamed_request_its_handler_does_not_read_ends_overflow_and_its_client_stops_sending() {
     let running = start(Count::Max(LIMIT)).await;
@@ -511,9 +509,9 @@ async fn a_request_read_on_another_task_ends_failing_at_its_overflow() {
 }
 
 /// A request handed to another task by a handler that answers before the caller's `in_end` ends
-/// there failing once the call has ended, not cleanly: the task read part of the request, which
-/// is not the whole (F573). The caller sends one item and never `in_end`. Planted break: the
-/// call's registration dropping the request's queue rather than cutting it.
+/// there failing once the call has ended, not cleanly: the task read part of the request, which is
+/// not the whole. The caller sends one item and never `in_end`. Planted break: the call's
+/// registration dropping the request's queue rather than cutting it.
 #[tokio::test]
 async fn a_request_read_on_another_task_ends_failing_when_its_call_ends_first() {
     let running = start(Count::Default).await;
@@ -654,8 +652,8 @@ async fn a_zero_limit_is_refused_on_the_client_its_module_and_the_server() {
     );
 }
 
-/// F584: a zero byte bound would end every stream at its first item, and is refused where each
-/// side's bound is written, as a zero item limit is.
+/// A zero byte bound would end every stream at its first item, and is refused where each side's
+/// bound is written, as a zero item limit is.
 #[tokio::test]
 async fn a_zero_byte_bound_is_refused_on_the_client_its_module_and_the_server() {
     let client = RpcClient::new(Tcp::new("127.0.0.1:9"), Arc::new(Tokio::current())).expect("a client");
@@ -992,9 +990,9 @@ fn answer_message(answers: &[Frame], expected: (ErrorKind, &str)) -> String {
     error.message.clone()
 }
 
-/// F584: the server's queue holds exactly its byte bound with its item bound far away: two items
-/// of 40 bytes leave the call running under a bound of 100, and the third, which would take the
-/// queue to 120, answers `overflow` naming the byte bound and cancels the handler `Explicit`.
+/// The server's queue holds exactly its byte bound with its item bound far away: two items of 40
+/// bytes leave the call running under a bound of 100, and the third, which would take the queue to
+/// 120, answers `overflow` naming the byte bound and cancels the handler `Explicit`.
 #[tokio::test]
 async fn a_server_s_queue_holds_exactly_its_byte_bound() {
     let feeding = Feeding::start_with(|server| server.max_queued_bytes(100)).await;
@@ -1024,9 +1022,9 @@ async fn a_server_s_queue_holds_exactly_its_byte_bound() {
     feeding.stop().await;
 }
 
-/// F584, Q29-15: a request item over the server's byte bound on its own ends the call at once, on
-/// an empty queue, answered `bad_request` with the reason `payload_too_large` and the item's size,
-/// its handler cancelled `Explicit` as at an overflow.
+/// A request item over the server's byte bound on its own ends the call at once, on an empty queue,
+/// answered `bad_request` with the reason `payload_too_large` and the item's size, its handler
+/// cancelled `Explicit` as at an overflow.
 #[tokio::test]
 async fn a_request_item_over_the_server_s_byte_bound_on_its_own_ends_the_call_at_once() {
     let feeding = Feeding::start_with(|server| server.max_queued_bytes(100)).await;
@@ -1042,7 +1040,7 @@ async fn a_request_item_over_the_server_s_byte_bound_on_its_own_ends_the_call_at
     feeding.stop().await;
 }
 
-/// Q29-15: an item that passes the byte bound only with the bytes already waiting is an overflow,
+/// An item that passes the byte bound only with the bytes already waiting is an overflow,
 /// `unavailable`, even at the bound's whole size, since the handler's reads make room for it.
 #[tokio::test]
 async fn an_item_of_the_whole_byte_bound_behind_waiting_bytes_is_an_overflow() {
@@ -1058,8 +1056,8 @@ async fn an_item_of_the_whole_byte_bound_behind_waiting_bytes_is_an_overflow() {
     feeding.stop().await;
 }
 
-/// Q29-15: a reader on another task reads an item over the byte bound on its own as `TooLarge`
-/// naming the bound, a `BadRequest` failure, and the call is answered `payload_too_large`.
+/// A reader on another task reads an item over the byte bound on its own as `TooLarge` naming the
+/// bound, a `BadRequest` failure, and the call is answered `payload_too_large`.
 #[tokio::test]
 async fn a_request_cut_short_by_an_item_over_its_byte_bound_ends_failing_with_too_large() {
     let feeding = Feeding::start_with(|server| server.max_queued_bytes(100)).await;
@@ -1079,9 +1077,9 @@ async fn a_request_cut_short_by_an_item_over_its_byte_bound_ends_failing_with_to
     feeding.stop().await;
 }
 
-/// Q29-15: over the TCP link, a caller whose streamed request carries an item over the server's
-/// byte bound on its own is answered the server's `BadRequest` with the reason
-/// `payload_too_large`, the message naming the server's bound.
+/// Over the TCP link, a caller whose streamed request carries an item over the server's byte bound
+/// on its own is answered the server's `BadRequest` with the reason `payload_too_large`, the
+/// message naming the server's bound.
 #[tokio::test]
 async fn a_caller_is_told_the_server_refused_an_item_over_its_byte_bound() {
     let running = started(ulo_rpc::Server::new(Tcp::new("127.0.0.1:0")).max_queued_bytes(100)).await;
@@ -1093,8 +1091,8 @@ async fn a_caller_is_told_the_server_refused_an_item_over_its_byte_bound() {
     running.stop().await;
 }
 
-/// F584: a reader on another task reads a byte overflow once, as `OverflowedBytes` naming the
-/// bound, and the call is answered `overflow`.
+/// A reader on another task reads a byte overflow once, as `OverflowedBytes` naming the bound, and
+/// the call is answered `overflow`.
 #[tokio::test]
 async fn a_request_cut_short_by_its_byte_bound_ends_failing_with_overflowed_bytes() {
     let feeding = Feeding::start_with(|server| server.max_queued_bytes(100)).await;

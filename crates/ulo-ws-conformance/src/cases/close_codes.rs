@@ -1,9 +1,12 @@
-//! The close codes a connection ends with: a refused connect by its kind, 3003 for a connect
-//! guard's `Ok(false)`, 3000 and 3008 for `Unauthorized` and `Timeout`, 1008 for the client's
-//! other mistakes, 1013 for `TooManyRequests` and `Unavailable`, 1011 for a fault, a panic or
-//! `Unimplemented`, a code `OnConnect` or an error sets itself, or a connect guard's boxed
-//! `ConnectRefused`, and the drain's 1001. A close by kind carries the kind ahead of the reason on
-//! every code, and a code set by `OnConnect`, an error or a `ConnectRefused` the reason alone. A refused connect is answered with the Close frame alone.
+//! The close codes a connection ends with after its 101: 3003 for a connect guard's `Ok(false)`;
+//! by the refusal's kind, 3000 for `Unauthorized`, 3008 for `Timeout`, 1008 for the client's other
+//! mistakes, 1013 for `TooManyRequests` and `Unavailable`, and 1011 for `Internal`, a panic and
+//! `Unimplemented`; a code `OnConnect`, an error or a connect guard's boxed `ConnectRefused` sets
+//! itself; and the drain's 1001.
+//!
+//! A close by kind carries the kind ahead of the reason, `unauthorized: <message>`; a code set by
+//! `OnConnect`, an error or a `ConnectRefused` carries the reason alone. A refused connect is
+//! answered with the Close frame and no envelope.
 
 use serde_json::json;
 use ulo_ws::DisconnectReason;
@@ -23,6 +26,7 @@ async fn refused_with<H: Host>(app: &Served<H>, how: &str) -> Option<(u16, Strin
     close
 }
 
+/// A connect guard answering `Ok(false)` closes the connection with 3003.
 pub async fn guard_refusal<H: Host>() {
     let app = Served::<H>::start().await;
     assert_eq!(refused_with(&app, BY_GUARD).await.map(|(code, _)| code), Some(3003), "a connect guard's refusal");
@@ -64,12 +68,15 @@ pub async fn faulted<H: Host>() {
     app.stop().await;
 }
 
+/// `OnConnect` refusing with `ConnectRefused::code` closes with that code, 4406, and its reason.
 pub async fn own_code<H: Host>() {
     let app = Served::<H>::start().await;
     assert_eq!(refused_with(&app, OWN_CODE).await, Some((OWN.0.get(), OWN.1.to_owned())), "`ConnectRefused::code`");
     app.stop().await;
 }
 
+/// An admitted, idle connection is closed with 1001 and the shutdown message when the drain
+/// begins, and departs as `Drain`.
 pub async fn drain<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;

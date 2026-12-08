@@ -1,8 +1,8 @@
-//! `CUT_GRACE` runs from the end of a `close`, completed or cut (transports DESIGN §5.2, "A cut
-//! `close`"). A server whose `close` the app's spent `shutdown_timeout` cuts after one poll still
-//! holds each connection for the grace, and drops it at the grace. A client whose `close` waits
-//! for its writer, held by a server that does not read, holds its connection for the grace from
-//! the moment that wait ends, not from the moment `close` began.
+//! `CUT_GRACE` runs from the end of a `close`, completed or cut. A server whose `close` the app's
+//! spent `shutdown_timeout` cuts after one poll still holds each connection for the grace, and
+//! drops it at the grace. A client whose `close` waits for its writer, held by a server that does
+//! not read, holds its connection for the grace from the moment that wait ends, not from the moment
+//! `close` began.
 //!
 //! The clock both links read is scripted: no sleep it hands out ends until the test advances it,
 //! and the test reads which sleeps are live and the clock time each was last polled at. The client

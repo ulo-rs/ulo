@@ -1,4 +1,4 @@
-//! Q34-50: against a server that accepts the connection and never answers, `connect_within` at
+//! Against a server that accepts the connection and never answers, `connect_within` at
 //! its 30-second default is the bound that ends a server's `listen` and a client's connect, not
 //! rumqttc's own, which the link sets one second past it. Each test runs
 //! on a paused tokio clock, which jumps to the next timer whenever the runtime has nothing to run,

@@ -10,13 +10,44 @@ use crate::section::Section;
 
 type Validate<T> = dyn Fn(&T, &mut Problems) + Send + Sync;
 
-/// Registers the whole configuration as `T` through `try_value`, and exports it.
+/// The module that reads the whole configuration as the application's type `T` and binds it, so
+/// a provider takes `Dep<T>`.
 ///
-/// The `Err` it records carries every source failure, every value missing, ill-typed or invalid in
-/// `T`, and every finding of [`validate`](Self::validate). At `connect` its init hook logs at
-/// `warn` each leaf no section read, with its origin, or refuses under
-/// [`deny_unread`](Self::deny_unread); `wire()` cannot do either, since the core runs no hook after
-/// every module has registered and a lazily loaded module may read a key later.
+/// It registers `T` through [`ModuleDef::try_value`](ulo::ModuleDef::try_value) and exports it. The
+/// `Err` it records carries every source failure, every value missing, ill-typed or invalid in `T`,
+/// and every finding of [`validate`](Self::validate), and
+/// [`AppBuilder::wire`](ulo::AppBuilder::wire) reports it. `T` is read when the module is built, in
+/// [`new`](Self::new), so a key it reads counts as read before any other module registers.
+///
+/// At `connect` its init hook logs at `warn` each leaf no section read, with its path and origin,
+/// or refuses the start under [`deny_unread`](Self::deny_unread). `wire()` cannot do either: the
+/// core runs no hook after every module has registered, and a lazily loaded module may read a key
+/// later. A section another module reads after `connect` comes too late to count.
+///
+/// Its identity is its type, so two imports of `ConfigModule<T>` are one module, even over two
+/// different `Config` values or with two different [`validate`](Self::validate) checks: the first
+/// import registered is the one used, and `wire()` reports nothing about the second's value. Two
+/// that differ in `deny_unread` are refused at `wire()` as `ulo::WiringError::DifferingSettings`.
+///
+/// ```
+/// use serde::Deserialize;
+/// use ulo_config::{Config, ConfigModule, Problems, Values};
+///
+/// #[derive(Clone, Debug, Deserialize)]
+/// struct AppConfig {
+///     workers: u32,
+/// }
+///
+/// let config = Config::builder().source(Values::new().set("workers", 0)).load();
+/// let module = ConfigModule::<AppConfig>::new(&config)
+///     .validate(|c: &AppConfig, p: &mut Problems| {
+///         if c.workers == 0 {
+///             p.at("workers", "must be at least 1");
+///         }
+///     })
+///     .deny_unread();
+/// # drop(module);
+/// ```
 pub struct ConfigModule<T> {
     section: Section<T>,
     config: Config,
@@ -25,6 +56,8 @@ pub struct ConfigModule<T> {
 }
 
 impl<T: DeserializeOwned> ConfigModule<T> {
+    /// Reads `config` whole as `T` and keeps the outcome for registration; a failure is reported
+    /// by `wire()`, not here.
     pub fn new(config: &Config) -> Self {
         ConfigModule {
             section: Section::read(config, ""),
@@ -36,13 +69,19 @@ impl<T: DeserializeOwned> ConfigModule<T> {
 }
 
 impl<T> ConfigModule<T> {
-    /// Runs `check` on the loaded value; every `p.at(path, message)` it records joins the report.
+    /// Runs `check` on the value at registration, once it has read without a problem; every
+    /// [`p.at(path, message)`](Problems::at) it records fails the registration with a
+    /// [`ConfigError`] headed `configuration is invalid`. The paths are absolute, since the module
+    /// reads from the root. A value that did not read is reported without running `check`.
+    ///
+    /// A later call replaces the earlier check.
     pub fn validate(mut self, check: impl Fn(&T, &mut Problems) + Send + Sync + 'static) -> Self {
         self.validate = Some(Arc::new(check));
         self
     }
 
-    /// Refuses at `connect`, instead of warning, when a key was supplied that no section read.
+    /// Refuses the start at `connect`, instead of warning, when a key was supplied that no section
+    /// read: the init hook fails with a [`ConfigError`] listing each such key with its origin.
     pub fn deny_unread(mut self) -> Self {
         self.deny_unread = true;
         self

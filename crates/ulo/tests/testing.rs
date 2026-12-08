@@ -1,11 +1,11 @@
-//! `TestApp` (section 11): building a module graph with bindings overridden or modules replaced,
-//! without editing the production modules. The refusals are in `wiring_overrides.rs`.
+//! `TestApp`: building a module graph with bindings overridden or modules replaced, without editing
+//! the production modules. The refusals are in `wiring_overrides.rs`.
 //!
-//! Capabilities pinned: 48 (an override replaces the recipe and keeps the origin module and its
-//! visibility; factories and try-factories; a whole collection; qualified keys; scoping to a module
-//! by type, key or configuration, or everywhere; `replace_module` with a superset of exports).
-//! An override drops the replaced binding's readiness check and hooks and keeps the bindings it
-//! read; `replace_module` removes the original's whole subgraph.
+//! Pinned here: an override replaces the recipe and keeps the origin module and its visibility;
+//! overrides take factories and try-factories, a whole collection and qualified keys, and are
+//! scoped to a module by type, key or configuration, or everywhere; `replace_module` takes a module
+//! with a superset of exports. An override drops the replaced binding's readiness check and hooks
+//! and keeps the bindings it read; `replace_module` removes the original's whole subgraph.
 
 #[macro_use]
 mod common;

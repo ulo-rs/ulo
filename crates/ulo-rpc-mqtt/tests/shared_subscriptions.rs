@@ -1,4 +1,4 @@
-//! Q29-11: a broker whose CONNACK announces no shared subscriptions, Shared Subscription Available
+//! A broker whose CONNACK announces no shared subscriptions, Shared Subscription Available
 //! (property 0x2A) at 0, fails `listen` only for a server with a pattern reaching one instance,
 //! whose `$share/<group>/` filter the broker would not honour, and before it subscribes; a server
 //! whose patterns are all events declared `every_instance` subscribes plain filters and listens.

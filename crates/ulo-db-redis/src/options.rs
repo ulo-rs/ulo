@@ -2,13 +2,23 @@ use serde::Deserialize;
 use ulo::Secret;
 use ulo_config::Problems;
 
-/// Redis options. `Debug` prints the URL redacted.
+/// The options of [`Redis`](crate::Redis). `Debug` prints the URL redacted.
+///
+/// `validate` refuses a scheme other than `redis://` or `rediss://`, `rediss://` without the `tls`
+/// feature, a URL redis-rs cannot open, and a timeout of 0.
+///
+/// ```toml
+/// [redis]
+/// url = "redis://:secret@cache:6379/0"
+/// response_timeout_secs = 2
+/// ```
 ///
 /// The timeouts are in whole seconds and must not be zero. Unset, a connection attempt is bounded
 /// at 5 s and a command at redis-rs's own default of 500 ms.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct RedisOptions {
-    /// `redis://` or `rediss://`. `rediss://` needs this crate's `tls` feature.
+    /// `redis://` or `rediss://`, compared without regard to case. `rediss://` needs this crate's
+    /// `tls` feature. Its password is registered as a secret.
     pub url: Secret<String>,
     /// The bound on one connection attempt, which `ulo-db`'s loop repeats under `connect_within`.
     pub connection_timeout_secs: Option<u64>,

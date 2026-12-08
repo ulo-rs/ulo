@@ -12,11 +12,13 @@ use ulo_rpc::{CallHeaders, Inbound, Payload, RpcCx};
 use crate::derives::Refusal;
 use crate::enhancers::{Allow, Pass, Relay, Tag};
 
+/// A payload and a serialized reply.
 #[derive(Deserialize, Serialize)]
 pub struct Order {
     pub id: u64,
 }
 
+/// A controller answering patterns under `orders.`.
 #[controller]
 pub struct Orders;
 

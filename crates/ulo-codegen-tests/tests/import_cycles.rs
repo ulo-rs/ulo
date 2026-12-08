@@ -1,6 +1,5 @@
 //! Two `#[module]` structs importing each other: an import is a visibility fact, so the cycle
-//! wires and connects, and a provider of each module reads the other's export through it
-//! (DESIGN section 8.2).
+//! wires and connects, and a provider of each module reads the other's export through it.
 
 use ulo::{App, Dep, injectable, module};
 

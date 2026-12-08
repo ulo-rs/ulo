@@ -1,6 +1,5 @@
-//! A request an embedding sheds over `max_inflight` is counted into its `ShedLog` (transports
-//! DESIGN §2.8, §3.8), whose `server` field names the host and the mount prefix, the embedding
-//! binding no address of its own.
+//! A request an embedding sheds over `max_inflight` is counted into its `ShedLog`, whose `server`
+//! field names the host and the mount prefix, the embedding binding no address of its own.
 //!
 //! One test in this binary: a `tracing` callsite first reached on a thread with no subscriber,
 //! while another thread installs one, can keep the interest it computed without it.

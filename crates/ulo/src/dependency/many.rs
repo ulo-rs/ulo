@@ -9,12 +9,21 @@ use crate::key::Key;
 use crate::resolver::Resolver;
 use crate::scope::{AllowedIn, Scope};
 
-/// Every contribution to `T @ Q`, in collection order, from every module in the application.
+/// The injection point reading every contribution to `T @ Q`, in collection order, from every
+/// module in the application. It dereferences to `[Arc<T>]`; a collection nothing contributes to
+/// is empty.
 ///
-/// Collection order is depth-first post-order over imports from the root, imports in the order
-/// written, then declaration order inside a module. Reading a `Many` constructs every
-/// contribution; a transport walking a role collection reads it lazily through
+/// Contributions are written with [`ModuleDef::contribute`](crate::ModuleDef::contribute) and need
+/// no export or import: every module's contributions are in every reader's `Many`. Collection
+/// order is depth-first post-order over imports from the root, imports in the order written, then
+/// declaration order inside a module.
+///
+/// Reading a `Many` constructs every contribution, one after another; the first that fails
+/// fails the read. A transport walking a role collection reads it lazily through
 /// [`Resolver::entries`] instead, so a later guard is never built when an earlier one refuses.
+/// A single binding under the same key is refused at `wire()` as
+/// [`WiringError::KindMix`](crate::WiringError::KindMix). [`Contribute`](crate::Contribute) has
+/// an example.
 pub struct Many<T: ?Sized, Q = ()> {
     items: Arc<[Arc<T>]>,
     _q: PhantomData<fn() -> Q>,
@@ -25,6 +34,7 @@ impl<T: ?Sized, Q> Many<T, Q> {
         Many { items, _q: PhantomData }
     }
 
+    /// The contributions in collection order.
     pub fn iter(&self) -> std::slice::Iter<'_, Arc<T>> {
         self.items.iter()
     }

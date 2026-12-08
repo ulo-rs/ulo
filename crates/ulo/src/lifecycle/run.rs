@@ -1,6 +1,6 @@
 //! The one runner for user code the core waits on: a hook, a construction, a readiness attempt.
 //! It applies the item's resolved bound and the shutdown cap through the app's `Timer`, and
-//! catches panics at the poll boundary (§3.9, §10.2).
+//! catches panics at the poll boundary.
 //!
 //! Expiry drops the future: the item stops at its current await with its own state as it was,
 //! and anything it spawned keeps running. A bound the `Timer` refuses, its runtime shut down, ends
@@ -55,7 +55,7 @@ pub(crate) fn shut_down(secrets: &SecretRegistry, refused: Refused) -> FailureRe
 /// The cap's `timeout` wraps the item and the item's own bound wraps that, and each `timeout`
 /// polls what it wraps before its sleep: the item is polled before either limit, so an item that
 /// completes on the poll where a limit fires counts as done, and the cap before the item's own
-/// bound, so a tie reports `ShutdownCap`. A refusal ties as `timeout`'s does (§3.9).
+/// bound, so a tie reports `ShutdownCap`. A refusal ties as `timeout`'s does.
 pub(crate) async fn run<F: Future>(
     timer: Option<&dyn Timer>,
     bound: Resolved,

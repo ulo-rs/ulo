@@ -1,12 +1,6 @@
-//! Client modules (transports DESIGN §6.3): a tonic-generated client bound under its own type, its
-//! channel connected lazily, so `connect` does no network I/O.
-//!
-//! ```ignore
-//! # // reason: names a client generated from a .proto by the caller's build.rs
-//! imports = [GrpcClientModule::<pb::UserServiceClient<Channel>>::for_root(
-//!     GrpcEndpoint::new("https://users:443").tls(ClientTls::system_roots()),
-//! ).keyed::<UsersApi>()]
-//! ```
+//! Client modules: a tonic-generated client bound under its own type, its channel connected
+//! lazily, so `connect` does no network I/O; and [`outgoing`], which carries the calling
+//! execution's deadline and trace context onto a request.
 
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -15,24 +9,57 @@ use std::time::Duration;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use ulo::{BoxError, Dep, ExecutionRef, Module, ModuleDef, ModuleIdentity};
 
-/// A tonic client built over a channel. `ulo-build` writes the impl for every client it
-/// generates, `UserServiceClient::new(channel)`.
+/// A tonic client built over a channel, which [`GrpcClientModule`] binds. `ulo-build` writes the
+/// impl for every client it generates, `UserServiceClient<Channel>`, as
+/// `UserServiceClient::new(channel)`; a hand-written client implements it the same way.
 pub trait GrpcClient: Send + Sync + 'static {
+    /// The client over `channel`, which connects on its first call. Called once, when the app
+    /// connects; the bound client is shared, and each caller clones it to call.
     fn from_channel(channel: Channel) -> Self;
 }
 
-/// Binds client `C`, exported, usually keyed so two endpoints of one service coexist:
-/// `Dep<pb::UserServiceClient<Channel>, UsersApi>`.
+/// A module binding the client `C` as a singleton and exporting it, injected as `Dep<C>`; keyed
+/// with [`Module::keyed`] so two endpoints of one service coexist, injected as `Dep<C, Q>`.
 ///
-/// The URI is parsed when the app wires, a bad one reported with the wiring errors. The TLS roots
-/// are loaded and the channel built when the app connects; the channel opens its connection on
-/// the first call.
+/// The URI is parsed when the app wires, a bad one failing `wire()` with the other wiring errors.
+/// The TLS roots are loaded and the channel built when the app connects, a failure there failing
+/// `connect()`; the channel opens its connection on the first call, so a peer that is down fails
+/// the call and not the startup. Two imports with the same client type and endpoint are one
+/// module; two endpoints are two.
+///
+/// ```
+/// use ulo::{Module, ModuleDef};
+/// use ulo_grpc::tonic::transport::Channel;
+/// use ulo_grpc::{ClientTls, GrpcClient, GrpcClientModule, GrpcEndpoint};
+///
+/// // `ulo-build` writes this impl for `pb::user_service_client::UserServiceClient<Channel>`.
+/// #[derive(Clone)]
+/// pub struct UsersClient(Channel);
+///
+/// impl GrpcClient for UsersClient {
+///     fn from_channel(channel: Channel) -> Self {
+///         UsersClient(channel)
+///     }
+/// }
+///
+/// pub struct UsersApi;
+///
+/// fn register(m: &mut ModuleDef<'_>) {
+///     let endpoint = GrpcEndpoint::new("https://users.internal:443").tls(ClientTls::system_roots());
+///     m.import(GrpcClientModule::<UsersClient>::for_root(endpoint).keyed::<UsersApi>());
+/// }
+/// # let _ = register;
+/// ```
+///
+/// A controller then takes `users: Dep<UsersClient, UsersApi>` and calls
+/// `(*self.users).clone().get_user(ulo_grpc::outgoing(&exec, request)?)` on a generated client.
 pub struct GrpcClientModule<C> {
     pub(crate) endpoint: GrpcEndpoint,
     pub(crate) _client: PhantomData<fn() -> C>,
 }
 
 impl<C: GrpcClient> GrpcClientModule<C> {
+    /// The module binding `C` over a channel to `endpoint`.
     pub fn for_root(endpoint: GrpcEndpoint) -> Self {
         GrpcClientModule { endpoint, _client: PhantomData }
     }
@@ -69,17 +96,22 @@ impl std::fmt::Debug for GrpcEndpoint {
 }
 
 impl GrpcEndpoint {
+    /// The endpoint at `uri`, `http://host:port` or `https://host:port`, with no TLS setting of
+    /// its own. Nothing is parsed here.
     pub fn new(uri: impl Into<String>) -> Self {
         GrpcEndpoint { uri: uri.into(), tls: None }
     }
 
+    /// The roots the client trusts. Unset, an `https` URI trusts the platform's roots and an
+    /// `http` URI connects in plaintext.
     pub fn tls(mut self, tls: ClientTls) -> Self {
         self.tls = Some(tls);
         self
     }
 }
 
-/// The roots a client trusts.
+/// The certificate roots a client trusts to verify the server, for [`GrpcEndpoint::tls`]. The
+/// client presents no certificate of its own.
 #[derive(Clone, Debug)]
 pub struct ClientTls {
     pub(crate) roots: Roots,
@@ -92,7 +124,8 @@ pub(crate) enum Roots {
 }
 
 impl ClientTls {
-    /// The platform's trust store.
+    /// The platform's trust store, read when the app connects: a platform store holding no
+    /// certificate fails `connect()`.
     pub fn system_roots() -> Self {
         ClientTls { roots: Roots::System }
     }
@@ -111,13 +144,13 @@ impl ClientTls {
 }
 
 /// `request` with `grpc-timeout` set from `exec`'s remaining deadline and `exec`'s trace context
-/// written as `traceparent` and `tracestate` (integrations §6.2, I6), the context written whether
-/// or not the execution has a deadline. There is no ambient execution, so nothing forwards a
-/// deadline or a context on its own.
+/// written as `traceparent` and `tracestate`, the context written whether or not the execution
+/// has a deadline. There is no ambient execution, so nothing forwards a deadline or a context on
+/// its own: a call made without `outgoing` carries neither.
 ///
 /// ```ignore
 /// # // reason: needs a generated client and a live endpoint
-/// let user = users.get_user(ulo_grpc::outgoing(&exec, tonic::Request::new(query))?).await?;
+/// let user = users.get_user(ulo_grpc::outgoing(&exec, ulo_grpc::tonic::Request::new(query))?).await?;
 /// ```
 ///
 /// A request that sets `traceparent` itself, on an execution carrying a trace context, fails here

@@ -1,5 +1,4 @@
-//! The single body consumer, checked at compile time and naming both parameters (transports
-//! DESIGN §2.2).
+//! The single body consumer, checked at compile time and naming both parameters.
 //!
 //! For each pair of parameters one assertion, n(n−1)/2 for n parameters, none skipped by
 //! spelling: `CONSUMES_BODY` is a property of the type, so `type Body<T> = Json<T>` consumes

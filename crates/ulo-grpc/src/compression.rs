@@ -1,7 +1,7 @@
-//! Message compression (transports DESIGN §6.2, decision 334): the encodings a server decompresses
-//! a request in and compresses a reply in, the request's `grpc-encoding` checked against the
-//! first, the reply's encoding chosen from the caller's `grpc-accept-encoding` and the second, and
-//! the reply's messages compressed one by one as its body is written.
+//! Message compression: the encodings a server decompresses a request in and compresses a reply
+//! in, the request's `grpc-encoding` checked against the first, the reply's encoding chosen from
+//! the caller's `grpc-accept-encoding` and the second, and the reply's messages compressed one by
+//! one as its body is written.
 //!
 //! A request is decompressed by tonic's codec, `tonic::Streaming::new_request` given the call's
 //! encoding, which honours each message's compressed flag and inflates into a buffer capped at the
@@ -30,8 +30,10 @@ pub(crate) const GRPC_ACCEPT_ENCODING: HeaderName = HeaderName::from_static("grp
 /// The compressed flag and the four-byte big-endian length ahead of every gRPC message.
 const PREFIX: usize = 5;
 
-/// A message compression gRPC names in `grpc-encoding` and `grpc-accept-encoding`. `identity`, no
-/// compression, is not one: a server always accepts it, and sends it when no encoding is agreed.
+/// A message compression gRPC names in `grpc-encoding` and `grpc-accept-encoding`, for
+/// [`Server::accept_encodings`](crate::Server::accept_encodings) and
+/// [`Server::send_encodings`](crate::Server::send_encodings). `identity`, no compression, is not
+/// one: a server always accepts it, and sends it when no encoding is agreed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Encoding {

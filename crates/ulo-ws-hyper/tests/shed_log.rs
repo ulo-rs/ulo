@@ -1,7 +1,7 @@
-//! A connection refused over a gateway's `max_connections` is counted into the server's
-//! `ShedLog` (transports DESIGN §2.8, §4.2): the first refusal writes a `warn` naming the connect
-//! phase's transport and the server's bound address at once, and the refusals after it within the
-//! interval are written when the server drops with the app, none lost.
+//! A connection refused over a gateway's `max_connections` is counted into the server's `ShedLog`:
+//! the first refusal writes a `warn` naming the connect phase's transport and the server's bound
+//! address at once, and the refusals after it within the interval are written when the server drops
+//! with the app, none lost.
 //!
 //! One test in this binary: a `tracing` callsite first reached on a thread with no subscriber,
 //! while another thread installs one, can keep the interest it computed without it.

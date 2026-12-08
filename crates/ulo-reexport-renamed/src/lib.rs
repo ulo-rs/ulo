@@ -13,6 +13,10 @@
 //! The crate also re-exports `framework` whole, so `ulo-reexport-facade` reaches the macros
 //! through it without listing `ulo` at all, and [`service!`] writes `#[controller]` and
 //! `#[handlers]` through `$crate` for it.
+//!
+//! The check is a crate of its own, never published, because what it varies is the manifest: a
+//! test inside a crate that lists `ulo` under its own name cannot show the attributes compile under
+//! another.
 
 extern crate framework as ulo;
 

@@ -1,15 +1,112 @@
-//! The juniper engine for `ulo-graphql` (transports DESIGN §7): [`Juniper<Q, M, Sub>`], bound under
-//! the SPI key, `Juniper<Query, Mutation, Subscription> as dyn Engine`.
+//! The juniper engine for `ulo-graphql`: [`Juniper<Q, M, Sub>`], bound under the SPI key,
+//! `Juniper<Query, Mutation, Subscription> as dyn Engine`, and served by `ulo-graphql-http` and
+//! `ulo-graphql-ws`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-graphql = "=0.1.0-alpha.3"
+//! ulo-graphql-juniper = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! juniper = "0.16"
+//! serde_json = "1"
+//! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+//! ```
 //!
 //! juniper's `Context` is a type the schema's root types name, so the adapter resolves
 //! `Q::Context` in the call's execution and hands it over as the context. The application's
-//! context holds an `ExecutionRef` field, through which [`dep`] reads. `Engine::subscribe` is
-//! built on `resolve_into_stream`.
+//! context holds an `ExecutionRef` field and implements `AsRef<ExecutionRef>`, through which
+//! [`dep`] reads. `Engine::subscribe` is built on `resolve_into_stream`. juniper reads no request
+//! extensions, and the adapter drops them.
+//!
+//! ```
+//! use juniper::{EmptyMutation, EmptySubscription, RootNode, graphql_object};
+//! use ulo::scope::PerExecution;
+//! use ulo::{
+//!     App, Construct, ConstructError, Dependencies, ExecOptions, ExecutionRef, FromContainer, Module, ModuleDef,
+//!     ModuleIdentity, Resolver,
+//! };
+//! use ulo_graphql::{Engine, GqlRequest};
+//! use ulo_graphql_juniper::Juniper;
+//!
+//! /// The context, built once per call, holding the call's execution for `dep`.
+//! struct Ctx {
+//!     exec: ExecutionRef,
+//! }
+//!
+//! impl juniper::Context for Ctx {}
+//!
+//! impl AsRef<ExecutionRef> for Ctx {
+//!     fn as_ref(&self) -> &ExecutionRef {
+//!         &self.exec
+//!     }
+//! }
+//!
+//! impl Construct for Ctx {
+//!     type Scope = PerExecution;
+//!
+//!     fn dependencies(d: &mut Dependencies) {
+//!         d.add::<ExecutionRef>();
+//!     }
+//!
+//!     async fn construct(r: &Resolver<'_>) -> Result<Self, ConstructError> {
+//!         Ok(Ctx { exec: ExecutionRef::from_container(r).await? })
+//!     }
+//! }
+//!
+//! struct Query;
+//!
+//! #[graphql_object(context = Ctx)]
+//! impl Query {
+//!     fn answer() -> i32 {
+//!         42
+//!     }
+//! }
+//!
+//! type Api = RootNode<'static, Query, EmptyMutation<Ctx>, EmptySubscription<Ctx>>;
+//!
+//! /// Binds the root node and the context, and exports the engine over both.
+//! struct ApiSchemaModule;
+//!
+//! impl Module for ApiSchemaModule {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.value(Api::new(Query, EmptyMutation::new(), EmptySubscription::new()));
+//!         m.provide::<Ctx>();
+//!         m.provide::<Juniper<Query, EmptyMutation<Ctx>, EmptySubscription<Ctx>>>().also_as::<dyn Engine>(|engine| engine);
+//!         m.export::<dyn Engine>();
+//!     }
+//! }
+//!
+//! #[tokio::main(flavor = "current_thread")]
+//! async fn main() {
+//!     let app = App::builder(ApiSchemaModule)
+//!         .runtime(ulo_runtime_tokio::Tokio::current())
+//!         .wire()
+//!         .expect("the application wires")
+//!         .connect()
+//!         .await
+//!         .expect("the application connects");
+//!     // A transport binding does this for each request it carries.
+//!     let engine = app.get::<dyn Engine>().await.expect("the engine is bound");
+//!     let response = app
+//!         .execute(ExecOptions::new(), async |exec| engine.execute(GqlRequest::new("{ answer }"), exec.handle()).await)
+//!         .await
+//!         .expect("the app accepts work");
+//!     assert_eq!(response.data(), Some(&serde_json::json!({ "answer": 42 })));
+//!     let _ = app.close(ulo::Signal::new("done")).await;
+//! }
+//! ```
 //!
 //! A variable of the wrong type, an `Int` given a string, is a request error here, answered before
 //! any field executes. `ulo-graphql-async-graphql` answers it as an executed result carrying the
 //! error with a `path`: the two engines differ, and the difference is async-graphql's (see that
 //! crate's documentation).
+
+#![warn(missing_docs)]
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -33,12 +130,21 @@ type Root<Q, M, Sub> = RootNode<'static, Q, M, Sub>;
 
 type SchemaMarker<Q, M, Sub> = PhantomData<fn() -> (Q, M, Sub)>;
 
-/// The engine over the root node `RootNode<'static, Q, M, Sub>`, read as a `Dep`.
+/// The engine over the root node `RootNode<'static, Q, M, Sub>`, read as a `Dep`: the application
+/// binds the root node, the context type `Q::Context`, and this, `.also_as::<dyn Engine>()`.
 ///
 /// `Q::Context` is resolved with the visibility of the module that binds the engine, inside the
 /// call's execution, so it need not be exported to the module serving the endpoint. Its binding is
-/// read at each call, not checked when the application wires: a context that is not bound fails
-/// each call with a request error and an `error` log line.
+/// read at each call, not checked when the application wires: a context that is not bound, or
+/// whose construction fails, fails each call with
+/// [`Outcome::Failed`](ulo_graphql::Outcome::Failed), a 500 over HTTP, and an `error` log line.
+/// The context is resolved before the variables are read and the document is parsed, so a
+/// request that would be a request error, one that does not parse among them, also answers
+/// `Failed` then.
+///
+/// A variable that does not coerce and a document that does not validate are both reported as
+/// [`RequestFault::Validation`], juniper reporting them alike. Variables that are not a GraphQL
+/// value at all are [`RequestFault::Coercion`]. The playground is juniper's GraphiQL page.
 ///
 /// A subscription answers one response per event of its root field; a query or mutation sent to
 /// `subscribe` answers one response.
@@ -141,6 +247,37 @@ where
 /// It resolves with the execution's visibility, which is that of the module serving the endpoint
 /// or the gateway; a binding only the engine's module sees is read through a field of the context
 /// instead, which is resolved in the context's own module.
+///
+/// # Errors
+///
+/// The `LookupError` when `T` cannot be resolved.
+///
+/// ```
+/// use juniper::{FieldResult, graphql_object};
+/// use ulo::ExecutionRef;
+/// use ulo_graphql_juniper::dep;
+///
+/// struct Ctx { exec: ExecutionRef }
+/// impl juniper::Context for Ctx {}
+/// impl AsRef<ExecutionRef> for Ctx {
+///     fn as_ref(&self) -> &ExecutionRef { &self.exec }
+/// }
+///
+/// /// Bound in the module serving the endpoint.
+/// struct Clock;
+/// impl Clock {
+///     fn now(&self) -> i32 { 0 }
+/// }
+///
+/// struct Query;
+///
+/// #[graphql_object(context = Ctx)]
+/// impl Query {
+///     async fn now(ctx: &Ctx) -> FieldResult<i32> {
+///         Ok(dep::<Clock>(ctx).await?.now())
+///     }
+/// }
+/// ```
 pub async fn dep<T: ?Sized + Send + Sync + 'static>(ctx: &impl AsRef<ExecutionRef>) -> Result<Dep<T>, LookupError> {
     ctx.as_ref().get::<T>().await
 }

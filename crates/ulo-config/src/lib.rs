@@ -1,9 +1,21 @@
-//! Layered configuration (integrations DESIGN §2).
+//! Layered configuration for a ulo application: TOML, JSON, YAML, `.env` files, the environment
+//! and values set in code, merged into one tree whose every value knows where it came from, and
+//! read as typed sections that report every problem at once.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-config = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! serde = { version = "1", features = ["derive"] }
+//! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+//! ```
 //!
 //! The application builds a [`Config`] in `main` from sources it names, each overriding the ones
-//! before it, and hands it to the modules that read it. [`ConfigBuilder::load`] never fails: a source
-//! that cannot be read or parsed is recorded inside the value and reported by `wire()`, together
-//! with every missing, ill-typed or invalid value, one problem per line with its path and origin.
+//! before it, and hands it to the modules that read it. [`ConfigBuilder::load`] never fails: a
+//! source that cannot be read or parsed is recorded inside the value and reported by
+//! [`AppBuilder::wire`](ulo::AppBuilder::wire), together with every missing, ill-typed or invalid
+//! value, one problem per line with its path and origin.
 //!
 //! ```
 //! # use ulo_config::{Config, Defaults, DotEnv, Env, File, Values};
@@ -18,8 +30,65 @@
 //!     .load();
 //! ```
 //!
-//! No source is found on its own: the process environment is read only by `Env::process()`, and a
+//! No source is found on its own: the process environment is read only by [`Env::process`], and a
 //! `.env` file is read into the layer and never into the process environment.
+//!
+//! # Reading it
+//!
+//! [`ConfigModule<T>`](ConfigModule) reads the whole tree as the application's type `T` and binds
+//! it, so a provider takes `Dep<T>`. [`Section<T>`](Section) reads one dotted path as `T`, which is
+//! how an integration's `from_config(&config, "database")` reads its own options without knowing
+//! the application's type. Both read through serde: `T` is any `DeserializeOwned` type, and
+//! `#[serde(default)]`, `rename`, `flatten` and `untagged` mean what they mean elsewhere.
+//!
+//! ```
+//! use serde::Deserialize;
+//! use ulo::{App, Module, ModuleDef, ModuleIdentity};
+//! use ulo_config::{Config, ConfigModule, Env};
+//! use ulo_runtime_tokio::Tokio;
+//!
+//! #[derive(Clone, Debug, Deserialize)]
+//! struct AppConfig {
+//!     http: Http,
+//! }
+//!
+//! #[derive(Clone, Debug, Deserialize)]
+//! struct Http {
+//!     port: u16,
+//! }
+//!
+//! struct Root {
+//!     config: Config,
+//! }
+//!
+//! impl Module for Root {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.import(ConfigModule::<AppConfig>::new(&self.config));
+//!     }
+//! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! // `Env::process()` in an application; a map here, so the example reads no real variable.
+//! let env = Env::from_map([("APP_HTTP__PORT", "8080")]);
+//! let config = Config::builder().source(env.prefix("APP_")).load();
+//! let app = App::builder(Root { config }).runtime(Tokio::current()).wire()?.connect().await?;
+//! assert_eq!(app.get::<AppConfig>().await?.http.port, 8080);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A key that a source supplied and no section read is logged at `warn` by `ConfigModule` at
+//! `connect`, with its origin, or refused under [`ConfigModule::deny_unread`]. An `Env` with no
+//! prefix supplies every variable of the process, so every one no section reads is reported.
+//!
+//! # Cargo features
+//!
+//! - `yaml`: [`File::yaml`], YAML 1.2 through `saphyr`. Off by default.
 //!
 //! # What an error prints
 //!
@@ -84,6 +153,14 @@
 //! origin, and the message `the report stopped after N problems; fix these and read again`, N being
 //! the number of problems before it. The error's header counts only the problems before the notice
 //! and says so, `(2048 problems, truncated)`. A report that holds everything has no such problem.
+//!
+//! # Failed sources
+//!
+//! A failed source belongs to the whole [`Config`], not to a path: every section read reports
+//! every source failure, whatever path it reads. Two modules reading two sections of a config whose
+//! file did not parse each report that file's failure.
+
+#![warn(missing_docs)]
 
 mod config;
 mod de;

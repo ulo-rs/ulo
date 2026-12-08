@@ -1,7 +1,6 @@
 //! A WebSocket message's execution ends when the connection's task drops it, once its answer is
-//! written (DESIGN §3.8): a streamed answer keeps its execution and its lookups until its last
-//! item, and an execution-scoped service holding its own `ExecutionRef` drops as each answer
-//! finishes.
+//! written: a streamed answer keeps its execution and its lookups until its last item, and an
+//! execution-scoped service holding its own `ExecutionRef` drops as each answer finishes.
 
 mod support;
 

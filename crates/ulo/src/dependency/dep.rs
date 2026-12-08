@@ -9,26 +9,61 @@ use crate::key::Key;
 use crate::resolver::Resolver;
 use crate::scope::{AllowedIn, Scope};
 
-/// The single binding `T @ Q`, as the shared `Arc` every holder of the binding holds.
+/// The injection point reading the single binding `T @ Q`, holding the shared `Arc` every holder
+/// of the binding holds. It dereferences to `T`.
 ///
 /// Services are never cloned; `Dep` clones the pointer, and mutation goes through interior
 /// mutability, so whatever an init hook does is seen by every holder. Reading a `Dep<T>`
 /// requires `T: Send + Sync`: for a trait object that means `Send + Sync` as supertraits of the
 /// trait, since `dyn Repo` and `dyn Repo + Send + Sync` are distinct keys.
+///
+/// `Q` is the qualifier, `()` by default: `Dep<Pool, Replica>` reads the binding registered
+/// `.qualified::<Replica>()` or exported by a module keyed `Replica`. The reading module must see
+/// the key, or `wire()` refuses the reader as
+/// [`WiringError::Missing`](crate::WiringError::Missing); `Option<Dep<T>>` reads `None` instead.
+/// A singleton reading a per-execution `T` is refused as
+/// [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation).
+///
+/// ```
+/// use ulo::{App, Dep, injectable, module};
+///
+/// #[injectable]
+/// struct Mailer;
+///
+/// #[injectable]
+/// struct Signup {
+///     mailer: Dep<Mailer>,
+/// }
+///
+/// #[module(providers = [Mailer, Signup])]
+/// struct AppModule;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let app = App::builder(AppModule).wire()?.connect().await?;
+/// let signup = app.get::<Signup>().await?;
+/// let mailer = app.get::<Mailer>().await?;
+/// assert!(std::sync::Arc::ptr_eq(signup.mailer.arc(), mailer.arc()));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Dep<T: ?Sized, Q = ()> {
     inner: Arc<T>,
     _q: PhantomData<fn() -> Q>,
 }
 
 impl<T: ?Sized, Q> Dep<T, Q> {
+    /// Wraps an `Arc` built outside the container, for a test or a hand-written lookup.
     pub fn from_arc(inner: Arc<T>) -> Self {
         Dep { inner, _q: PhantomData }
     }
 
+    /// The shared `Arc`, for code that stores it without the `Dep` wrapper.
     pub fn into_arc(self) -> Arc<T> {
         self.inner
     }
 
+    /// The shared `Arc`, borrowed.
     pub fn arc(&self) -> &Arc<T> {
         &self.inner
     }

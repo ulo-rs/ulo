@@ -12,7 +12,7 @@
 //! user's method where it does not. A probe method named after the hook, the check or the rule it
 //! probes, `field` or `check` or `length`, fails this file to compile. So does an inherent method
 //! taking `&mut self` that the generated code calls by method syntax on an owned value, which a
-//! `&self` method of the user's reaches one step earlier. Capability: the generated code is
+//! `&self` method of the user's reaches one step earlier. The file holds the generated code
 //! hygienic in the user's scope.
 
 macro_rules! names {

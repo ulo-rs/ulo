@@ -1,5 +1,11 @@
-//! Modules: Rust types with an identity that declare imports, bindings, controllers and exports
-//! (§3.6, §8).
+//! Modules: Rust types with an identity that declare imports, bindings, controllers and exports.
+//!
+//! [`Module`] is the trait; `def` holds [`ModuleDef`], what `register` writes into, and the
+//! `ModuleNode` it fills. [`ModuleIdentity`] decides when two imports are one module,
+//! [`ModuleSettings`] what a second import of one must repeat, and [`ModuleName`] how reports
+//! print a module. `dynamic`, `keyed`, `meta` and `handle` hold [`DynamicModule`](crate::DynamicModule),
+//! [`Keyed`], [`Meta`](crate::Meta) and [`ModuleRef`](crate::ModuleRef). The registration walk
+//! and everything after it live in `graph`.
 
 pub(crate) mod def;
 pub(crate) mod dynamic;
@@ -19,30 +25,92 @@ use crate::module::def::ModuleDef;
 use crate::module::keyed::Keyed;
 use crate::type_name::short_type_name;
 
-/// A module: an identity and a synchronous, I/O-free registration.
+/// A unit of an application's wiring: an identity and a synchronous, I/O-free registration of
+/// imports, bindings, contributions, controllers, exports and hooks.
+///
+/// `#[module(..)]` writes this impl for the common case. A module that needs what the attribute
+/// does not write, a readiness check, a closure hook, a qualified closure binding, the `enhancer`
+/// mark or module metadata, implements it by hand and calls those on the [`ModuleDef`]. Either
+/// kind imports and is imported by the other.
+///
+/// [`App::builder`](crate::App::builder) takes the root module; `wire()` calls `register` once per
+/// identity, the root first and each import after the importer's `register` returns, then
+/// validates the whole graph. A binding stays inside its module unless exported, and a module sees
+/// its own bindings, its direct imports' exports and the exports of every
+/// [`global`](ModuleDef::global) module.
 ///
 /// `register` returns `()` and never returns early. A value that may fail to build goes through
 /// [`ModuleDef::try_value`], which records the `Err` for `wire()` to report beside every other
-/// wiring error.
+/// wiring error. Nothing is built during `register`: factories and constructors run at `connect`
+/// or inside an execution.
+///
+/// ```
+/// use ulo::{App, Dep, Module, ModuleDef, ModuleIdentity, injectable};
+///
+/// struct Clock;
+///
+/// #[injectable]
+/// struct Greeter {
+///     clock: Dep<Clock>,
+/// }
+///
+/// struct ClockModule;
+///
+/// impl Module for ClockModule {
+///     fn identity(&self) -> ModuleIdentity {
+///         ModuleIdentity::of_type::<Self>()
+///     }
+///
+///     fn register(&self, m: &mut ModuleDef<'_>) {
+///         m.value(Clock);
+///         m.export::<Clock>();
+///     }
+/// }
+///
+/// struct AppModule;
+///
+/// impl Module for AppModule {
+///     fn identity(&self) -> ModuleIdentity {
+///         ModuleIdentity::of_type::<Self>()
+///     }
+///
+///     fn register(&self, m: &mut ModuleDef<'_>) {
+///         m.import(ClockModule);
+///         m.provide::<Greeter>();
+///     }
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let app = App::builder(AppModule).wire()?.connect().await?;
+/// let _greeter = app.get::<Greeter>().await?;
+/// # Ok(())
+/// # }
+/// ```
 pub trait Module: Send + Sync + 'static {
-    /// Identity for deduplication and diagnostics.
+    /// Who this module is. Two imports whose identities are equal are one module, registered
+    /// once; reports name the module by it. A unit module answers
+    /// [`ModuleIdentity::of_type`], a configured one [`ModuleIdentity::of_value`].
     fn identity(&self) -> ModuleIdentity;
 
-    /// Declare everything. Synchronous and free of I/O.
+    /// Declares everything the module holds into `m`. Synchronous and free of I/O; called once
+    /// per identity, while the app wires.
     fn register(&self, m: &mut ModuleDef<'_>);
 
     /// What this module is configured with outside its identity. A second import of an equal
     /// identity registers nothing, so it must carry the same settings: `wire()` refuses one that
-    /// differs as `WiringError::DifferingSettings`, naming both import sites and each setting
-    /// that differs. A module whose identity holds all of its configuration has none, the
-    /// default.
+    /// differs as [`WiringError::DifferingSettings`](crate::WiringError::DifferingSettings),
+    /// naming both import sites and each setting that differs. A module whose identity holds all
+    /// of its configuration has none, the default.
     fn settings(&self) -> ModuleSettings {
         ModuleSettings::new()
     }
 
-    /// This module as a keyed instance: inside it injection points stay unqualified, and at its
-    /// export boundary every unqualified export, re-exports included, is requalified as `T @ Q`.
-    /// `DbModule::for_root(url).keyed::<Primary>()`.
+    /// This module as the keyed instance `Q`: inside it injection points stay unqualified, and at
+    /// its export boundary every unqualified export, re-exports included, is requalified as
+    /// `T @ Q`. `DbModule::for_root(url).keyed::<Primary>()` beside
+    /// `DbModule::for_root(url).keyed::<Replica>()` imports two pools, read as `Dep<Pool, Primary>`
+    /// and `Dep<Pool, Replica>`. See [`Keyed`].
     fn keyed<Q: 'static>(self) -> Keyed<Q, Self>
     where
         Self: Sized,
@@ -55,8 +123,23 @@ pub trait Module: Send + Sync + 'static {
 /// it is keyed. Two configurations of one type are two modules; the same configuration imported
 /// twice is one, its [`settings`](Module::settings) equal in both imports.
 ///
-/// Equality and hashing ignore the label. The configuration's `Debug` output is never printed,
-/// because it may hold credentials.
+/// Equality and hashing ignore the [`label`](Self::label). The configuration is compared by
+/// value and never printed, since it may hold credentials: reports print the type name or the
+/// label, followed by `#2`, `#3` for further configurations of one type.
+///
+/// ```
+/// use ulo::ModuleIdentity;
+///
+/// #[derive(Clone, PartialEq, Eq, Hash)]
+/// struct DbModule {
+///     url: String,
+/// }
+///
+/// let primary = DbModule { url: "postgres://primary".into() };
+/// let replica = DbModule { url: "postgres://replica".into() };
+/// assert!(ModuleIdentity::of_value(&primary) == ModuleIdentity::of_value(&primary.clone()));
+/// assert!(ModuleIdentity::of_value(&primary) != ModuleIdentity::of_value(&replica));
+/// ```
 #[derive(Clone)]
 pub struct ModuleIdentity {
     ty: TypeId,
@@ -67,25 +150,30 @@ pub struct ModuleIdentity {
 }
 
 impl ModuleIdentity {
-    /// A unit module: its type alone.
+    /// The identity of a module with no configuration: its type `M` alone, so every import of
+    /// `M` is one module.
     pub fn of_type<M: 'static>() -> Self {
         ModuleIdentity { ty: TypeId::of::<M>(), ty_name: type_name::<M>(), config: None, qualifier: None, label: None }
     }
 
-    /// A configured module: its type and its value.
+    /// The identity of a configured module: its type `M` and the value `m`, compared with `Eq`
+    /// and hashed with `Hash`. A clone of `m` is kept for the comparison.
     pub fn of_value<M: Eq + Hash + Clone + Send + Sync + 'static>(m: &M) -> Self {
         ModuleIdentity::of_owner::<M, M>(m)
     }
 
-    /// The name diagnostics print in place of the type name.
+    /// Sets the name reports print in place of the type name, `redis` for a module type
+    /// `RedisModule`. The alternate form `{:#}` of [`ModuleName`] prints the label followed by
+    /// the full type path. Equality ignores it.
     pub fn label(self, name: &'static str) -> Self {
         ModuleIdentity { label: Some(name), ..self }
     }
 
-    /// A module of type `O` configured by the value `config`, found by `app.module::<O>()` and
-    /// `app.module_keyed::<O, Q>()` and printed as `O`. A generic module whose configuration is
-    /// its own type's field, as a `DynamicModule` is, names itself `O` and keeps `config` for
-    /// equality.
+    /// The identity of a module of type `O` configured by the value `config`, found by
+    /// `app.module::<O>()` and `app.module_keyed::<O, Q>()` and printed as `O`. A generic module
+    /// whose configuration is its own type's field, as a [`DynamicModule`](crate::DynamicModule)
+    /// is, names itself `O` and keeps `config` for equality. Two configurations of different
+    /// types under one `O` are two modules.
     pub fn of_owner<O: 'static, C: Eq + Hash + Clone + Send + Sync + 'static>(config: &C) -> Self {
         // `DefaultHasher::new` is unkeyed: equal configurations hash alike in every map holding
         // the identity. The configuration's type is hashed too, which keeps two configurations
@@ -140,6 +228,10 @@ impl Hash for ModuleIdentity {
 /// text differs between equal values, a `HashMap` iterating in another order or a pointer, makes
 /// two equal registrations differ.
 ///
+/// A module puts here what it is configured with but its identity leaves out, such as a timeout
+/// or a pool size beside a URL that is the identity. A second import of an equal identity is the
+/// same module and registers nothing, so `wire()` refuses one whose settings differ.
+///
 /// A wiring report prints the values after the graph's redaction function, which replaces a
 /// secret the graph registered and the userinfo of a URL; anything else is printed as written,
 /// and `WiringError::DifferingSettings` holds every value unredacted. A credential belongs in the
@@ -182,6 +274,7 @@ pub(crate) struct Repeat {
 }
 
 impl ModuleSettings {
+    /// No settings.
     pub fn new() -> Self {
         ModuleSettings::default()
     }
@@ -203,7 +296,8 @@ impl ModuleSettings {
     }
 
     /// Marks the module as one whose fields are not its identity, so a second registration of its
-    /// type is refused as `WiringError::RegisteredTwice`. Written by `#[module(identity = type)]`.
+    /// type is refused as `WiringError::RegisteredTwice`. Called by the code
+    /// `#[module(identity = type)]` writes; not for use by hand.
     #[doc(hidden)]
     pub fn __unshared(mut self) -> Self {
         self.unshared = true;
@@ -284,8 +378,10 @@ impl<C: Eq + Send + Sync + 'static> DynKey for C {
     }
 }
 
-/// A module as the errors name it: the type name or its label, the qualifier, and a position for
-/// a second configuration of one type, as in `DbModule @ Replica` or `DbModule #2`.
+/// A module as reports name it: the type name or its label, the qualifier, and a position for
+/// a second configuration of one type, as in `DbModule @ Replica` or `DbModule #2`. Carried by
+/// [`WiringError`](crate::WiringError), [`LookupError`](crate::LookupError) and
+/// [`HandlerInfo`](crate::HandlerInfo), and answered by [`ModuleRef::name`](crate::ModuleRef::name).
 ///
 /// Type names are cut to their last path segment, and `{:#}` writes them with their full paths:
 /// `my_app::db::DbModule @ my_app::Replica #2`. A label is not a path and prints in both forms;
@@ -326,7 +422,7 @@ impl ModuleName {
         text
     }
 
-    /// The short form, as `{}` writes it.
+    /// The short form, as `{}` writes it: `DbModule @ Replica #2`.
     pub fn as_str(&self) -> &str {
         &self.text
     }

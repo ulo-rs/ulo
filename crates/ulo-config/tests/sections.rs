@@ -1,5 +1,5 @@
 //! Top-level sections are read separately: a leaf type's own `Deserialize` error ends the section
-//! it sits in, and every other section still reports (integrations DESIGN §2.2, decision 46).
+//! it sits in, and every other section still reports.
 
 mod common;
 

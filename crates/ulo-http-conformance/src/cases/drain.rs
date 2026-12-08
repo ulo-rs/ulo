@@ -1,6 +1,8 @@
-//! Scenarios: drain. A request still arriving once the app has stopped admitting executions is
-//! answered 503, and the connection closes after it, by `Connection: close` on HTTP/1.1, and on
-//! HTTP/2 by GOAWAY or at the host's stop deadline as its `drain_http2` declares.
+//! The drain the app's `close` begins, held to the host's `drain_pending`, `drain_http2` and
+//! `drain_abandoned` declarations. A request still arriving once the app has stopped admitting
+//! executions is answered 503 and its connection closed, by `Connection: close` on HTTP/1.1, and
+//! on HTTP/2 by GOAWAY or at the host's stop deadline. A response the client abandons during the
+//! drain ends the host's stop as `drain_abandoned` declares.
 
 use std::sync::Arc;
 use std::time::Duration;

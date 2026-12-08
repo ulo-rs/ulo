@@ -1,3 +1,10 @@
+//! `ulo new`: a project written from the templates under `src/templates/new/`, for one transport
+//! and optionally one database layer, and placed in the Cargo workspace it is created under.
+//!
+//! `Plan::build` renders every file in memory first, so a template slot left unfilled fails
+//! before anything is written. `execute` then creates the directory, writes the files, and edits
+//! the ancestor workspace's manifest last.
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +28,7 @@ const BASE_RUST_VERSION: &str = "1.88";
 /// through `ulo-runtime-tokio`.
 const DEV_DEPENDENCY: &str = r#"tokio = { version = "1", features = ["macros", "rt-multi-thread"] }"#;
 
+/// The arguments of `ulo new`.
 #[derive(clap::Args)]
 pub struct NewArgs {
     /// The project's name, which is also its directory
@@ -30,14 +38,16 @@ pub struct NewArgs {
     #[arg(long, value_enum, default_value_t = Transport::Http)]
     transport: Transport,
 
-    /// A database layer, named `<module>-<backend>`: `sqlx-postgres`, `diesel-sqlite`, `mongodb`
+    /// A database layer, named `<module>-<backend>` or by its client alone: `sqlx-postgres`,
+    /// `diesel-sqlite`, `mongodb`
     #[arg(long, value_enum)]
     db: Option<Db>,
 }
 
+/// The transport `--transport` names, which decides the handler file, the server and the crates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Transport {
-    /// HTTP/1.1 and HTTP/2 on hyper, with the health probes
+    /// HTTP/1.1 on hyper, with the health probes
     Http,
     /// WebSocket gateways on the HTTP server's port, with the health probes
     Ws,
@@ -59,6 +69,8 @@ pub enum Transport {
     RpcKafka,
 }
 
+/// The database layer `--db` names, `<module>-<backend>`, or the client alone for `mongodb` and
+/// `redis`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Db {
     SqlxPostgres,
@@ -590,6 +602,11 @@ impl Plan {
     }
 }
 
+/// Writes the project into a new directory named after it, under the current directory. Fails
+/// before writing anything when the name holds anything but ASCII letters, digits, `-` and `_`,
+/// does not start with a letter, is a Rust keyword, or names a crate the project depends on or a
+/// standard-library crate, or when the directory exists; a failure while writing removes the
+/// directory.
 pub async fn execute(args: NewArgs) -> Result<()> {
     let mut plan = Plan::build(&args.project_name, args.transport, args.db)?;
     validate_project_name(&args.project_name, &plan.dependencies)?;

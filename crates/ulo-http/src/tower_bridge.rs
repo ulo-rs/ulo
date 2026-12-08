@@ -1,4 +1,4 @@
-//! Composition with tower layers inside the pre-dispatch stage (transports DESIGN §3.4).
+//! Composition with tower layers inside the pre-dispatch stage.
 //!
 //! Layers are composed once, in `prepare`, and run inside the stage on every backend, actix and
 //! rocket included, which are not tower-based. A layered service built once cannot capture a

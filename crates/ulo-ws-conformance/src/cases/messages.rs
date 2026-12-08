@@ -19,6 +19,7 @@ fn error_envelope(what: &str, answer: &Value, id: Option<Value>, kind: &str) {
     assert!(answer["error"]["message"].is_string(), "{what}: the envelope carries no message: {answer}");
 }
 
+/// A message answered on the same connection, its `id` echoed as sent, a number or a string.
 pub async fn round_trip<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;
@@ -29,6 +30,8 @@ pub async fn round_trip<H: Host>() {
     app.stop().await;
 }
 
+/// An event no handler serves is answered with the `error` envelope of kind `unimplemented`,
+/// carrying the message's `id` or none, and the connection keeps answering.
 pub async fn unknown_event<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;
@@ -41,6 +44,8 @@ pub async fn unknown_event<H: Host>() {
     app.stop().await;
 }
 
+/// A frame naming no event, and a frame that is not JSON, are answered with the `error` envelope
+/// of kind `bad_request`, and the connection keeps answering.
 pub async fn no_event<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;
@@ -78,8 +83,8 @@ pub async fn control_frame<H: Host>() {
     app.stop().await;
 }
 
-/// Two fragments, each under the 128-byte limit and together over it, close the connection with
-/// 1009 as a protocol error.
+/// Two fragments, each under `/small`'s 128-byte `max_message` and together over it, close the
+/// connection with 1009, and the connection departs as `ProtocolError`.
 pub async fn max_message<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/small", &[]).await;
@@ -96,6 +101,8 @@ pub async fn max_message<H: Host>() {
     app.stop().await;
 }
 
+/// A stream answer is written whole, five items then `{"id", "complete": true}`, and the
+/// connection answers the next message.
 pub async fn reply_stream<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;

@@ -1,4 +1,4 @@
-//! Scenarios: closing the client.
+//! Scenarios: closing the client's app while a call waits.
 
 use std::time::{Duration, Instant};
 

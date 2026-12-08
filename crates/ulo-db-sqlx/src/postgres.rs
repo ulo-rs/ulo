@@ -19,7 +19,12 @@ const LOCK_NOT_AVAILABLE: &str = "55P03";
 /// The longest `lock_timeout` Postgres takes, in milliseconds: an `int4`.
 const MAX_LOCK_TIMEOUT_MS: u128 = i32::MAX as u128;
 
-/// The Postgres store; the client is `sqlx::PgPool`.
+/// The Postgres store; the client is `sqlx::PgPool`, configured by [`PgOptions`].
+///
+/// `create` parses the URL and builds a lazy pool, so it makes no connection; the first ping is
+/// `select 1`. The migration lock is `pg_advisory_lock` on a connection of its own, bounded on the
+/// server by `lock_timeout`; it needs `max_connections` of at least 2, since SQLx's migrator takes
+/// a second connection while the lock is held.
 pub struct Postgres;
 
 impl Store for Postgres {

@@ -1,6 +1,6 @@
 //! The gRPC extractors, each consuming the request body, so a handler taking two of them fails the
-//! pairwise check naming both (transports DESIGN §6.1). `#[method(Marker)]` checks the message type
-//! each names against the marker's `Request`, and `Streaming<T>` against its shape, at compile time.
+//! pairwise check naming both. `#[method(Marker)]` checks the message type each names against the
+//! marker's `Request`, and `Streaming<T>` against its shape, at compile time.
 //!
 //! Each decodes through `tonic::Streaming` given the request's encoding, so a message whose
 //! compressed flag is set is inflated in it, into a buffer that stops growing at
@@ -30,11 +30,44 @@ use crate::transport::{Grpc, GrpcCx, GrpcMetadata};
 /// as RESOURCE_EXHAUSTED.
 pub(crate) const MESSAGE_LIMIT: usize = 4 * 1024 * 1024;
 
-/// The request message: `Message<pb::GetUserRequest>`.
+/// The request message of a unary or server-streaming call, decoded as `T`:
+/// `req: Message<pb::GetUserRequest>`, read as `req.0` or destructured as `Message(req)`.
+///
+/// A handler parameter. `T` must be the marker's `Request`, and the method's request must not be a
+/// stream; [`#[ulo_grpc::method]`](macro@crate::method) refuses either mismatch at compile time.
+/// For the request's metadata beside the message take [`Request<T>`], or [`GrpcMetadata`] as a
+/// second parameter; for a client-streamed request, [`Streaming<T>`]. A handler takes at most one
+/// of the three, since each consumes the body.
+///
+/// The body's first message is decoded and anything after it is not read. Extraction fails, and
+/// the call answers before the handler runs, with an [`ExtractError`] the error handlers see:
+/// - `Missing`, sent as INVALID_ARGUMENT, for a body that carries no message; one ending inside
+///   a message is `Malformed`;
+/// - `TooLarge`, sent as RESOURCE_EXHAUSTED, for a message over 4 MiB as it arrives or once
+///   decompressed;
+/// - `Malformed`, sent as INTERNAL, for a message prost does not decode as `T` or a body that
+///   breaks the gRPC framing;
+/// - `Cancelled`, sent as CANCELLED, for a caller that reset the stream or dropped the connection
+///   before its message arrived whole.
+///
+/// ```
+/// # #[derive(Clone, PartialEq, prost::Message)]
+/// # pub struct GetUserRequest {
+/// #     #[prost(uint64, tag = "1")]
+/// #     pub id: u64,
+/// # }
+/// use ulo_grpc::Message;
+///
+/// fn id(Message(req): Message<GetUserRequest>) -> u64 {
+///     req.id
+/// }
+/// # let _ = id;
+/// ```
 #[derive(Clone, Debug)]
 pub struct Message<T>(pub T);
 
 impl<T> Message<T> {
+    /// The decoded message.
     pub fn into_inner(self) -> T {
         self.0
     }
@@ -48,8 +81,9 @@ impl<T: prost::Message + Default + Send + 'static> FromCall<Grpc> for Message<T>
     }
 }
 
-/// The whole request: the message with its metadata. `Debug` prints the metadata's keys only,
-/// as [`GrpcMetadata`] does.
+/// The request message with the request's metadata, for a unary or server-streaming call. It
+/// decodes and fails as [`Message<T>`] does, and a handler takes it in place of `Message<T>`,
+/// never beside it. `Debug` prints the metadata's keys only, as [`GrpcMetadata`] does.
 #[derive(Debug)]
 pub struct Request<T> {
     pub(crate) message: T,
@@ -57,14 +91,18 @@ pub struct Request<T> {
 }
 
 impl<T> Request<T> {
+    /// The decoded message.
     pub fn message(&self) -> &T {
         &self.message
     }
 
+    /// The request metadata as the handler's context reads it, after any pre-dispatch entry
+    /// changed the headers.
     pub fn metadata(&self) -> &GrpcMetadata {
         &self.metadata
     }
 
+    /// The decoded message, the metadata dropped.
     pub fn into_inner(self) -> T {
         self.message
     }
@@ -79,11 +117,37 @@ impl<T: prost::Message + Default + Send + 'static> FromCall<Grpc> for Request<T>
     }
 }
 
-/// A client-streamed request's messages, each decoded as `T`; an item that does not decode yields
-/// `Err` and ends the stream. A caller that goes away before its last message, resetting the
-/// stream with `CANCEL` or dropping the connection, ends it with a CANCELLED status, which
-/// `from_status` reads as kind `Cancelled`, so a handler never takes a stream cut short for a
-/// complete one.
+/// A client-streaming or bidi call's request messages, each decoded as `T`, as a
+/// [`Stream`] of `Result<T, tonic::Status>`. A handler parameter: `T` must
+/// be the marker's `Request`, and the method's request must be a stream, which
+/// [`#[ulo_grpc::method]`](macro@crate::method) checks at compile time.
+///
+/// The stream ends with `None` when the caller closes its side. An item that fails is the last:
+/// INTERNAL for a message that does not decode or breaks the framing, RESOURCE_EXHAUSTED for one
+/// over 4 MiB as it arrives or once decompressed, and CANCELLED when the caller went away before
+/// its last message, resetting the stream or dropping the connection, so a handler never takes a
+/// stream cut short for a complete one. `?` on an item returns the status as the handler's error,
+/// sent with its code.
+///
+/// ```
+/// # #[derive(Clone, PartialEq, prost::Message)]
+/// # pub struct Point {
+/// #     #[prost(int64, tag = "1")]
+/// #     pub x: i64,
+/// # }
+/// use futures_util::StreamExt;
+/// use ulo_grpc::Streaming;
+/// use ulo_grpc::tonic::Status;
+///
+/// async fn sum(mut points: Streaming<Point>) -> Result<i64, Status> {
+///     let mut total = 0;
+///     while let Some(point) = points.next().await {
+///         total += point?.x;
+///     }
+///     Ok(total)
+/// }
+/// # let _ = sum;
+/// ```
 pub struct Streaming<T> {
     pub(crate) inner: tonic::Streaming<T>,
     left: Departure,
@@ -130,6 +194,7 @@ impl<T> Stream for Streaming<T> {
     }
 }
 
+/// The request metadata as a handler parameter, beside any one body extractor.
 impl FromCall<Grpc> for GrpcMetadata {
     async fn from_call(cx: &GrpcCx) -> Result<Self, ExtractError> {
         Ok(cx.metadata().clone())

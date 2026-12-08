@@ -165,7 +165,8 @@ fn connected(root: impl Module, check: impl FnOnce(&App<ulo::Connected>)) {
 static FIRST: AtomicU32 = AtomicU32::new(0);
 static AGAIN: AtomicU32 = AtomicU32::new(0);
 
-/// On HEAD the second import is dropped and the module connects under the first's 5 s. Planted
+/// A second import of the module with another `connect_within` is refused, naming both sites;
+/// without the comparison it is dropped and the module connects under the first's 5 s. Planted
 /// break: `StoreModule::settings` leaving out `connect_within`.
 #[test]
 fn a_second_import_with_another_connect_within_is_refused_naming_both_sites() {

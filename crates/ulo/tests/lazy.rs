@@ -1,10 +1,10 @@
-//! Loading a module after startup (section 8.6).
+//! Loading a module after startup.
 //!
-//! Capabilities pinned: 38 (a module is wired against the frozen graph and connected through its
-//! own constructors, checks and init hooks; an equal identity is loaded once; a failed load leaves
-//! the app as it found it; what the graph cannot take is refused with the `LoadRefusal` that names
-//! it; a lazy module's hooks run first at shutdown, latest load first; a load whose module, or an
-//! import of it, the graph holds under an equal identity with other settings is refused).
+//! Pinned here: a lazy module is wired against the frozen graph and connected through its own
+//! constructors, checks and init hooks; an equal identity is loaded once; a failed load leaves the
+//! app as it found it; what the graph cannot take is refused with the `LoadRefusal` that names it;
+//! a lazy module's hooks run first at shutdown, latest load first; and a load whose module, or an
+//! import of it, the graph holds under an equal identity with other settings is refused.
 //!
 //! `LoadError::Closed` from Stopping on, and after the shutdown, is pinned by the `load` lines of
 //! `phases.rs`.

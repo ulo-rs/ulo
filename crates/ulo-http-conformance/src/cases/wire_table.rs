@@ -1,6 +1,5 @@
-//! Scenarios: what reaches the wire where independent servers were measured to disagree (the
-//! wire table of the HTTP salvage record, W1, W5, W6, W9 to W12, W15), and the requests they agreed
-//! on, kept as a floor. Each is raw HTTP/1.1, so the bytes are the evidence.
+//! What reaches the wire where HTTP servers were measured to disagree, and the requests they agreed
+//! on, held as a floor. Each scenario writes raw HTTP/1.1 and reads the bytes the host wrote back.
 
 use crate::app::{LATIN1_VALUE, LEAK, UTF8_VALUE};
 use crate::wire::{PATIENCE, Running, has_header, is_reference, start, status_of, within};
@@ -58,7 +57,7 @@ fn text(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).into_owned()
 }
 
-/// Two `Set-Cookie` values reach the wire as two field lines, never joined or one dropped (W9).
+/// Two `Set-Cookie` values reach the wire as two field lines, never joined or one dropped.
 pub async fn two_set_cookie_lines<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let raw = exchange(&host, request(&host, "GET", "/cookies", &[]).as_bytes(), "GET /cookies").await;
@@ -69,8 +68,8 @@ pub async fn two_set_cookie_lines<H: Host>(mode: Mode) {
 }
 
 /// A 204 a handler gave a body, of known length or streamed, and a 304 given one, reach the wire
-/// with none: the next response on the same connection starts right after the head (W10,
-/// RFC 9112 §6.3).
+/// with none: the next response on the same connection starts right after the head (RFC
+/// 9112 §6.3).
 pub async fn no_content_carries_no_body<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     for (path, status, body) in [("/no-content", 204, LEAK), ("/no-content/stream", 204, LEAK), ("/status/304", 304, "status")] {
@@ -86,7 +85,7 @@ pub async fn no_content_carries_no_body<H: Host>(mode: Mode) {
     host.stop().await;
 }
 
-/// A status outside the registered ones, `599` and `299`, reaches the wire unchanged (W11).
+/// A status outside the registered ones, `599` and `299`, reaches the wire unchanged.
 pub async fn unregistered_status_unchanged<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     for code in [599u16, 299] {
@@ -98,7 +97,7 @@ pub async fn unregistered_status_unchanged<H: Host>(mode: Mode) {
 }
 
 /// A header value holding CR LF fails the reply where it is built: the client reads the app's 500
-/// problem document and no header line the value tried to add (W12).
+/// problem document and no header line the value tried to add.
 pub async fn crlf_header_value_refused<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let raw = exchange(&host, request(&host, "GET", "/crlf", &[]).as_bytes(), "GET /crlf").await;
@@ -109,7 +108,7 @@ pub async fn crlf_header_value_refused<H: Host>(mode: Mode) {
 }
 
 /// A header value beyond ASCII reaches the wire byte for byte, UTF-8 or not, never with U+FFFD in
-/// place of a byte (W15, RFC 9110 §5.5 obs-text).
+/// place of a byte (RFC 9110 §5.5 obs-text).
 pub async fn obs_text_header_value_unchanged<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let raw = exchange(&host, request(&host, "GET", "/obs-text", &[]).as_bytes(), "GET /obs-text").await;
@@ -121,7 +120,7 @@ pub async fn obs_text_header_value_unchanged<H: Host>(mode: Mode) {
 }
 
 /// `//hit` is not `/hit`: an empty segment matches no route, 404, so a host collapsing `//` before
-/// the app sees it would route past an entry matching the path as sent (W1).
+/// the app sees it would route past an entry matching the path as sent.
 pub async fn double_slash_is_no_route<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let raw = exchange(&host, request(&host, "GET", "//hit", &[]).as_bytes(), "GET //hit").await;
@@ -130,7 +129,7 @@ pub async fn double_slash_is_no_route<H: Host>(mode: Mode) {
 }
 
 /// A method no route declares, an extension method or `get` in lower case, methods being
-/// case-sensitive, is 501 on a path a route matches (W5, W6, RFC 9110 §9.1).
+/// case-sensitive, is 501 on a path a route matches (RFC 9110 §9.1).
 pub async fn unknown_method_not_implemented<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     for method in ["PROPFIND", "get"] {
@@ -262,8 +261,8 @@ pub async fn missing_host_refused<H: Host>(mode: Mode) {
     host.stop().await;
 }
 
-/// The same refusal on an HTTP/1.0 request that asks to keep the connection alive: the 400 does
-/// not answer `keep-alive` and the connection closes, the request pipelined behind it never
+/// An HTTP/1.0 request carrying two `Host` lines and `Connection: keep-alive` is 400, the 400 does
+/// not answer `keep-alive`, and the connection closes with the request pipelined behind it never
 /// answered. An HTTP/1.0 connection persists only while the server answers `keep-alive` (RFC 9112
 /// §9.3), so a server answering it as HTTP/1.1 has `Connection: close` alone to end it.
 pub async fn duplicate_host_closes_an_http10_keep_alive<H: Host>(mode: Mode) {

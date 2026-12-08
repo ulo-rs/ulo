@@ -1,22 +1,73 @@
-//! The TCP link for `ulo-rpc` on smol's sockets (transports DESIGN §5.3): `ulo-rpc-tcp`'s wire,
-//! calls multiplexed by `id` over one connection, each frame a 4-byte big-endian length then the
-//! frame, over `async-net`'s sockets, with `futures-rustls` for TLS. A client of either link talks
-//! to a server of the other. Ordered per connection; every call shape; `Addressed`, an event
-//! declared `every_instance` refused at startup; TLS through
-//! `ulo_net::Tls` with no ALPN; `goaway` on every connection at the drain.
-//! A server stops reading a peer that does not read its answers, closes a connection idle for
-//! 60 s (`Tcp::idle_timeout`), and holds any number of connections unless `Tcp::max_connections`
-//! bounds them.
+//! The TCP link for `ulo-rpc` on smol's sockets: [`Tcp`] carries `ulo-rpc-tcp`'s wire over
+//! `async-net`, with `futures-rustls` for TLS. A client of either link talks to a server of the
+//! other.
 //!
-//! No tokio is involved: the sockets are `async-io`'s, whose reactor runs on a thread of its own,
-//! and the link's tasks run on the runtime it runs under, `ulo_runtime_smol::Smol` on a smol app: a server's
-//! app's, and a client's own, which `RpcClient` hands it. `Tcp::with_runtime` puts them on another.
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-rpc = "=0.1.0-alpha.3"
+//! ulo-rpc-tcp-smol = "=0.1.0-alpha.3"
+//! ```
+//!
+//! The crate has no cargo features. No tokio is involved: the sockets are `async-io`'s, whose
+//! reactor runs on a thread of its own, and the link's tasks run on the runtime it runs under,
+//! `ulo_runtime_smol::Smol` on a smol app: a server's app's, and a client's own, which
+//! `RpcClient` hands it. [`Tcp::with_runtime`] puts them on another.
+//!
+//! A server binds the link through [`ulo_rpc::Server`], and a client calls through
+//! [`ulo_rpc::RpcClient`] or [`ulo_rpc::RpcClientModule`]:
 //!
 //! ```
 //! # fn f(app: ulo::App<ulo::Connected>) {
 //! app.bind(ulo_rpc::Server::new(ulo_rpc_tcp_smol::Tcp::new("0.0.0.0:7000")));
 //! # }
+//! # fn g(runtime: std::sync::Arc<dyn ulo::Runtime>) -> Result<(), Box<dyn std::error::Error>> {
+//! // Outside an app, on the runtime the client's tasks run on.
+//! let billing = ulo_rpc::RpcClient::new(ulo_rpc_tcp_smol::Tcp::new("10.0.0.5:7000"), runtime)?;
+//! # let _ = billing;
+//! # Ok(()) }
 //! ```
+//!
+//! # Delivery
+//!
+//! At most once. A client writes each call once on its connection and never resends it. A call is
+//! lost with its connection, and an event over the server's `max_frame` is dropped by the server
+//! unanswered.
+//! Ordered per connection, and every call shape is carried. The caller names the server it
+//! connects to ([`DeliveryMode::Addressed`](ulo_rpc::DeliveryMode::Addressed)), so a handler of an event declared `every_instance` is
+//! refused at startup.
+//!
+//! # Lost connections and reconnecting
+//!
+//! A client connects lazily, on its first call. A lost connection fails every call waiting on it
+//! `Unavailable`, a call the server was running included, whose handler may have run; the server
+//! cancels that call `Disconnected`. The next call connects again, resolving a host name again,
+//! and no call is retried. A `goaway`, at the server's drain or its idle timeout, lets the calls
+//! in flight finish and sends the next call over a new connection. A server that cannot be reached
+//! fails each call `Unavailable` carrying the connect's error.
+//!
+//! # A pattern nothing handles
+//!
+//! A socket carries every pattern, so a request naming a pattern the server routes nowhere reaches
+//! the server, which answers it `Unavailable` with `reason: "pattern_unhandled"`, unless a global
+//! error handler claims it. An event naming one is logged at `warn` and dropped; the caller's
+//! `emit` has already succeeded.
+//!
+//! # Limits
+//!
+//! - A frame is at most `max_frame` bytes, 1 MiB unset ([`Tcp::max_frame`]), set on the server's
+//!   link and the client's alike. The client fails a call whose frame is larger `BadRequest` with
+//!   `reason: "payload_too_large"` before writing it; a server answers a larger request the same
+//!   way when its first 4 KiB name its call, drops a larger event unanswered, and reads on either
+//!   way.
+//! - A server closes a connection idle for 60 s ([`Tcp::idle_timeout`]) and stops reading a peer
+//!   that does not read its answers.
+//! - A server holds any number of connections unless [`Tcp::max_connections`] bounds them.
+//! - TLS is server-side only, through `ulo_net::Tls` with no ALPN ([`Tcp::tls`]). The client side
+//!   speaks plain TCP, so a `Tcp` client reaches a TLS server only through something that
+//!   terminates TLS for it.
+
+#![warn(missing_docs)]
 
 mod link;
 

@@ -1,6 +1,6 @@
-//! The file formats read into one tree (integrations DESIGN §2.1): TOML, JSON, YAML (behind the
-//! `yaml` feature) and `.env` give the same typed value from the same document, and a value from
-//! each carries its own line and column. JSON is strict RFC 8259.
+//! The file formats read into one tree: TOML, JSON, YAML (behind the `yaml` feature) and `.env`
+//! give the same typed value from the same document, and a value from each carries its own line and
+//! column. JSON is strict RFC 8259.
 
 mod common;
 

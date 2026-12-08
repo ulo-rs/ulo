@@ -1,4 +1,4 @@
-//! Running the application inside another framework's server (transports DESIGN §3.8): the host
+//! Running the application inside another framework's server: the host
 //! owns the sockets, and the app runs as a service the host mounts, nested under a path or as its
 //! fallback.
 //!
@@ -178,10 +178,12 @@ impl EmbedLimits {
         self.peer_addr.is_none()
     }
 
+    /// Declares the host without `peer_addr`; `reason` is what reports of the absence quote.
     pub const fn without_peer_addr(self, reason: &'static str) -> Self {
         EmbedLimits { peer_addr: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_peer_addr`](Self::without_peer_addr); `None` when the host has it.
     pub const fn why_not_peer_addr(&self) -> Option<&'static str> {
         self.peer_addr
     }
@@ -192,10 +194,12 @@ impl EmbedLimits {
         self.upgrades.is_none()
     }
 
+    /// Declares the host without `upgrades`; `reason` is what reports of the absence quote.
     pub const fn without_upgrades(self, reason: &'static str) -> Self {
         EmbedLimits { upgrades: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_upgrades`](Self::without_upgrades); `None` when the host has it.
     pub const fn why_not_upgrades(&self) -> Option<&'static str> {
         self.upgrades
     }
@@ -206,10 +210,12 @@ impl EmbedLimits {
         self.forward_miss.is_none()
     }
 
+    /// Declares the host without `forward_miss`; `reason` is what reports of the absence quote.
     pub const fn without_forward_miss(self, reason: &'static str) -> Self {
         EmbedLimits { forward_miss: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_forward_miss`](Self::without_forward_miss); `None` when the host has it.
     pub const fn why_not_forward_miss(&self) -> Option<&'static str> {
         self.forward_miss
     }
@@ -221,10 +227,12 @@ impl EmbedLimits {
         self.host_extensions.is_none()
     }
 
+    /// Declares the host without `host_extensions`; `reason` is what reports of the absence quote.
     pub const fn without_host_extensions(self, reason: &'static str) -> Self {
         EmbedLimits { host_extensions: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_host_extensions`](Self::without_host_extensions); `None` when the host has it.
     pub const fn why_not_host_extensions(&self) -> Option<&'static str> {
         self.host_extensions
     }
@@ -235,10 +243,12 @@ impl EmbedLimits {
         self.tls_info.is_none()
     }
 
+    /// Declares the host without `tls_info`; `reason` is what reports of the absence quote.
     pub const fn without_tls_info(self, reason: &'static str) -> Self {
         EmbedLimits { tls_info: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_tls_info`](Self::without_tls_info); `None` when the host has it.
     pub const fn why_not_tls_info(&self) -> Option<&'static str> {
         self.tls_info
     }
@@ -251,10 +261,12 @@ impl EmbedLimits {
         self.strips_prefix.is_none()
     }
 
+    /// Declares the host without `strips_prefix`; `reason` is what reports of the absence quote.
     pub const fn without_strips_prefix(self, reason: &'static str) -> Self {
         EmbedLimits { strips_prefix: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_strips_prefix`](Self::without_strips_prefix); `None` when the host has it.
     pub const fn why_not_strips_prefix(&self) -> Option<&'static str> {
         self.strips_prefix
     }
@@ -269,10 +281,12 @@ impl EmbedLimits {
         self.pending_close.is_none()
     }
 
+    /// Declares the host without `pending_close`; `reason` is what reports of the absence quote.
     pub const fn without_pending_close(self, reason: &'static str) -> Self {
         EmbedLimits { pending_close: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_pending_close`](Self::without_pending_close); `None` when the host has it.
     pub const fn why_not_pending_close(&self) -> Option<&'static str> {
         self.pending_close
     }
@@ -284,10 +298,12 @@ impl EmbedLimits {
         self.pending_reset.is_none()
     }
 
+    /// Declares the host without `pending_reset`; `reason` is what reports of the absence quote.
     pub const fn without_pending_reset(self, reason: &'static str) -> Self {
         EmbedLimits { pending_reset: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_pending_reset`](Self::without_pending_reset); `None` when the host has it.
     pub const fn why_not_pending_reset(&self) -> Option<&'static str> {
         self.pending_reset
     }
@@ -324,22 +340,27 @@ impl EmbedLimits {
         ]
     }
 
+    /// Sets [`request_body`](Self::request_body).
     pub const fn request_body(self, body: RequestBody) -> Self {
         EmbedLimits { request_body: body, ..self }
     }
 
+    /// Sets [`disconnect`](Self::disconnect).
     pub const fn disconnect(self, disconnect: Disconnect) -> Self {
         EmbedLimits { disconnect, ..self }
     }
 
+    /// Sets [`drain_pending`](Self::drain_pending).
     pub const fn drain_pending(self, drain_pending: DrainPending) -> Self {
         EmbedLimits { drain_pending, ..self }
     }
 
+    /// Sets [`drain_abandoned`](Self::drain_abandoned).
     pub const fn drain_abandoned(self, drain_abandoned: DrainAbandoned) -> Self {
         EmbedLimits { drain_abandoned, ..self }
     }
 
+    /// Sets [`drain_http2`](Self::drain_http2).
     pub const fn drain_http2(self, drain_http2: DrainHttp2) -> Self {
         EmbedLimits { drain_http2, ..self }
     }
@@ -433,10 +454,12 @@ pub struct OriginalPath {
 }
 
 impl OriginalPath {
+    /// The path as the client sent it, the query left out.
     pub fn new(path: impl Into<String>) -> Self {
         OriginalPath { path: path.into() }
     }
 
+    /// The path.
     pub fn as_str(&self) -> &str {
         &self.path
     }
@@ -484,7 +507,7 @@ pub struct Embedded<A: Embed> {
     prepared: Option<AppService>,
     /// Every registered upgrade handler, once each, set by `prepare`: a host declaring `upgrades`
     /// hands connections to them, and `drain` and `close` reach those connections through them as
-    /// `Server<B>`'s do (X21).
+    /// `Server<B>`'s do.
     upgrades: Vec<Arc<dyn UpgradeHandler>>,
     _host: PhantomData<fn() -> A>,
 }
@@ -496,6 +519,8 @@ impl<A: Embed> Default for Embedded<A> {
 }
 
 impl<A: Embed> Embedded<A> {
+    /// An embedding with the server defaults: not nested, no peer address declared, a miss
+    /// answered by the app, and the host values the adapter forwards on its own.
     pub fn new() -> Self {
         let config = HttpConfig::default();
         let shared = Arc::new(Shared {
@@ -1194,6 +1219,11 @@ impl Future for Stopping {
 /// [`Embed::take_upgrade`] finds when the host declares `upgrades`. The response is the
 /// app's, problem details for an error, with [`Routing`](crate::Routing) in its extensions; the
 /// service never fails.
+///
+/// Only [`respond`](Self::respond) removes the `.nested_at` prefix for a host declared
+/// [`without_strips_prefix`](EmbedLimits::without_strips_prefix). The tower `Service::call` routes
+/// the path as it arrives, so a host mounting through it hands over the path with the prefix
+/// already removed.
 pub struct Service<A: Embed> {
     shared: Arc<Shared>,
     copies: Arc<OnceLock<Box<[HostCopy<A>]>>>,

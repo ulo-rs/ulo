@@ -6,8 +6,13 @@ use ulo_runtime_tokio::Tokio;
 
 use crate::Harness;
 
-/// Tokio as a broker's [`Harness`]: each scenario on a multi-thread runtime of its own, and the one
-/// that runs on one thread on a current-thread runtime of its own.
+/// Tokio as a suite's [`Harness`]: each scenario on a multi-thread tokio runtime of its own, built
+/// with every driver enabled, and a scenario run through
+/// [`block_on_one_thread`](Harness::block_on_one_thread) on a current-thread runtime of its own.
+///
+/// [`runtime`](Harness::runtime) is `Tokio::current()`, which panics outside a tokio runtime. A
+/// runtime that fails to build fails the scenario through
+/// [`startup_failed!`](macro@crate::startup_failed).
 pub struct OnTokio;
 
 impl Harness for OnTokio {

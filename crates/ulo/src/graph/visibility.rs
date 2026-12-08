@@ -1,5 +1,6 @@
-//! Step 3: the visibility tables and every injection point resolved against its module's table
-//! (§8.2, §10.1 step 3).
+//! Step 3: the visibility tables and every injection point resolved against its module's table.
+//! A module's table holds its own single bindings, its direct imports' exports and every global
+//! module's exports; collections are app-wide and not in it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -139,8 +140,8 @@ fn table_for(graph: &Graph, module: ModuleId) -> VisibilityTable {
 /// against its controller's module, where the pipeline reads them.
 ///
 /// The root's table is then swept: an ambiguous key there is reported even when nothing reads
-/// it, because a lookup naming no module uses the root's visibility and has no variant for an
-/// ambiguity (§8.2).
+/// it, because a lookup naming no module, `app.get`, uses the root's table, which holds no
+/// ambiguous key once wiring passes.
 pub(crate) fn resolve_dependencies(graph: &mut Graph, declared: &Declared, errors: &mut Vec<WiringError>) {
     let mut reported: HashSet<(ModuleId, Key)> = HashSet::new();
 
@@ -438,7 +439,7 @@ pub(crate) fn own_near_spelling(graph: &Graph, module: ModuleId, exported: Key) 
 /// Two different keys under one qualifier that a report cannot tell apart at a glance: equal up
 /// to trailing `Send` and `Sync` bounds, which are distinct `TypeId`s, equal in their last path
 /// segments, `a::Config` beside `b::Config`, or equal in their full names with distinct `TypeId`s,
-/// which is one type from two versions of its crate (I12).
+/// which is one type from two versions of its crate.
 fn spelled_alike(key: Key, other: Key) -> bool {
     key.qualifier_id() == other.qualifier_id()
         && (two_versions(key, other)

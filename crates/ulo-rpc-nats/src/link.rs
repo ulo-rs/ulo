@@ -53,22 +53,38 @@ const CONTROL: &str = "ulo.rpc.control";
 /// The `ErrorInfo` domain of the `no_destination` error this link writes for no-responders.
 const DOMAIN: &str = "ulo.rpc";
 
-/// The NATS link.
+/// The NATS link: an RPC [`Server`](ulo_rpc::Server) or [`RpcClient`](ulo_rpc::RpcClient) over a
+/// NATS server, each pattern a subject.
+///
+/// Built with [`Nats::url`] and configured with the builder methods below. The crate root states
+/// how calls are delivered, what a caller sees when nothing handles a pattern, how a lost
+/// connection is handled, and what the NATS server needs.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_rpc_nats::Nats;
+///
+/// let link = Nats::url("nats://a:4222,nats://b:4222")
+///     .group("billing")
+///     .connect_within(Duration::from_secs(10));
+/// # drop(link);
+/// ```
 ///
 /// The link's connections and tasks live on the tokio runtime it holds, the one current where it
 /// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
 /// be polled on any executor or on a plain thread: each connection is opened there and its task
 /// runs there, and a publish, a subscription, a flush or a drain reaches that task through
-/// async-nats's command channel. A link built outside a runtime and given none refuses in
-/// `usable`, so a client is refused where it takes the link and a server's `listen()` fails, and
-/// in `connect`. A link dropped without `close` aborts its lanes and reply routers, and the
-/// connections they held close with them.
+/// async-nats's command channel. A link built outside a runtime and given none is refused where a
+/// client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
+/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `bind`. A link dropped without
+/// `close` aborts its lanes and reply routers, and the connections they held close with them.
 ///
 /// A panic in one of the link's tasks, a request lane, the control lane or a reply router, ends a
 /// server as a transport failure, the app's shutdown outcome naming the link and the task and
 /// holding the panic redacted with the app's secrets; on a client it fails the calls waiting on
-/// the connection `Unavailable` holding the panic, and the next call connects again
-/// ([`TaskPanics`](ulo_rpc::link::TaskPanics)).
+/// the connection `Unavailable` holding the panic, and the next call connects again.
+///
+/// # TLS
 ///
 /// A connection over TLS trusts the platform's root certificates. The process reads them once
 /// while any link holds them, off the runtime's workers, on the blocking pool of the link that
@@ -88,12 +104,12 @@ const DOMAIN: &str = "ulo.rpc";
 /// the platform's store itself, on the thread polling the connection, at that connect and at each
 /// reconnect.
 ///
-/// A server's `listen` therefore waits for the load, on `nats://` and `tls://` alike, since its
-/// one connection serves the app's whole life, and so does a `tls://` client's connect, which
-/// cannot be made without the file; each waits at most [`roots_timeout`](Self::roots_timeout),
-/// a server on the app's `Timer` and a client on the runtime its client was built on. A
-/// `nats://` client waits for nothing: a connection it makes once the load has ended is handed
-/// the file, and one made before is not, and its next connection after a lost one is made afresh.
+/// A server's `listen` waits for the load on `nats://` and `tls://` alike, since its one
+/// connection serves the app's whole life, and so does a `tls://` client's connect, which cannot
+/// be made without the file; each waits at most [`roots_timeout`](Self::roots_timeout), a server
+/// on the app's `Timer` and a client on the runtime its client was built on. A `nats://` client
+/// waits for nothing: a connection it makes once the load has ended is handed the file, and one
+/// made before is not, and its next connection after a lost one is made afresh.
 ///
 /// Over `tls://`, a store yielding no root, a file that cannot be written, a load outlasting
 /// `roots_timeout`, or a process that links more than one rustls crypto provider and installs
@@ -103,9 +119,9 @@ const DOMAIN: &str = "ulo.rpc";
 /// upgrades then fails as async-nats's own read of the store does. A `nats://` server whose load
 /// outlasts `roots_timeout` connects without the file and logs it at `warn`. A wait whose bound its
 /// clock refuses, the runtime behind it having shut down, reports the refusal as
-/// `ulo::RuntimeShutDown` rather than as an expiry (see [`roots_timeout`](Self::roots_timeout)). The provider is
-/// resolved for `tls://` alone, so a provider conflict is neither checked nor logged over
-/// `nats://`.
+/// [`RuntimeShutDown`] rather than as an expiry (see [`roots_timeout`](Self::roots_timeout)). The
+/// provider is resolved for `tls://` alone, so a provider conflict is neither checked nor logged
+/// over `nats://`.
 pub struct Nats {
     pub(crate) url: String,
     pub(crate) group: Option<String>,
@@ -140,7 +156,7 @@ pub(crate) struct State {
     client: Option<Client>,
     /// The server's lanes and each connection's reply router, aborted when the link drops. Each
     /// holds its connection, which would otherwise stay open for the life of the process after a
-    /// link dropped without `close` (F428).
+    /// link dropped without `close`.
     tasks: Vec<AbortOnDrop>,
 }
 
@@ -175,9 +191,22 @@ const ROOTS_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 
 impl Nats {
-    /// The link on `url`, `nats://host:4222` or `tls://host:4222`, parsed in `prepare` and
-    /// connected lazily: the server side at `bind`, the client side on its first call. Several
-    /// servers are written comma-separated.
+    /// The link on `url`: `nats://host:4222`, or `tls://host:4222` to require TLS. A server written
+    /// without a scheme is read as `nats://`, and one without a port as port 4222. Several servers
+    /// are written comma-separated; async-nats tries them in a random order and reconnects to any
+    /// of them. The link sends no credentials, and a user or password in the url is not sent.
+    ///
+    /// Nothing is parsed or connected here. A server's `prepare` refuses a url that does not parse,
+    /// failing `bind`; a client meets it at each call, which fails `Unavailable`. The server side
+    /// connects at `bind`, the client side on its first call.
+    ///
+    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
+    /// it one with [`with_handle`](Self::with_handle).
+    ///
+    /// ```
+    /// let link = ulo_rpc_nats::Nats::url("tls://bus.internal:4222");
+    /// # drop(link);
+    /// ```
     pub fn url(url: impl Into<String>) -> Self {
         Nats {
             url: url.into(),
@@ -238,20 +267,26 @@ impl Nats {
         panics
     }
 
-    /// The queue group server instances share, in place of the root module's full type path.
+    /// The queue group server instances share, in place of the application's root module's full
+    /// type path. Every instance of one service names the same group, and NATS hands each request
+    /// on a pattern to one member. A server's `prepare` refuses an empty name or one holding
+    /// whitespace, `*` or `>`; in the default, each of those characters is written `_`. A client
+    /// ignores it.
     pub fn group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
         self
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// How frames are encoded: [`Codec::Json`] unset, or [`Codec::Cbor`], which carries raw bytes
+    /// where JSON carries them as an array of numbers. A client and the servers it calls use the
+    /// same codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
     }
 
     /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built.
+    /// where it was built. A link built outside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
         self.runtime = Some(Tokio::from_handle(handle));
         self
@@ -679,7 +714,7 @@ struct ServerSide {
 }
 
 /// A held call's reply path holds the table it is held in, so a side dropped with calls held, its
-/// link dropped without `close`, would keep them and the connection their paths hold (F428).
+/// link dropped without `close`, would keep them and the connection their paths hold.
 impl Drop for ServerSide {
     fn drop(&mut self) {
         self.calls.clear();
@@ -1943,8 +1978,8 @@ mod tests {
         assert_eq!(endpoint, "nats://[unreadable],nats://b:4222");
     }
 
-    /// A connect bound's message names an IPv6 server as `[host]:port`, as the url wrote it
-    /// (F523). Planted break: the host written as `ServerAddr::host` answers it.
+    /// A connect bound's message names an IPv6 server as `[host]:port`, as the url wrote it.
+    /// Planted break: the host written as `ServerAddr::host` answers it.
     #[test]
     fn a_connect_bound_names_an_ipv6_server_in_brackets() {
         let named = addresses(&servers("nats://[::1]:4222, tls://u:pw@[2001:db8::7]:4223,nats://10.0.0.7:4222,broker").expect("the url parses"));
@@ -2249,7 +2284,7 @@ mod tests {
         assert!(!message.contains("hunter2"), "the url's password reached the report: {message}");
     }
 
-    /// Q22-P10: a server whose roots load panics fails `listen` with the panic as its `prepare`'s,
+    /// A server whose roots load panics fails `listen` with the panic as its `prepare`'s,
     /// so `ulo::is_panic` is true of the report, its text redacted: the url's password stripped
     /// and the app's registered secret replaced. Planted break: the panic kept as a refusal.
     #[tokio::test]
@@ -2266,7 +2301,7 @@ mod tests {
         assert!(ulo::is_panic(&BoxError::from(failed)), "the report does not hold the panic: {message}");
     }
 
-    /// Q22-P10: a client whose roots load panics fails every call `Unavailable` holding the panic,
+    /// A client whose roots load panics fails every call `Unavailable` holding the panic,
     /// not `Internal` with `reason: "misconfigured_link"`, so `ulo::is_panic` is true of the call's
     /// error, the url's password stripped from its text. Planted break: the panic kept as a
     /// refusal.
@@ -2282,7 +2317,7 @@ mod tests {
         }
     }
 
-    /// F417: a store that cannot be read refuses a server's bind in `prepare`, naming the store and
+    /// A store that cannot be read refuses a server's bind in `prepare`, naming the store and
     /// the cause, and the store is read once.
     #[tokio::test]
     async fn a_store_that_cannot_be_read_refuses_the_server_s_bind() {
@@ -2294,9 +2329,9 @@ mod tests {
         assert_eq!(LOADS[0].load(Ordering::SeqCst), 1, "the server read the store other than once");
     }
 
-    /// F417: a store that cannot be read fails every client call `Internal` with
-    /// `reason: "misconfigured_link"`, naming the cause, where the link before the fix failed each
-    /// `Unavailable`, and the store is read once for both calls.
+    /// A store that cannot be read fails every client call `Internal` with
+    /// `reason: "misconfigured_link"`, naming the cause, rather than `Unavailable`, which a caller
+    /// would retry, and the store is read once for both calls.
     #[tokio::test]
     async fn a_store_that_cannot_be_read_fails_every_call_misconfigured() {
         for (kind, reason, message) in refused_calls(link("tls://localhost:1", unreadable::<1>, std::env::temp_dir)).await {
@@ -2306,9 +2341,8 @@ mod tests {
         assert_eq!(LOADS[1].load(Ordering::SeqCst), 1, "the client read the store other than once for two calls");
     }
 
-    /// F417: a store holding no root is refused as one that cannot be read, on both sides, where
-    /// the link before the fix connected with an empty trust store and failed every handshake
-    /// `Unavailable`.
+    /// A store holding no root is refused as one that cannot be read, on both sides: connecting
+    /// with an empty trust store would fail every handshake `Unavailable`.
     #[tokio::test]
     async fn a_store_holding_no_root_is_refused_as_misconfigured() {
         let refused = refused_at_bind(link("tls://localhost:1", empty::<2>, std::env::temp_dir)).await;
@@ -2320,7 +2354,7 @@ mod tests {
         assert_eq!((LOADS[2].load(Ordering::SeqCst), LOADS[3].load(Ordering::SeqCst)), (1, 1), "a side read the store other than once");
     }
 
-    /// F417: a directory the roots cannot be written in is refused as a store that cannot be read
+    /// A directory the roots cannot be written in is refused as a store that cannot be read
     /// is, on both sides, naming the directory.
     #[tokio::test]
     async fn a_file_that_cannot_be_written_is_refused_as_misconfigured() {
@@ -2336,7 +2370,7 @@ mod tests {
         assert_eq!((LOADS[4].load(Ordering::SeqCst), LOADS[5].load(Ordering::SeqCst)), (1, 1), "a side loaded the roots other than once");
     }
 
-    /// F417: a client writes its roots once, at its first connect, as the PEM async-nats reads, and
+    /// A client writes its roots once, at its first connect, as the PEM async-nats reads, and
     /// the file goes when the client, and the link with it, drops. Each call here fails
     /// `Unavailable`, nothing listening, after the roots were written.
     #[tokio::test]
@@ -2358,7 +2392,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F417: a server's link writes its roots in `prepare` and removes them when it drops, though
+    /// A server's link writes its roots in `prepare` and removes them when it drops, though
     /// it never connected.
     #[tokio::test]
     async fn a_server_s_link_dropped_before_it_listens_removes_its_roots() {
@@ -2373,7 +2407,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F417: two loads in one process write files of their own, and each file goes with its load,
+    /// Two loads in one process write files of their own, and each file goes with its load,
     /// here two links' own loads. The process's load is one at a time, but a load whose holders
     /// have all dropped can still be writing its file when the next starts.
     #[tokio::test]
@@ -2393,7 +2427,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F423: a `nats://` link loads and writes its roots once as a `tls://` one does, since its
+    /// A `nats://` link loads and writes its roots once as a `tls://` one does, since its
     /// server may require TLS, though a client's connect does not wait for them, and removes them
     /// when it drops.
     #[tokio::test]
@@ -2411,7 +2445,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F423: a `nats://` link whose roots did not load is not refused, a plain server needing
+    /// A `nats://` link whose roots did not load is not refused, a plain server needing
     /// none of them: a server's `prepare` passes, and each client call fails as the unreachable
     /// url fails it, `Unavailable`. Each side loads once.
     #[tokio::test]
@@ -2430,7 +2464,7 @@ mod tests {
         );
     }
 
-    /// F423: the refusal kept for a `nats://` link becomes the cause of its `warn`, so it does
+    /// The refusal kept for a `nats://` link becomes the cause of its `warn`, so it does
     /// not name `tls://`; a `tls://` link's refusal does.
     #[tokio::test]
     async fn a_plain_link_s_logged_cause_does_not_name_tls() {
@@ -2444,7 +2478,7 @@ mod tests {
         assert!(tls.to_string().contains("`tls://`"), "{tls}");
     }
 
-    /// F482: what a `close` cut in its first poll queued reaches the caller once every other
+    /// What a `close` cut in its first poll queued reaches the caller once every other
     /// handle on the connection has dropped.
     #[cfg(feature = "integration")]
     mod cut_close {
@@ -2705,7 +2739,7 @@ mod tests {
             (serving, caller, outbound, inbound, id, path)
         }
 
-        /// I2: the task keeping a cut `close`'s connection lets go of it at `CUT_GRACE` on the
+        /// The task keeping a cut `close`'s connection lets go of it at `CUT_GRACE` on the
         /// side's clock when what was queued cannot be written, the server's socket taking no
         /// writes: the relay stops reading before the server's publishes fill async-nats's command
         /// channel, and never reads again. The clock is scripted, so the task holds until the test
@@ -2769,7 +2803,7 @@ mod tests {
             assert!(connected_to(relay.addr), "the socket closed after the keeping task let go, which async-nats 0.46 does not do while it holds writes");
         }
 
-        /// I2: the task keeping a cut `close`'s connection lets go of it once the connection
+        /// The task keeping a cut `close`'s connection lets go of it once the connection
         /// reports itself lost, before the grace: the server's socket takes no writes, so the
         /// flush is never answered, and the relay then closes the connection. The side's clock is
         /// scripted and never moves, so the loss alone ends the task.
@@ -2820,7 +2854,7 @@ mod tests {
                 .expect("the keeping task");
         }
 
-        /// I2: a `close` cut in its first poll while the server's socket takes no writes, the
+        /// A `close` cut in its first poll while the server's socket takes no writes, the
         /// socket taking them again within the grace: the task holding the connection writes what
         /// was queued before the cut, the caller reading every item and then the stream's
         /// `unavailable`, and lets go once it is written, the socket closing within the grace.
@@ -2895,7 +2929,7 @@ mod tests {
             }
         }
 
-        /// K1: a `close` cut after it queued an answer that waited for room keeps the connection
+        /// A `close` cut after it queued an answer that waited for room keeps the connection
         /// until that answer is written. The test runs on one thread, so async-nats's connection
         /// task runs only while the test awaits, and `close` is polled only by the test, with a
         /// waker that does nothing. The relay stops reading, so `close`'s first poll finds the
@@ -3020,7 +3054,7 @@ mod tests {
             let _ = serving.close().await;
         }
 
-        /// I5: a request lane holding its call races `close` on another worker. The lane is stopped
+        /// A request lane holding its call races `close` on another worker. The lane is stopped
         /// where it is about to hold the call, `close` takes the lock and answers the calls it
         /// found, and the lane, released, finds the replies closed: the call is not held, and its
         /// caller reads `unavailable` with the shutdown phrase rather than its own `Timeout`.
@@ -3056,7 +3090,7 @@ mod tests {
         }
     }
 
-    /// F423: a `nats://` link to a plaintext NATS server stays plain though it hands every
+    /// A `nats://` link to a plaintext NATS server stays plain though it hands every
     /// connection its roots, async-nats reading the file only for a connection that uses TLS.
     #[cfg(feature = "integration")]
     mod plain {
@@ -3140,7 +3174,7 @@ mod tests {
             let _ = serving.close().await;
         }
 
-        /// F427: a `nats://` client's link connects, and a request reaches the server, within the
+        /// A `nats://` client's link connects, and a request reaches the server, within the
         /// suite's boot budget while the process's load of the client's roots blocks for twice
         /// that; once the load ends, the client's link holds its one file and a later connect is
         /// handed it. The server's link has a load of its own, which its `listen` waits for.
@@ -3191,7 +3225,7 @@ mod tests {
             let _ = std::fs::remove_dir(&here);
         }
 
-        /// F425: a server's link bound through an app removes its roots once the app has closed and
+        /// A server's link bound through an app removes its roots once the app has closed and
         /// `serve` has returned, the app having let go of its server.
         #[tokio::test]
         async fn a_closed_app_s_server_removes_its_roots() {
@@ -3251,7 +3285,7 @@ mod tests {
             }
         }
 
-        /// F428: a link dropped without `close` closes its connection, which its tasks held: a
+        /// A link dropped without `close` closes its connection, which its tasks held: a
         /// server's link bound through an app dropped unserved, a server's link holding a call, and
         /// a client's link with what its connect answered, each gone from the server's `/connz`
         /// within five seconds of the drop.
@@ -3286,7 +3320,7 @@ mod tests {
         }
     }
 
-    /// F422: a `tls://` link whose crypto provider does not resolve is refused naming the fix, at a
+    /// A `tls://` link whose crypto provider does not resolve is refused naming the fix, at a
     /// server's bind and on every client call, before its store is read; each side resolves once.
     /// `tests/two_providers.rs` holds the same refusal against rustls's own panic.
     #[tokio::test]
@@ -3305,7 +3339,7 @@ mod tests {
         assert_eq!(LOADS[12].load(Ordering::SeqCst), 0, "a side read its store though its provider did not resolve");
     }
 
-    /// F422: a `nats://` link resolves no provider, rustls installing a default on resolving one,
+    /// A `nats://` link resolves no provider, rustls installing a default on resolving one,
     /// and loads and writes its roots though resolving would fail.
     #[tokio::test]
     async fn a_plain_link_resolves_no_provider() {
@@ -3325,7 +3359,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F427: thirty links needing their roots at once, the process's load reading a store that
+    /// Thirty links needing their roots at once, the process's load reading a store that
     /// takes 300 ms, run one load between them and hold one file, which goes once the thirty have
     /// dropped; a link needing roots after that loads again.
     #[tokio::test]
@@ -3357,7 +3391,7 @@ mod tests {
         let _ = std::fs::remove_dir(&here);
     }
 
-    /// F427: a `tls://` call that gives up while its roots load, its timeout ending first, drops
+    /// A `tls://` call that gives up while its roots load, its timeout ending first, drops
     /// its own wait and not the load: the next call waits for the same load, which runs once.
     #[tokio::test]
     async fn a_call_that_gives_up_while_the_roots_load_leaves_the_load_running() {
@@ -3406,7 +3440,7 @@ mod tests {
         }
     }
 
-    /// O1: a `tls://` link's wait for its roots whose bound the clock refuses, its runtime shut
+    /// A `tls://` link's wait for its roots whose bound the clock refuses, its runtime shut
     /// down, fails with `RuntimeShutDown`, not as the bound passing, which reads as
     /// `misconfigured_link`. The load is held at its gate, so only the bound can end the wait.
     /// Planted break: the bound timed on `sleep`, which a refusing clock ends at once.
@@ -3474,7 +3508,7 @@ mod tests {
         .expect("the runtime shuts down")
     }
 
-    /// R4: a `tls://` link whose own runtime shut down while it held the roots load fails each call
+    /// A `tls://` link whose own runtime shut down while it held the roots load fails each call
     /// `Unavailable` with `reason: "runtime_shut_down"`, as a link whose clock refused the bound
     /// does: one condition, one answer.
     #[tokio::test]
@@ -3486,7 +3520,7 @@ mod tests {
         assert_eq!(LOADS[33].load(Ordering::SeqCst), 0, "the load ran on a runtime that had shut down");
     }
 
-    /// R5: a `tls://` server's `prepare` on a runtime that has shut down raises a `RuntimeShutDown`
+    /// A `tls://` server's `prepare` on a runtime that has shut down raises a `RuntimeShutDown`
     /// marked `Permanent`: this start cannot succeed on that runtime.
     #[tokio::test]
     async fn a_tls_prepare_on_a_shut_down_runtime_raises_a_permanent_refusal() {
@@ -3498,7 +3532,7 @@ mod tests {
         assert!(inner.is::<RuntimeShutDown>(), "the `Permanent` does not hold a `RuntimeShutDown`: {failed:?}");
     }
 
-    /// R5: `listen`'s own roots wait raises a `RuntimeShutDown` marked `Permanent`. The link is set
+    /// `listen`'s own roots wait raises a `RuntimeShutDown` marked `Permanent`. The link is set
     /// up as `prepare` leaves it, with a group and the app's clock, and its runtime has shut down.
     #[tokio::test]
     async fn a_listen_whose_roots_load_ends_on_a_shut_down_runtime_raises_a_permanent_refusal() {
@@ -3510,8 +3544,8 @@ mod tests {
         assert!(inner.is::<RuntimeShutDown>(), "the `Permanent` does not hold a `RuntimeShutDown`: {failed:?}");
     }
 
-    /// R5 at the seam `main` reads: the `Permanent` a `tls://` server's `prepare` raises on a
-    /// runtime that has shut down survives `ulo_rpc::Server`'s `Failures` into the startup error.
+    /// The `Permanent` a `tls://` server's `prepare` raises on a runtime that has shut down
+    /// survives `ulo_rpc::Server`'s `Failures` into the startup error, the seam `main` reads.
     #[tokio::test]
     async fn a_bind_refused_on_a_shut_down_runtime_is_permanent() {
         let serving = link("tls://localhost:1", test_root::<36>, std::env::temp_dir).with_handle(stopped());
@@ -3603,7 +3637,7 @@ mod tests {
         }
     }
 
-    /// Q21-P2: a `tls://` server's roots waits, `prepare`'s and `listen`'s, are timed on the app's
+    /// A `tls://` server's roots waits, `prepare`'s and `listen`'s, are timed on the app's
     /// `Timer`, which `prepare` reads, and not on the link's runtime: each outlasts its bound on
     /// the wall clock and fails `Misconfigured` once the app's clock passes it, the load held at its
     /// gate throughout. Planted break: the server's waits timed on the link's runtime.
@@ -3620,7 +3654,7 @@ mod tests {
         assert_eq!(LOADS[39].load(Ordering::SeqCst), 1, "the server loaded its roots other than once");
     }
 
-    /// Q21-P2: a `tls://` client's roots wait is timed on the runtime its client was built on, the
+    /// A `tls://` client's roots wait is timed on the runtime its client was built on, the
     /// app's here, whose clock is scripted, and not on the link's runtime. Planted break: the
     /// client's wait timed on the link's runtime.
     #[tokio::test]
@@ -3635,7 +3669,7 @@ mod tests {
         assert_eq!(LOADS[40].load(Ordering::SeqCst), 1, "the client loaded its roots other than once");
     }
 
-    /// Q21-P2: a `tls://` server's `prepare` on an app with no `Timer` starts the roots' load and
+    /// A `tls://` server's `prepare` on an app with no `Timer` starts the roots' load and
     /// waits for none of it, the load held at its gate; `listen` then refuses with `NoTimer`.
     /// Planted break: the wait timed on the link's runtime instead.
     #[tokio::test]
@@ -3657,7 +3691,7 @@ mod tests {
         assert!(refused.is::<NoTimer>(), "`listen` with no `Timer` is not refused `NoTimer`: {refused:?}");
     }
 
-    /// O1: a `nats://` server's wait for its roots whose bound the clock refuses connects without
+    /// A `nats://` server's wait for its roots whose bound the clock refuses connects without
     /// them, as an expiry does, and logs the refusal under its reason.
     #[cfg(feature = "integration")]
     #[tokio::test]
@@ -3764,7 +3798,7 @@ mod tests {
         assert_eq!((LOADS[25].load(Ordering::SeqCst), LOADS[26].load(Ordering::SeqCst)), (1, 1), "a link loaded its roots other than once");
     }
 
-    /// F431: a `nats://` server whose roots' load ends unanswered, the runtime it ran on having
+    /// A `nats://` server whose roots' load ends unanswered, the runtime it ran on having
     /// shut down before the load's task ran, connects without them and logs one `warn` saying
     /// so, as an expiry does. The link's load is started on a runtime that has shut down.
     #[cfg(feature = "integration")]
@@ -3984,7 +4018,7 @@ mod tests {
             }
         }
 
-        /// F417: connecting over `tls://` does not stall the thread polling the connect, the
+        /// Connecting over `tls://` does not stall the thread polling the connect, the
         /// suite's `connecting_does_not_stall_the_thread` against [`TlsNats`] with a bound of
         /// [`STALL`], each link's roots blocking twice the bound while they load. Each link loads
         /// them once, the server's and each of the scenario's three clients'.
@@ -3994,7 +4028,7 @@ mod tests {
             assert_eq!(TLS_LOADS[0].load(Ordering::SeqCst), 4, "the server's link and three clients' each loaded their roots other than once");
         }
 
-        /// F423: connecting on a `nats://` url to a server requiring TLS, which async-nats upgrades,
+        /// Connecting on a `nats://` url to a server requiring TLS, which async-nats upgrades,
         /// does not stall the thread either once the process's roots have loaded: the scenario
         /// against [`TlsNats`] on `nats://` urls, every link joining the load the broker made
         /// before the scenario. The four links load once between them, and their connections trust
@@ -4045,7 +4079,7 @@ mod tests {
             Frame::req(id, PATTERN, CallHeaders::new(), Data::new(b"null".as_slice()))
         }
 
-        /// F417: a reconnect over `tls://` does not stall the thread either. On one thread beside a
+        /// A reconnect over `tls://` does not stall the thread either. On one thread beside a
         /// ticker, a server's link and a client's connect through the relay and a request reaches
         /// the server; the relay then closes both connections, and requests from a client
         /// connection made after the cut are sent until one reaches the server again, which needs

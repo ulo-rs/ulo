@@ -3,16 +3,32 @@ use ulo::Secret;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 use ulo_config::Problems;
 
-/// Options for every engine: the URL, which `Debug` prints redacted, and the pool's size and wait.
+/// The options of every store in this crate: the URL, which `Debug` prints redacted, and the
+/// pool's size and wait.
+///
+/// `validate` refuses a URL its engine's parser refuses (see [`url`](Self::url)) and a `max_size`
+/// of 0.
+///
+/// ```toml
+/// [database]
+/// url = "postgres://app:secret@db:5432/app"
+/// max_size = 16
+/// wait_timeout_secs = 5
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct DieselOptions {
     /// `postgres://` or `postgresql://`, `mysql://`, or for SQLite a path, `:memory:`, a `file:`
-    /// URI or `sqlite://<path>`.
+    /// URI or `sqlite://<path>`. The scheme is compared case-sensitively, as the drivers compare
+    /// it. A Postgres or MySQL URL's password is registered as a secret.
+    ///
+    /// For SQLite, `sqlite:<path>` without the `//` is refused: diesel would open a file named
+    /// after the whole text.
     pub url: Secret<String>,
     /// The pool's largest size, deadpool's default when unset. Zero is refused.
     pub max_size: Option<usize>,
     /// How long a caller waits for a connection while the pool is at its size. Unset, the caller
-    /// waits until one is returned.
+    /// waits until one is returned. Zero is accepted and means no wait: `get` fails at once when
+    /// no connection is free.
     pub wait_timeout_secs: Option<u64>,
 }
 

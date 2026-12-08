@@ -61,15 +61,48 @@ const RUNNING: u8 = 0;
 const DRAINING: u8 = 1;
 const CLOSED: u8 = 2;
 
-/// One direction of a connection, on `futures-io`'s traits: what a link's sockets, plain or TLS,
-/// are handed to the core as.
+/// A connection's reading half on `futures-io`'s [`AsyncRead`]: how a link hands the core a
+/// socket's read side, plain or TLS.
 pub type Reader = Pin<Box<dyn AsyncRead + Send>>;
+
+/// A connection's writing half on `futures-io`'s [`AsyncWrite`], [`Reader`]'s pair. The core
+/// closes it once the frames queued before the connection's end are written.
 pub type Writer = Pin<Box<dyn AsyncWrite + Send>>;
 
-/// A link's listener, adopted from the socket `ulo-net` bound or inherited.
+/// A link's listener on its runtime's sockets, which [`Core::listen`] accepts on.
+///
+/// A link implements it over the [`BoundListener`] `listen` hands its `adopt` closure, the socket
+/// `ulo-net` bound or inherited, registered with the link's runtime. The core calls
+/// [`accept`](Self::accept) from one task until the drain, and not while the server holds
+/// `max_connections` connections.
+///
+/// ```
+/// use std::io;
+///
+/// use futures_channel::mpsc;
+/// use futures_util::StreamExt;
+/// use ulo_rpc_tcp_core::{Accept, Incoming};
+///
+/// /// Connections an accept loop of another runtime hands over.
+/// struct Handed(mpsc::Receiver<Incoming>);
+///
+/// impl Accept for Handed {
+///     async fn accept(&mut self) -> io::Result<Incoming> {
+///         match self.0.next().await {
+///             Some(incoming) => Ok(incoming),
+///             // The loop handing them over has ended: no connection comes again.
+///             None => std::future::pending().await,
+///         }
+///     }
+/// }
+/// ```
 pub trait Accept: Send + 'static {
-    /// The next connection. A failure is logged and retried after [`ACCEPT_BACKOFF`], as the OS
-    /// refusing an accept for want of descriptors or memory is.
+    /// The next connection. An `Err` is logged at `warn` and the core accepts again after
+    /// [`ACCEPT_BACKOFF`], as for the OS refusing an accept for want of descriptors or memory; the
+    /// loop ends there only when the runtime refuses that wait, having shut down.
+    ///
+    /// The future must be cancel-safe: the core drops a pending one whenever a connection ends
+    /// and at the drain, and a connection it had taken from the socket would be lost.
     fn accept(&mut self) -> impl Future<Output = io::Result<Incoming>> + Send;
 }
 
@@ -82,10 +115,16 @@ pub struct Incoming {
 }
 
 impl Incoming {
+    /// A connection served as it is: `peer` is the caller's address, which the server reports as
+    /// `LinkInfo::peer`.
     pub fn plain(peer: SocketAddr, reader: Reader, writer: Writer) -> Incoming {
         Incoming { peer, open: Box::pin(std::future::ready(Ok((reader, writer)))) }
     }
 
+    /// A connection served once `handshake` yields its halves, run on the connection's own task so
+    /// a slow handshake holds no other connection. A handshake that fails is logged at `debug` and
+    /// the connection dropped; under an `idle_timeout` one still running when the timeout passes is
+    /// dropped the same way.
     pub fn handshaking<F>(peer: SocketAddr, handshake: F) -> Incoming
     where
         F: Future<Output = io::Result<(Reader, Writer)>> + Send + 'static,
@@ -166,6 +205,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Core {
+    /// A link on `endpoint`, JSON, with every bound at its default: [`DEFAULT_MAX_FRAME`],
+    /// [`DEFAULT_IDLE_TIMEOUT`], no `max_connections` limit and no TLS. Nothing is resolved or
+    /// bound until [`prepare`](Self::prepare) and [`listen`](Self::listen) on a server, or
+    /// [`dial`](Self::dial) on a client.
     pub fn new(endpoint: EndpointSpec) -> Core {
         Core {
             endpoint,
@@ -193,22 +236,34 @@ impl Core {
         }
     }
 
+    /// The server's certificate, loaded in [`prepare`](Self::prepare). The client side speaks
+    /// plain TCP, so [`check_client`](Self::check_client) refuses a link with it set.
     pub fn set_tls(&mut self, tls: Tls) {
         self.tls = Some(tls);
     }
 
+    /// The codec every frame is written in, both sides; JSON unset. A client and a server of one
+    /// wire use the same one.
     pub fn set_codec(&mut self, codec: Codec) {
         self.codec = codec;
     }
 
+    /// The largest frame, in bytes, read or written; checked in [`prepare`](Self::prepare) and
+    /// read through [`max_frame`](Self::max_frame).
     pub fn set_max_frame(&mut self, bytes: u64) {
         self.max_frame = Some(bytes);
     }
 
+    /// How long a server connection stays open idle, read through
+    /// [`idle_timeout`](Self::idle_timeout); `Bound::After(Duration::ZERO)` is refused in
+    /// [`prepare`](Self::prepare).
     pub fn set_idle_timeout(&mut self, timeout: Bound) {
         self.idle_timeout = timeout;
     }
 
+    /// The most connections a server holds open at once, read through
+    /// [`max_connections`](Self::max_connections); `Count::Max(0)` is refused in
+    /// [`prepare`](Self::prepare).
     pub fn set_max_connections(&mut self, connections: Count) {
         self.max_connections = connections;
     }
@@ -243,6 +298,9 @@ impl Core {
         self.max_frame.unwrap_or(DEFAULT_MAX_FRAME).min(u64::from(u32::MAX))
     }
 
+    /// What every link on this wire declares as its `Link::capabilities`: `Addressed`, ordered
+    /// per connection, every call shape, the codec and `max_frame` as set, and without native
+    /// backpressure, an unserved hold, durable replies or `every_instance`.
     pub fn capabilities(&self) -> Capabilities {
         Capabilities::new(DeliveryMode::Addressed)
             .codec(self.codec)
@@ -342,6 +400,13 @@ impl Core {
 
     /// Binds the prepared endpoint, hands the socket and the TLS configuration to `adopt`, which
     /// answers the link's listener, and accepts on it from a task on `runtime` until the drain.
+    /// The address bound is logged at `info` and reported by [`bound`](Self::bound).
+    ///
+    /// # Errors
+    ///
+    /// Before [`prepare`](Self::prepare) has succeeded; with [`NoTimer`] when `prepare` was given
+    /// no timer; on a second `listen`; with the last address's [`BindError`] when no prepared
+    /// address binds; and with `adopt`'s own error.
     pub fn listen<A, F>(&self, runtime: Arc<dyn Runtime>, adopt: F) -> Result<Inbound, BoxError>
     where
         A: Accept,
@@ -476,7 +541,10 @@ impl Core {
         Outbound { send, replies: Box::pin(replies) }
     }
 
-    /// Sends `goaway` on every connection; one registered afterwards sends its own.
+    /// Sends `goaway` on every server connection; one registered afterwards sends its own. A
+    /// connection whose writer queue is full gets none, and its caller learns of the drain from
+    /// the `unavailable` its next call is answered with. From here the inbound stream ends once
+    /// the server holds no call.
     pub async fn drain(&self) {
         self.state.phase.modify(|phase| advance(phase, DRAINING));
         let Ok(goaway) = self.codec.encode_frame(&Frame::Goaway) else { return };
@@ -516,6 +584,8 @@ impl Core {
         while writers.next().await.is_some() {}
     }
 
+    /// The address the server listens on, empty until [`listen`](Self::listen) has bound one,
+    /// marked TLS when a certificate is set.
     pub fn bound(&self) -> Vec<BoundAddr> {
         lock(&self.state.bound).clone()
     }
@@ -667,7 +737,7 @@ enum LaneEnd {
 }
 
 /// A connection's reading half, which gives the runtime's other tasks a turn every
-/// `READS_PER_TURN` reads, whatever becomes of what it reads (F485). `async-io`'s sockets answer
+/// `READS_PER_TURN` reads, whatever becomes of what it reads. `async-io`'s sockets answer
 /// a read at once while the peer's bytes keep arriving, and a channel with room answers a send at
 /// once, so a loop reading a peer that never stops writing would otherwise keep its thread from
 /// every other task: the abort of a server connection, which `close` waits for, lands only when
@@ -764,9 +834,8 @@ impl Reading {
 /// A server connection's reader, handed to the connection's writer task if the connection's task
 /// is dropped while it holds it, as `close` and the link's drop abort it, so the connection reads
 /// and discards what the peer still sends until the peer closes its half, the read fails, or
-/// `CUT_GRACE` after `close` ends (transports DESIGN §5.2). A socket closed with the peer's bytes
-/// unread closes with a reset, which discards what the server wrote and the peer has not read
-/// (F484).
+/// `CUT_GRACE` after `close` ends. A socket closed with the peer's bytes unread closes with a
+/// reset, which discards what the server wrote and the peer has not read.
 struct Lingering {
     /// `None` once `release` has let go of it.
     reading: Option<Reading>,
@@ -1602,7 +1671,7 @@ mod tests {
         assert!(closed.is::<CallerGone>(), "a reply after the writer went: {closed}");
     }
 
-    /// Q31-15: a frame over the limit is read to its declared end, its call named from its leading
+    /// A frame over the limit is read to its declared end, its call named from its leading
     /// bytes, and the frame after it is read whole, whether the frame is longer than the leading
     /// bytes or shorter, so the connection carries on. Planted break: the bytes past the leading
     /// ones left unread, which reads the next frame's prefix out of the body.
@@ -1627,7 +1696,7 @@ mod tests {
         }
     }
 
-    /// Q31-15: the leading bytes are scanned once they are all in, however the peer splits them:
+    /// The leading bytes are scanned once they are all in, however the peer splits them:
     /// one scan for a frame whose bytes arrive one per read. Planted break: a scan after every
     /// read, which is 4,096 scans of a growing prefix here.
     #[test]

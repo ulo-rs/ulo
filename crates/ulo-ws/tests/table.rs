@@ -828,12 +828,12 @@ async fn the_defaults_max_message_closes_a_connection_over_it_with_1009() {
     app.stop().await;
 }
 
-/// F420: under `max_inflight = 1` a connection's answers leave in the order their messages
-/// arrived. The client sends `first` and `second` at once; the probe holds `first`'s answer before
-/// its queueing until `second`'s answer is about to be queued, or for [`HELD`]. A place given back
-/// before the queueing lets the read loop read `second`, whose answer is then queued first on any
-/// executor; held until the queueing, `second` is not read while `first`'s answer waits, and the
-/// hold runs out.
+/// Under `max_inflight = 1` a connection's answers leave in the order their messages arrived. The
+/// client sends `first` and `second` at once; the probe holds `first`'s answer before its queueing
+/// until `second`'s answer is about to be queued, or for [`HELD`]. A place given back before the
+/// queueing lets the read loop read `second`, whose answer is then queued first on any executor;
+/// held until the queueing, `second` is not read while `first`'s answer waits, and the hold runs
+/// out.
 #[tokio::test]
 async fn under_a_bound_of_one_a_held_answer_is_not_overtaken() {
     let second_reached = Arc::new(tokio::sync::Notify::new());

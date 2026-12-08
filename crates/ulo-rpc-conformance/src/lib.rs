@@ -1,41 +1,60 @@
+#![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
 //!
 //! ## What the scenarios assert
 //!
-//! A scenario asserts kinds and reason strings, never message text, with one exception: the
-//! spent-cap scenario compares the shutdown phrase, through the `ulo_transport::SHUTDOWN_MESSAGE`
-//! constant and never a literal, the only thing telling the server's `unavailable` from the
-//! client's own for a connection that closed. A scenario a link's capabilities exclude asserts the
-//! refusal the capability declares instead: a streamed shape on UDP is refused at startup, and the
-//! scenarios below the server that open a streamed request are declared not applicable there, a
-//! binary payload on a JSON link before any I/O and its handler at startup, a miss on a link without
-//! `miss_signal` is the client's `Timeout`, the two-instance event scenario runs one instance on an
-//! `Addressed` link, where a second cannot share the address, and the request one runs two there
-//! with the caller addressing the first, which alone runs each request, a request runs on both
-//! instances on a link without `single_delivery`, and an event declared `every_instance` is refused at startup on
-//! a link without `every_instance`. A scenario that needs a capability to run at all,
-//! `cancel_follows_its_request` on `ordered_control` and `an_event_reaches_one_instance` on
-//! `single_delivery`, is skipped on a link declared without it, writing the declared reason to
-//! standard error through [`skipped`].
+//! A scenario asserts error kinds and reason strings, never message text, with two exceptions:
+//! the spent-cap scenario compares the shutdown phrase, through the
+//! `ulo_transport::SHUTDOWN_MESSAGE` constant, the only thing telling the server's `Unavailable`
+//! from the client's own for a connection that closed; and the client-close scenario reads
+//! `"client closed"`.
+//!
+//! A scenario a link's capabilities exclude asserts the refusal the capability declares instead:
+//!
+//! - a link whose `shapes` leave out a streamed shape refuses a streamed handler at startup, and
+//!   its client refuses the call before any I/O; the scenarios below the server that open a
+//!   streamed request are declared not applicable there;
+//! - a link without `binary` refuses a binary payload before any I/O, `binary_unsupported`, and
+//!   its handler at startup;
+//! - a miss on a link without `miss_signal` is the client's own `Timeout`;
+//! - on an `Addressed` link the one-instance event scenario runs one instance, a second being
+//!   unable to share the address, and the two-instance request scenario runs two with the caller
+//!   addressing the first, which alone runs each request;
+//! - a request runs on both instances of a link without `single_delivery`;
+//! - an event declared `every_instance` is refused at startup on a link without `every_instance`,
+//!   the refusal naming the option and the link's reason.
+//!
+//! A scenario that needs a capability to run at all, `cancel_follows_its_request` on
+//! `ordered_control` and `an_event_reaches_one_instance` on `single_delivery`, is skipped on a link
+//! declared without it, writing the declared reason to standard error through [`skipped`].
 //!
 //! No scenario passes on silence. The client's own `Timeout` passes only where it is the declared
-//! answer: a scenario about the client's timeout or `deadline-ms`, a call nothing takes on a link
-//! without `miss_signal`, a call reaching a draining server on a link that declares
-//! `unserved_hold`, where an event emitted then has to reach the next instance, and a call sent
-//! during the drain on a link declared without `confirmed_drain`, where a call sent once the
-//! server has closed has to be refused `Unavailable`; a link that does not declare it is held to
-//! the confirmed drain. A scenario that cannot apply to a link is declared not applicable in
-//! [`conformance_suite!`] and reported as ignored; run on that link, it fails.
+//! answer:
 //!
-//! ## Runtimes
+//! - in a scenario about the client's timeout or `deadline-ms`;
+//! - for a call nothing takes on a link without `miss_signal`;
+//! - for a call reaching a draining server on a link that declares `unserved_hold`, where an
+//!   event emitted then has to reach the next instance;
+//! - for a call sent during the drain on a link declared without `confirmed_drain`, where a call
+//!   sent once the server has closed still has to be refused `Unavailable`. A link holding
+//!   `confirmed_drain` is held to `Unavailable` throughout.
 //!
-//! The suite names no runtime. A broker's [`Harness`] is its runtime half, as the HTTP and runtime
-//! suites' are: the app's runtime, which every server and client in a scenario runs on and every
+//! A scenario that cannot apply to a link for a reason no capability names is declared not
+//! applicable in [`conformance_suite!`] and reported as ignored; run on that link, it fails.
+//!
+//! ## Runtimes and cargo features
+//!
+//! The suite names no runtime, and no feature is on by default. A broker's [`Harness`] is its
+//! runtime half: the app's runtime, which every server and client in a scenario runs on and every
 //! wait and task of the scenario's own goes through, and a `block_on` each scenario runs inside,
-//! beside a one-thread `block_on` for the scenario that shows a link's connect does not stall its
-//! thread. `OnTokio`, behind the `tokio` feature, is the harness of every link built on tokio;
-//! `OnSmol`, behind `smol`, runs the scenarios on an `async-executor` `Executor`. The [`relay`]
-//! runs on threads of its own, on `std` sockets, so it carries a link on either.
+//! beside a one-thread `block_on` for the scenarios that show a link's connect does not stall its
+//! thread.
+//!
+//! - `tokio`: `OnTokio`, the harness of a link built on tokio.
+//! - `smol`: `OnSmol`, which runs the scenarios on an `async-executor` `Executor`.
+//!
+//! A link on another runtime implements [`Harness`] itself. The [`relay`] runs on threads of its
+//! own, on `std` sockets, so it carries a link on any harness.
 //!
 //! A host short of memory bounds how many scenarios hold an environment at once by setting
 //! [`PARALLEL_VAR`], `ULO_CONFORMANCE_PARALLEL`, to a positive integer: the bound is the smaller of
@@ -71,9 +90,17 @@ use crate::relay::Outage;
 
 /// One link's environment for the suite: a broker, or, for TCP and UDP, the server's own socket,
 /// bound at port 0 and read back.
+///
+/// A link crate implements it in its `tests/conformance.rs` and passes the type to
+/// [`conformance_suite!`]; the crate's README shows a whole implementation. A scenario starts its
+/// environment with [`start`](Self::start), calls [`link`](Self::link) for every server instance
+/// it runs and whenever it reads the link's capabilities, calls
+/// [`client_link`](Self::client_link) for every client once those servers are bound, and drops
+/// the environment when it is done with it. [`disrupt`](Self::disrupt) is called by the recovery
+/// scenario and the lost-caller scenario alone.
 pub trait Broker: Sized + Send + Sync + 'static {
     /// The runtime the scenarios run on: `OnTokio`, behind the `tokio` feature, for a link built on
-    /// tokio.
+    /// tokio, `OnSmol`, behind `smol`, for one on smol.
     type Harness: Harness;
 
     /// The link under test, which [`link`](Self::link) answers for the server and
@@ -129,9 +156,11 @@ pub trait Broker: Sized + Send + Sync + 'static {
     /// Severs the client's connection however the environment allows, for the recovery scenario:
     /// the calls waiting on it fail `Unavailable`, and the client connects again for the next. On
     /// a link declaring `durable_replies` the waiting call is answered instead, so a `disrupt` that
-    /// severed nothing would pass unnoticed: there `disrupt` fails when it closed no connection
-    /// (`Relay::cut_for` answers how many), and keeps the client out until the waiting call's
-    /// reply is published, three seconds after it begins, which [`outage`](Self::outage) shows.
+    /// severed nothing would pass unnoticed: there `disrupt` panics when it closed no connection
+    /// ([`Relay::cut_for`](relay::Relay::cut_for) answers how many), and keeps the client out
+    /// until the waiting call's reply is published, about three seconds after `disrupt` is called,
+    /// which [`outage`](Self::outage) shows. The scenario waits [`Budget::recovery`] for it to
+    /// return.
     fn disrupt(&self) -> impl Future<Output = ()> + Send;
 
     /// The client's outage from the last `disrupt`, observed: when its connections had closed, and
@@ -150,7 +179,8 @@ pub trait Broker: Sized + Send + Sync + 'static {
         async { None }
     }
 
-    /// How long this environment takes, which a slow broker raises.
+    /// How long this environment takes, which a slow broker raises; [`Budget::default`] unless
+    /// overridden.
     fn budget(&self) -> Budget {
         Budget::default()
     }
@@ -174,7 +204,16 @@ pub trait Broker: Sized + Send + Sync + 'static {
 }
 
 /// Stamps every scenario as a `#[test]` for the broker type `$broker`, each running its scenario
-/// through the broker's [`Harness::block_on`].
+/// through the broker's [`Harness::block_on`], or [`Harness::block_on_one_thread`] for the two
+/// marked below.
+///
+/// Written once, at item level, in a test target: `conformance_suite!(Broker)` or
+/// `conformance_suite!(Broker; not_applicable { test_name: "reason", .. })`. `Broker` is a type
+/// implementing [`Broker`]; each reason is a string literal. Where [`Broker::PARALLEL`] or
+/// [`PARALLEL_VAR`] bounds the suite, each stamped test waits for a slot before its scenario
+/// starts and holds it until the scenario returns. Beside the
+/// tests it defines a `static` and items named `__ulo_rpc_conformance_*`, so a second invocation
+/// in the same module fails to compile.
 ///
 /// A scenario that cannot apply to a link is declared with its reason, and stamped
 /// `#[ignore = "<reason>"]`, so the test report counts it as ignored rather than passed and prints
@@ -210,6 +249,77 @@ pub trait Broker: Sized + Send + Sync + 'static {
 /// A scenario run on a link it does not apply to fails rather than passing, so a link leaving out
 /// a declaration it needs fails too; `cargo test -- --ignored` runs the declared ones, which then
 /// fail the same way.
+///
+/// The tests it stamps, each named on the left, and the scenario each runs:
+///
+/// | Test | Scenario |
+/// | --- | --- |
+/// | `unary_round_trip` | [`unary::round_trip`](cases::unary::round_trip) |
+/// | `handler_takes_its_context` | [`unary::context_parameter`](cases::unary::context_parameter) |
+/// | `domain_error_envelope` | [`errors::domain_error`](cases::errors::domain_error) |
+/// | `error_handler_answers_its_own_value` | [`errors::substituted`](cases::errors::substituted) |
+/// | `unencodable_reply_is_internal` | [`errors::unencodable_reply`](cases::errors::unencodable_reply) |
+/// | `guard_refusal_is_forbidden` | [`errors::guard_refusal`](cases::errors::guard_refusal) |
+/// | `panic_is_internal` | [`errors::panic`](cases::errors::panic) |
+/// | `undecodable_payload_is_refused` | [`errors::undecodable_payload`](cases::errors::undecodable_payload) |
+/// | `headers_reach_call_headers` | [`headers::reach_call_headers`](cases::headers::reach_call_headers) |
+/// | `event_reaches_its_handler` | [`events::reaches_handler`](cases::events::reaches_handler) |
+/// | `a_refused_event_is_never_redelivered` | [`events::refused_event_is_not_redelivered`](cases::events::refused_event_is_not_redelivered) |
+/// | `an_event_carries_none_of_its_emitter_s_deadline` | [`events::emitter_s_deadline_is_not_the_event_s`](cases::events::emitter_s_deadline_is_not_the_event_s) |
+/// | `an_event_emitted_in_a_cancelled_execution_is_not_sent` | [`events::cancelled_before_the_emit_is_not_sent`](cases::events::cancelled_before_the_emit_is_not_sent) |
+/// | `an_event_sent_before_its_emitter_is_cancelled_is_handled` | [`events::cancelled_after_the_send_is_handled`](cases::events::cancelled_after_the_send_is_handled) |
+/// | `unhandled_pattern` | [`misses::unhandled_pattern`](cases::misses::unhandled_pattern) |
+/// | `unhandled_event_is_acknowledged` | [`misses::unhandled_event`](cases::misses::unhandled_event) |
+/// | `server_stream_in_order` | [`streams::server_stream`](cases::streams::server_stream) |
+/// | `client_stream` | [`streams::client_stream`](cases::streams::client_stream) |
+/// | `client_stream_in_order` | [`streams::client_stream_in_order`](cases::streams::client_stream_in_order) |
+/// | `bidi_stream` | [`streams::bidi_stream`](cases::streams::bidi_stream) |
+/// | `cancel_mid_stream` | [`cancel::mid_stream`](cases::cancel::mid_stream) |
+/// | `a_reply_to_a_caller_its_link_lost_cancels_disconnected` | [`cancel::reply_to_a_lost_caller`](cases::cancel::reply_to_a_lost_caller) |
+/// | `a_parked_request_ends_cancelled_when_its_caller_cancels` | [`cancel::parked_request_after_cancel`](cases::cancel::parked_request_after_cancel) |
+/// | `a_parked_request_ends_unavailable_when_its_handler_answers_first` | [`cancel::parked_request_after_the_answer`](cases::cancel::parked_request_after_the_answer) |
+/// | `a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item` | [`cancel::parked_request_over_the_frame_bound`](cases::cancel::parked_request_over_the_frame_bound) |
+/// | `a_reply_stream_its_caller_does_not_read_ends_overflow` | [`queues::reply_overflow`](cases::queues::reply_overflow) |
+/// | `a_streamed_request_its_handler_does_not_read_ends_overflow` | [`queues::request_overflow`](cases::queues::request_overflow) |
+/// | `deadline_ms_fires_deadline` | [`deadlines::deadline_ms`](cases::deadlines::deadline_ms) |
+/// | `a_spent_deadline_ms_is_answered_timeout_with_no_handler_run` | [`deadlines::spent_deadline_ms`](cases::deadlines::spent_deadline_ms) |
+/// | `client_timeout_is_timeout` | [`deadlines::client_timeout`](cases::deadlines::client_timeout) |
+/// | `a_call_s_timeout_is_the_server_s_deadline` | [`deadlines::timeout_is_the_server_s_deadline`](cases::deadlines::timeout_is_the_server_s_deadline) |
+/// | `a_stream_s_idle_timeout_is_per_frame` | [`deadlines::stream_idle_timeout_is_per_frame`](cases::deadlines::stream_idle_timeout_is_per_frame) |
+/// | `a_stream_s_idle_timeout_ends_it_on_silence` | [`deadlines::idle_timeout_ends_a_silent_stream`](cases::deadlines::idle_timeout_ends_a_silent_stream) |
+/// | `a_stream_s_deadline_is_the_server_s_deadline` | [`deadlines::stream_deadline_is_the_server_s`](cases::deadlines::stream_deadline_is_the_server_s) |
+/// | `a_stream_with_neither_bound_runs_past_both` | [`deadlines::stream_with_neither_bound_runs_on`](cases::deadlines::stream_with_neither_bound_runs_on) |
+/// | `a_stream_s_unbounded_idle_timeout_outlasts_the_client_s` | [`deadlines::unbounded_idle_timeout_outlasts_the_client_s`](cases::deadlines::unbounded_idle_timeout_outlasts_the_client_s) |
+/// | `a_stream_s_default_idle_timeout_is_the_client_s` | [`deadlines::default_idle_timeout_is_the_client_s`](cases::deadlines::default_idle_timeout_is_the_client_s) |
+/// | `a_stream_s_shorter_idle_timeout_replaces_the_client_s` | [`deadlines::shorter_idle_timeout_replaces_the_client_s`](cases::deadlines::shorter_idle_timeout_replaces_the_client_s) |
+/// | `a_stream_s_zero_idle_timeout_is_refused_before_any_frame` | [`deadlines::zero_idle_timeout_is_refused_before_any_frame`](cases::deadlines::zero_idle_timeout_is_refused_before_any_frame) |
+/// | `a_stream_s_longest_idle_timeout_does_not_panic` | [`deadlines::longest_idle_timeout_does_not_panic`](cases::deadlines::longest_idle_timeout_does_not_panic) |
+/// | `a_call_s_zero_timeout_is_refused_before_the_server_sees_it` | [`deadlines::zero_call_timeout_is_refused_before_the_server_sees_it`](cases::deadlines::zero_call_timeout_is_refused_before_the_server_sees_it) |
+/// | `a_stream_s_zero_deadline_is_refused_before_the_server_sees_it` | [`deadlines::zero_stream_deadline_is_refused_before_the_server_sees_it`](cases::deadlines::zero_stream_deadline_is_refused_before_the_server_sees_it) |
+/// | `a_call_past_its_execution_s_deadline_is_refused_before_the_server_sees_it` | [`deadlines::passed_deadline_is_refused_before_the_server_sees_it`](cases::deadlines::passed_deadline_is_refused_before_the_server_sees_it) |
+/// | `a_call_in_a_cancelled_execution_is_refused_before_the_server_sees_it` | [`deadlines::cancelled_execution_s_call_is_refused_before_the_server_sees_it`](cases::deadlines::cancelled_execution_s_call_is_refused_before_the_server_sees_it) |
+/// | `a_call_s_deadline_is_measured_once_its_connection_is_made` | [`deadlines::measured_once_connected`](cases::deadlines::measured_once_connected) |
+/// | `a_call_whose_connect_outlasts_its_deadline_is_refused_before_the_server_sees_it` | [`deadlines::connect_past_the_deadline_is_refused_before_the_server_sees_it`](cases::deadlines::connect_past_the_deadline_is_refused_before_the_server_sees_it) |
+/// | `a_call_s_timer_ends_with_its_bound_after_a_blocked_connect` | [`deadlines::blocked_connect_s_timer_ends_with_its_bound`](cases::deadlines::blocked_connect_s_timer_ends_with_its_bound) |
+/// | `connecting_does_not_stall_the_thread` | [`threads::connecting_does_not_stall_the_thread`](cases::threads::connecting_does_not_stall_the_thread) on one thread |
+/// | `binary_payload` | [`payloads::binary`](cases::payloads::binary) |
+/// | `oversized_payload` | [`payloads::oversized`](cases::payloads::oversized) |
+/// | `drain` | [`drain::drain`](cases::drain::drain) |
+/// | `drain_window` | [`drain::window`](cases::drain::window) |
+/// | `a_call_held_past_a_spent_cap_is_answered_unavailable` | [`drain::spent_cap`](cases::drain::spent_cap) |
+/// | `a_call_held_past_a_spent_cap_is_answered_unavailable_on_one_thread` | [`drain::spent_cap`](cases::drain::spent_cap) on one thread |
+/// | `recovery_after_disrupt` | [`recovery::after_disrupt`](cases::recovery::after_disrupt) |
+/// | `client_close` | [`client_close::client_close`](cases::client_close::client_close) |
+/// | `an_event_reaches_one_instance` | [`delivery::one_instance`](cases::delivery::one_instance) |
+/// | `an_every_instance_event_reaches_each_instance` | [`delivery::every_instance`](cases::delivery::every_instance) |
+/// | `two_instances_answering_requests` | [`delivery::requests_across_two_instances`](cases::delivery::requests_across_two_instances) |
+/// | `over_the_bound` | [`admission::over_the_bound`](cases::admission::over_the_bound) |
+/// | `client_on_a_thread_without_a_runtime` | [`threads::plain_thread`](cases::threads::plain_thread) |
+/// | `cancel_follows_its_request` | [`order::cancel_follows_its_request`](cases::order::cancel_follows_its_request) |
+/// | `cancel_before_opened` | [`order::cancel_before_opened`](cases::order::cancel_before_opened) |
+/// | `a_late_opened_releases_the_held_cancel` | [`order::late_opened`](cases::order::late_opened) |
+/// | `a_held_cancel_is_dropped_when_its_hold_runs_out` | [`order::hold_runs_out`](cases::order::hold_runs_out) |
+/// | `a_held_cancel_lasts_until_its_call_s_deadline` | [`order::held_until_deadline`](cases::order::held_until_deadline) |
 #[macro_export]
 macro_rules! conformance_suite {
     ($broker:ty $(,)?) => {

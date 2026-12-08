@@ -78,7 +78,24 @@ const METADATA_REFRESH: Duration = Duration::from_secs(300);
 /// The bound on each metadata and watermark read an own consumer's assignment makes.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The Kafka link.
+/// The Kafka link: an RPC [`Server`](ulo_rpc::Server) or [`RpcClient`](ulo_rpc::RpcClient) over a
+/// Kafka cluster, each pattern a topic.
+///
+/// Built with [`Kafka::brokers`] and configured with the builder methods below. The crate root
+/// states how calls are delivered, what a caller sees when nothing handles a pattern, how a lost
+/// broker is handled, and what the cluster needs.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_rpc_kafka::Kafka;
+///
+/// let link = Kafka::brokers("kafka-1:9092,kafka-2:9092")
+///     .group("billing")
+///     .topic_partitions(6)
+///     .replication_factor(3)
+///     .connect_within(Duration::from_secs(60));
+/// # drop(link);
+/// ```
 ///
 /// Each side produces through one writer task, fed in order by every send on it, so the records a
 /// side sends are queued with librdkafka in the order they were sent: a request's `in` items
@@ -87,13 +104,13 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// The link's clients and tasks live on the tokio runtime it holds, the one current where it was
 /// built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may be
-/// polled on any executor or on a plain thread. A link built outside a runtime and given none
-/// refuses in `usable`, so a client is refused where it
-/// takes the link and a server's `listen()` fails, and in `connect`.
+/// polled on any executor or on a plain thread. A link built outside a runtime and given none is
+/// refused where a client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
+/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `bind`.
 ///
 /// A server's `listen` returns once every consumer of its own is assigned, so a control record or
 /// an event declared `every_instance` produced after `bind` returns is read, and fails as `Bind`,
-/// with [`ConnectTimedOut`](ulo_rpc::ConnectTimedOut), when it has not returned within
+/// with [`ConnectTimedOut`], when it has not returned within
 /// [`connect_within`](Self::connect_within).
 ///
 /// A link dropped without `close`, as a server's is when its app drops before the close step,
@@ -104,7 +121,7 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// watcher or the reply router, ends a server as a transport failure, the app's shutdown outcome
 /// naming the link and the task and holding the panic redacted with the app's secrets; on a
 /// client it fails the calls waiting on the connection `Unavailable` holding the panic, and the
-/// next call connects again ([`TaskPanics`](ulo_rpc::link::TaskPanics)).
+/// next call connects again.
 pub struct Kafka {
     pub(crate) brokers: String,
     pub(crate) runtime: Option<Tokio>,
@@ -185,6 +202,16 @@ impl Kafka {
     ///
     /// Any other entry is refused where a client takes the link and by a server's `prepare`, and
     /// so is one holding `@`: a broker carries no credentials, which [`sasl`](Self::sasl) takes.
+    /// `ssl://` entries mixed with plaintext ones are refused there too. Nothing connects here: the
+    /// server side connects at `bind`, the client side on its first call.
+    ///
+    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
+    /// it one with [`with_handle`](Self::with_handle).
+    ///
+    /// ```
+    /// let link = ulo_rpc_kafka::Kafka::brokers("kafka-1:9092, kafka-2:9092");
+    /// # drop(link);
+    /// ```
     pub fn brokers(brokers: impl Into<String>) -> Self {
         Kafka {
             brokers: brokers.into(),
@@ -255,36 +282,52 @@ impl Kafka {
         panics
     }
 
-    /// The consumer group server instances share, in place of the root module's full type path.
+    /// The consumer group server instances share, in place of the application's root module's full
+    /// type path. Every instance of one service names the same group, and Kafka assigns each
+    /// partition of a pattern's topic to one member. A server's `prepare` refuses an empty name. A
+    /// client ignores it.
     pub fn group(mut self, group: impl Into<String>) -> Self {
         self.group = Some(group.into());
         self
     }
 
-    /// The client's reply topic, one per logical client and reused across restarts; unset, one per
-    /// process. A name Kafka names no topic, by the rule patterns follow, is refused in `usable`,
-    /// so `RpcClient::new` refuses the client as `UnusableLink` and `RpcClientModule` fails the
-    /// app's `connect`, its source `NameInvalid` or `NameTooLong`.
+    /// The topic the client reads its replies on, one per logical client and reused across its
+    /// restarts. Unset, each connection of the client creates `ulo.rpc.reply.<id>` under a fresh id,
+    /// and the link deletes none of them. The client reads it as a consumer group named as the
+    /// topic, so two clients running at once must not share one: Kafka splits the topic's
+    /// partitions between them, and a reply read by the client that did not send the call is
+    /// dropped. At the default of one partition, the client holding it reads every reply and each
+    /// call of the other ends at its own `Timeout`. A server ignores it.
+    ///
+    /// A name Kafka names no topic, by the rule patterns follow, or one colliding with the link's
+    /// control topic `ulo.rpc.control` once `.` and `_` are read as one character, is refused
+    /// where a client takes the link: [`RpcClient::new`](ulo_rpc::RpcClient::new) refuses it as
+    /// [`UnusableLink`](ulo_rpc::UnusableLink) and `RpcClientModule` fails the app's `connect`,
+    /// its source [`NameInvalid`] or [`NameTooLong`].
     pub fn reply_topic(mut self, topic: impl Into<String>) -> Self {
         self.reply_topic = Some(topic.into());
         self
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// How frames are encoded: [`Codec::Json`] unset, or [`Codec::Cbor`], which carries raw bytes
+    /// where JSON carries them as an array of numbers. A client and the servers it calls use the
+    /// same codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
     }
 
     /// Partitions for each topic the link creates, a handler's topic at `bind` and the client's
-    /// reply topic; 1 unset. A topic that already exists keeps its own.
+    /// reply topic; 1 unset. The control topic is created with one. A topic that already exists
+    /// keeps its own. A server's `prepare` refuses a value below 1.
     pub fn topic_partitions(mut self, partitions: i32) -> Self {
         self.partitions = partitions;
         self
     }
 
-    /// The replication factor for each topic the link creates; 1 unset. A topic that already
-    /// exists keeps its own.
+    /// The replication factor for each topic the link creates, the control topic included; 1
+    /// unset. A topic that already exists keeps its own. A server's `prepare` refuses a value below
+    /// 1.
     pub fn replication_factor(mut self, replication: i32) -> Self {
         self.replication = replication;
         self
@@ -293,7 +336,7 @@ impl Kafka {
     /// How long a server's `listen` may take, 30 seconds by default, timed on the app's `Timer`:
     /// the topics' creation, the starting commit, the consumers' creation and the assignment of
     /// each consumer of the server's own. A `listen` still running at the bound fails as `Bind`
-    /// with [`ConnectTimedOut`](ulo_rpc::ConnectTimedOut) naming the link and its brokers; a
+    /// with [`ConnectTimedOut`] naming the link and its brokers; a
     /// `Timer` whose runtime has shut down fails it as `Permanent` `RuntimeShutDown`. A zero bound
     /// is refused by `prepare`. A client's connect is not bounded by it.
     pub fn connect_within(mut self, bound: Duration) -> Self {
@@ -319,13 +362,23 @@ impl Kafka {
     /// The user and the password are never printed: not by `Debug`, not by an error the link
     /// reports. Register the password with the app (`m.secret(..)`) so a message an application
     /// writes around one is redacted as well.
+    ///
+    /// ```
+    /// use ulo::Secret;
+    /// use ulo_rpc_kafka::{Kafka, SaslMechanism};
+    ///
+    /// let password = Secret::new(std::env::var("KAFKA_PASSWORD").unwrap_or_default());
+    /// // `ssl://` and the SCRAM mechanisms need the crate's `tls` feature.
+    /// let link = Kafka::brokers("ssl://kafka-1:9093").sasl(SaslMechanism::ScramSha512, "billing", password);
+    /// # drop(link);
+    /// ```
     pub fn sasl(mut self, mechanism: SaslMechanism, user: impl Into<String>, password: Secret<String>) -> Self {
         self.sasl = Some(Sasl { mechanism, user: Secret::new(user.into()), password });
         self
     }
 
     /// The tokio runtime the link's clients and tasks run on, in place of the one current where
-    /// it was built.
+    /// it was built. A link built outside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
         self.runtime = Some(Tokio::from_handle(handle));
         self
@@ -1318,7 +1371,7 @@ struct ServerSide {
 
 /// A held call's reply path holds the table it is held in and the writer's queue, so a side
 /// dropped with calls held, its link dropped without `close`, would keep them, the writer and its
-/// producer (F429).
+/// producer.
 impl Drop for ServerSide {
     fn drop(&mut self) {
         self.calls.clear();
@@ -1771,7 +1824,7 @@ impl ClientSide {
                         self.produce_held(id, Frame::cancel(id), delivering).await;
                         let _ = answer.send(Ok(()));
                     }
-                        // The server takes the `open` and holds the call, so the `cancel` follows once it
+                    // The server takes the `open` and holds the call, so the `cancel` follows once it
                     // acknowledges it.
                     Some(ClientCall::Streaming { opened: false, until, .. }) => {
                         lock(&self.calls).insert(id, ClientCall::Cancelled);
@@ -2180,7 +2233,7 @@ mod tests {
 
     use super::*;
 
-    /// F625: a pattern is its topic's name, and Kafka's `Topic.validate` refuses a name of more
+    /// A pattern is its topic's name, and Kafka's `Topic.validate` refuses a name of more
     /// than 249 characters, a character outside `[a-zA-Z0-9._-]`, and `.` and `..`. Each is
     /// refused by `subscribable`, every one named in one `Permanent` refusal that `listen` repeats,
     /// and the names at the edges are accepted. Planted breaks: the limit read as 255; `/` let
@@ -2202,7 +2255,7 @@ mod tests {
         assert!(refused.contains("is 250 bytes, past Kafka's 249-character limit"), "the long pattern's reason: {refused}");
     }
 
-    /// Q34-34: a character Kafka's names do not hold is named in the startup refusal, `/` and `:`
+    /// A character Kafka's names do not hold is named in the startup refusal, `/` and `:`
     /// among them. Planted break: the reason without the character.
     #[test]
     fn the_refusal_names_the_character_kafka_names_do_not_hold() {
@@ -2213,7 +2266,7 @@ mod tests {
         }
     }
 
-    /// Q34-51: Kafka reads `.` and `_` in a topic's name as one character and refuses the second
+    /// Kafka reads `.` and `_` in a topic's name as one character and refuses the second
     /// of two topics alike under it `InvalidTopic`, so `subscribable` refuses two such patterns,
     /// and a pattern colliding so with the link's own control topic, naming both. Planted break: no
     /// collision check, which accepts `a.b` beside `a_b`.
@@ -2230,7 +2283,7 @@ mod tests {
         assert!(control.to_string().contains("pattern `ulo_rpc.control` collides with the link's control topic `ulo.rpc.control`"), "{control}");
     }
 
-    /// Q35-14: a `reply_topic` Kafka names no topic is refused where the client takes the link, by
+    /// A `reply_topic` Kafka names no topic is refused where the client takes the link, by
     /// the rule a pattern follows, `RpcClient::new` answering `UnusableLink` with the name's refusal
     /// as its source, `NameInvalid` for a character and `NameTooLong` past 249 bytes, and so is one
     /// colliding with the control topic; a valid one is taken. Planted breaks: the check left at
@@ -2459,7 +2512,7 @@ mod tests {
 
     /// The partition watcher compares each topic's count on its own: a failed read beside them
     /// keeps its own topic's count and hides no change on another, and a deleted topic, read as
-    /// 0 partitions, is a change (F628). Planted break: the reads collected into one `Result`.
+    /// 0 partitions, is a change. Planted break: the reads collected into one `Result`.
     #[test]
     fn a_failed_partition_read_hides_no_change_on_the_other_topics() {
         let mut topics = vec![("failing".to_owned(), 1), ("grown".to_owned(), 1), ("deleted".to_owned(), 2), ("same".to_owned(), 4)];
@@ -2585,7 +2638,7 @@ mod tests {
     /// nothing else would end it.
     const TURNS: usize = 3;
 
-    /// N3: a clock that refuses the backoff, its runtime shut down, ends the retries after the one
+    /// A clock that refuses the backoff, its runtime shut down, ends the retries after the one
     /// refused wait, as a `Permanent` `RuntimeShutDown` whose source is the last attempt's error.
     #[test]
     fn a_refused_backoff_ends_the_retries() {
@@ -2857,7 +2910,7 @@ mod tests {
             (Relay::listen(relay, addrs[0]), container)
         }
 
-        /// F419: a client's `connect` that fails after its reply consumer exists drops the consumer
+        /// A client's `connect` that fails after its reply consumer exists drops the consumer
         /// on a thread of its own. Polled on one thread beside a task ticking every tenth of the
         /// suite's [`Budget::stall`], three connects whose producer the test refuses each create
         /// the reply topic, create and subscribe the consumer and fail; the longest gap between two

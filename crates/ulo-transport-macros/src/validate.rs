@@ -1,3 +1,6 @@
+//! `#[derive(Validate)]`: the rules a field's `#[validate(..)]` names and the checks they expand
+//! to.
+
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;

@@ -1,4 +1,4 @@
-//! F422: in a build linking both of rustls's crypto providers with neither installed, `ring`
+//! In a build linking both of rustls's crypto providers with neither installed, `ring`
 //! through async-nats and `aws-lc-rs` through this crate's dev-dependency on rustls, a `tls://`
 //! link is refused naming the fix, where async-nats's `ClientConfig::builder()` panicked its
 //! connection. This binary installs no provider; the link's own tests, which install one, run in

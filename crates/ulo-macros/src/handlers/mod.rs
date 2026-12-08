@@ -1,4 +1,4 @@
-//! `#[handlers]` on a controller's handler impl (§7, transports DESIGN §2.1, §2.5).
+//! `#[handlers]` on a controller's handler impl.
 //!
 //! It runs before the transports' handler attributes, which sit on the methods inside it, so it
 //! hands each handler's enhancers and metadata to them rather than registering handlers itself:
@@ -19,10 +19,10 @@
 //!    seeing the method alone, cannot learn; it then leaves those types as written.
 //! 4. After the impl: one assertion per controller-level transport key against the handlers'
 //!    `__ULO_KEY_*` constants, and one read of each handler's `__ULO_CHECKS_*`, as free constants;
-//!    for a generic controller, named associated constants that `mount` reads instead (X1).
+//!    for a generic controller, named associated constants that `mount` reads instead.
 //! 5. `impl ::ulo::Handlers for Self`, whose `mount` builds the impl-level `value` entries once
 //!    into a `::ulo::__private::Shared` and calls every `__ulo_mount_<name>` with it, in method
-//!    order (X2). `Handlers: Controller`, so on a type that is not a controller, one declared
+//!    order. `Handlers: Controller`, so on a type that is not a controller, one declared
 //!    `#[injectable]` among them, the impl fails to compile naming `Controller`; a module that
 //!    registers the controller calls this `mount`.
 //! 6. The hidden import of every enhancer and `#[meta]` attribute it removed, through which an

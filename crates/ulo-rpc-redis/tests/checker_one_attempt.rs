@@ -1,4 +1,4 @@
-//! Checker (Q34-50): the link's publisher connection makes one attempt. A server that accepts and
+//! The link's publisher connection makes one attempt. A server that accepts and
 //! closes each connection at once fails the client's connect after one accept, where redis's own
 //! retries would dial it again up to six times.
 

@@ -16,16 +16,108 @@ use crate::transport::Transport;
 use crate::transport::controller::{MountedHandler, Served};
 use crate::type_name::TypeName;
 
-/// Implemented by a transport's server: handed to `app.bind(..)`, prepared and bound by
-/// `listen()`, driven by `serve`, drained and closed by the shutdown sequence (§9.4, §9.5).
+/// A transport's server: handed to [`App::bind`], prepared and bound by `listen()`, driven by
+/// `serve`, then drained and closed by the shutdown sequence.
 ///
-/// `listen()` calls [`prepare`](Self::prepare) on every server before it calls
-/// [`bind`](Self::bind) on any (transports DESIGN §2.7, X6), so a configuration error is always
-/// reported before a port conflict.
+/// A transport crate implements it; an application constructs one, `ulo_http_hyper::Server::new(addr)`,
+/// and passes it to `bind` or to a runtime crate's `run`. `listen()` calls
+/// [`prepare`](Self::prepare) on every server before it calls [`bind`](Self::bind) on any, so a
+/// configuration error is always reported before a port conflict. Every implementation receives
+/// the [`DrainToken`], a transport written outside this workspace included.
 ///
-/// Anyone implementing `Server` receives the [`DrainToken`], a user-written transport included:
-/// the rule is "only transports", not "only these crates".
+/// A server receives its transport's handlers in `prepare` and `bind` through [`Mounted`], and
+/// runs each call through [`dispatch`](crate::dispatch) inside an [`Execution`](crate::Execution)
+/// opened in the handler's module. A transport that answers in-process, with no socket:
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+///
+/// use ulo::{
+///     App, BoxError, BoxFuture, DrainToken, ExecOptions, Execution, ExecutionRef, HandlerSpec, Handlers, Mount, Mounted,
+///     MountedHandler, Server, Transport, controller, dispatch, module,
+/// };
+/// use ulo_runtime_tokio::Tokio;
+///
+/// /// A transport whose calls are function calls naming a handler.
+/// pub struct Local;
+///
+/// #[derive(Clone)]
+/// pub struct LocalCx {
+///     pub exec: ExecutionRef,
+/// }
+///
+/// impl Transport for Local {
+///     const KEY: &'static str = "local";
+///     type Cx = LocalCx;
+///     type Reply = String;
+/// }
+///
+/// /// The handler value a `Local` handler mounts: its call.
+/// type Call = Arc<dyn Fn(LocalCx) -> BoxFuture<'static, Result<String, BoxError>> + Send + Sync>;
+///
+/// /// Serves no socket; [`call`](LocalServer::call) runs one handler through the pipeline.
+/// #[derive(Clone, Default)]
+/// pub struct LocalServer {
+///     handlers: Arc<Mutex<Vec<MountedHandler<Local>>>>,
+/// }
+///
+/// impl Server for LocalServer {
+///     type Transport = Local;
+///
+///     async fn bind(&mut self, mounted: Mounted<'_, Local>) -> Result<(), BoxError> {
+///         *self.handlers.lock().unwrap() = mounted.handlers().to_vec();
+///         Ok(())
+///     }
+///
+///     async fn serve(&self) -> Result<(), BoxError> {
+///         std::future::pending().await
+///     }
+///
+///     async fn drain(&self, _token: DrainToken) {}
+///
+///     async fn close(&self) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+/// }
+///
+/// impl LocalServer {
+///     pub async fn call(&self, name: &str) -> Result<String, BoxError> {
+///         let handler = self.handlers.lock().unwrap().iter().find(|h| h.name() == name).cloned().ok_or("no such handler")?;
+///         let exec = Execution::open(handler.module(), ExecOptions::new())?;
+///         let cx = LocalCx { exec: exec.handle() };
+///         let call = handler.handler::<Call>().expect("every `Local` handler mounts a `Call`").clone();
+///         dispatch(&handler, &exec.handle(), &cx, move |cx| call(cx)).await
+///     }
+/// }
+///
+/// #[controller]
+/// pub struct Greeter;
+///
+/// impl Handlers for Greeter {
+///     fn mount(m: &mut Mount<'_>) {
+///         let call: Call = Arc::new(|cx: LocalCx| {
+///             Box::pin(async move {
+///                 let _greeter = cx.exec.get::<Greeter>().await?;
+///                 Ok("hello".to_owned())
+///             })
+///         });
+///         m.handler(HandlerSpec::<Local, _>::new("greet", call));
+///     }
+/// }
+///
+/// #[module(controllers = [Greeter])]
+/// pub struct AppModule;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+///     let server = LocalServer::default();
+///     let app = App::builder(AppModule).runtime(Tokio::current()).wire().unwrap().connect().await.unwrap();
+///     let _bound = app.bind(server.clone()).listen().await.unwrap();
+///     assert_eq!(server.call("greet").await.unwrap(), "hello");
+/// }
+/// ```
 pub trait Server: Send + Sync + 'static {
+    /// The transport whose handlers this server serves.
     type Transport: Transport;
 
     /// Builds everything that can fail without a socket: the route table and its duplicate
@@ -47,18 +139,18 @@ pub trait Server: Send + Sync + 'static {
     /// servers already bound.
     fn bind(&mut self, mounted: Mounted<'_, Self::Transport>) -> impl Future<Output = Result<(), BoxError>> + Send;
 
-    /// Accepts and serves until drained. Each call opens an `Execution`, at the root routed to
-    /// its handler's module or in that module directly. Ending before any other shutdown trigger,
+    /// Accepts and serves until drained. Each call opens an [`Execution`](crate::Execution), at
+    /// the root routed to its handler's module or in that module directly. Ending before any other shutdown trigger,
     /// with `Err` or with `Ok`, starts the shutdown, and the outcome reports
     /// [`ShutdownFailure::Serve`](crate::ShutdownFailure::Serve): a `serve` with nothing left to
     /// accept keeps its future pending until the drain.
     fn serve(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
 
-    /// Stop accepting, the protocol's way: HTTP/2 and gRPC send GOAWAY, HTTP/1 closes idle
+    /// Stops accepting, the protocol's way: HTTP/2 and gRPC send GOAWAY, HTTP/1 closes idle
     /// keep-alive connections, WebSocket closes idle connections with 1001 at once while a busy
     /// connection stops reading, finishes its messages and then closes with 1001. A connection's
-    /// cleanup opens with `Execution::open_terminal(&token, ..)`; clone the token into each
-    /// connection task.
+    /// cleanup opens with [`Execution::open_terminal(&token, ..)`](crate::Execution::open_terminal);
+    /// clone the token into each connection task.
     ///
     /// The drain window lasts until this future and every other server's have completed and no
     /// execution is live, and drops the future at the window's deadline. A server answering what
@@ -76,7 +168,7 @@ pub trait Server: Send + Sync + 'static {
 
     /// The addresses this server listens on once bound: port 0 reports the port the OS
     /// chose. `App<Bound>::addresses()` gathers every server's. A transport with no socket of its
-    /// own, a broker link, reports none.
+    /// own, a broker link, reports none, which is the default.
     fn bound(&self) -> Vec<BoundAddr> {
         Vec::new()
     }
@@ -106,6 +198,7 @@ pub trait Server: Send + Sync + 'static {
     note = "each element of a tuple implements `ulo::Server`; more than eight are bound with the chain, one `bind` each"
 )]
 pub trait Servers: sealed::Sealed {
+    /// Queues every server on `app`, in the order written.
     fn bind_to(self, app: App<Connected>) -> App<Connected>;
 }
 
@@ -146,7 +239,9 @@ servers_tuple!(A, B, C, D, E, F);
 servers_tuple!(A, B, C, D, E, F, G);
 servers_tuple!(A, B, C, D, E, F, G, H);
 
-/// What a server receives when it prepares and binds: its transport's handlers and the app.
+/// What a server receives when it prepares and binds: its transport's handlers, the app, and
+/// the app's clock and runtime. Borrowed for the length of the call; a server keeps clones of
+/// the handlers to dispatch with while it serves.
 pub struct Mounted<'a, T: Transport> {
     pub(crate) handlers: &'a [MountedHandler<T>],
     pub(crate) app: AppHandle,
@@ -155,11 +250,12 @@ pub struct Mounted<'a, T: Transport> {
 }
 
 impl<T: Transport> Mounted<'_, T> {
+    /// Every handler of transport `T` the graph mounted, in mount order.
     pub fn handlers(&self) -> &[MountedHandler<T>] {
         self.handlers
     }
 
-    /// The mounted handlers of another marker `U` (X20), for a server whose transport mounts
+    /// The mounted handlers of another marker `U`, for a server whose transport mounts
     /// handlers under two markers: `ulo_ws::GatewayTable::own_port` reads the message handlers
     /// through [`handlers`](Self::handlers) and the connect handlers `ulo-ws` mounts under
     /// `WsConnect` here, pairing them by controller registration. Empty when no handler of `U`
@@ -168,24 +264,26 @@ impl<T: Transport> Mounted<'_, T> {
         mounted_handlers::<U>(&self.app)
     }
 
+    /// A handle to the app, for what a server reads beyond its handlers: its configuration,
+    /// redaction and close.
     pub fn app(&self) -> &AppHandle {
         &self.app
     }
 
-    /// The app's `Timer`, which enforces the per-call deadlines a transport accepts: the
-    /// [`runtime`](Self::runtime)'s clock.
+    /// The app's [`Timer`], which enforces the per-call deadlines a transport accepts: the one
+    /// set with [`AppBuilder::timer`](crate::AppBuilder::timer), or else the [`runtime`](Self::runtime)'s clock.
     pub fn timer(&self) -> &Arc<dyn Timer> {
         &self.timer
     }
 
-    /// The app's `Runtime`, which a transport spawns its connections and calls on. `listen()`
+    /// The app's [`Runtime`], which a transport spawns its connections and calls on. `listen()`
     /// refuses a transport on an app without one, so it is always present here.
     pub fn runtime(&self) -> &Arc<dyn Runtime> {
         &self.runtime
     }
 
     /// Every module's metadata of type `M`, with a handle to the module that wrote it, in
-    /// collection order (transports DESIGN §3.3, X9).
+    /// collection order.
     ///
     /// A transport resolves each entry through the module that declared it, inside the call's
     /// execution: `module.with_execution(&exec).get::<Mw>()`, so a per-execution middleware is
@@ -208,7 +306,7 @@ impl<T: Transport> Mounted<'_, T> {
 impl<'a, T: Transport> Mounted<'a, T> {
     /// The handlers that read the execution input `I` without `Option`, each with the steps to
     /// the read: directly through a parameter, or through an execution-scoped service the handler
-    /// reaches, as the wiring pass walks them for its input check (§6.4). A transport refuses in
+    /// reaches, as the wiring pass walks them for its input check. A transport refuses in
     /// `prepare` an input its host cannot seed: the HTTP embedding refuses `ClientAddr` on a host
     /// that supplies no peer address.
     ///
@@ -238,6 +336,7 @@ pub struct InputReader<'a, T: Transport> {
 }
 
 impl<'a, T: Transport> InputReader<'a, T> {
+    /// The handler that reads the input.
     pub fn handler(&self) -> &'a MountedHandler<T> {
         self.handler
     }
@@ -258,26 +357,32 @@ impl<'a, T: Transport> InputReader<'a, T> {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundAddr {
-    /// The transport's key, `Transport::KEY`.
+    /// The transport's key, [`Transport::KEY`].
     pub transport: &'static str,
+    /// The address the socket is bound to, with the port the OS chose for port 0.
     pub addr: SocketAddr,
+    /// Whether the listener speaks TLS.
     pub tls: bool,
 }
 
 impl BoundAddr {
+    /// `addr`, bound by the transport whose key is `transport`, without TLS.
     pub fn new(transport: &'static str, addr: SocketAddr) -> Self {
         BoundAddr { transport, addr, tls: false }
     }
 
+    /// The same address, marked as speaking TLS or not.
     pub fn tls(self, tls: bool) -> Self {
         BoundAddr { tls, ..self }
     }
 }
 
-/// The proof that a transport opens a terminal execution. Private field, one source: the core
-/// hands it to each transport through `Server::drain` as Draining begins. `Clone`, an `Arc`
-/// inside, because a transport opens terminal executions from connection tasks spawned long
-/// before the drain; cloning creates no second source.
+/// The capability to open a terminal execution, an execution that runs during the drain, such as
+/// a connection's cleanup, with [`Execution::open_terminal`](crate::Execution::open_terminal).
+///
+/// Only the core makes one: it hands it to each server through [`Server::drain`] as the drain
+/// begins. It is `Clone`, an `Arc` inside, because a transport opens terminal executions from
+/// connection tasks spawned long before the drain; a clone is the same token.
 #[derive(Clone)]
 pub struct DrainToken {
     _inner: Arc<()>,
@@ -317,7 +422,7 @@ pub(crate) fn mounted_parts<T: Transport>(
 /// One entry per controller whose handlers no server among `servers` serves, as
 /// `(transport, error)` for `ConfigureErrors::collect`, in mount order: a controller is passed
 /// when a server of the transport that serves it is bound, or when `unserved` names that
-/// transport or the controller's own (transports DESIGN §2.7, X6). A controller with handlers
+/// transport or the controller's own. A controller with handlers
 /// served by two transports, neither bound, gets an entry for each.
 pub(crate) fn unserved_controllers(graph: &Graph, servers: &[TypeName], unserved: &[TypeName]) -> Vec<(TypeName, BoxError)> {
     let mut refused: Vec<(BindingId, Served)> = Vec::new();

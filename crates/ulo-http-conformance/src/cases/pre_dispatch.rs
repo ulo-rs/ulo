@@ -1,4 +1,5 @@
-//! Scenarios: pre dispatch.
+//! Pre-dispatch entries: a CORS entry answering a preflight and a scoped entry refusing a path
+//! under its scope, routed or not.
 
 use http::Method;
 

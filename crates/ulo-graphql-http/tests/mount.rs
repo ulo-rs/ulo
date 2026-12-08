@@ -1,7 +1,6 @@
-//! GraphQL over HTTP, mounted (transports DESIGN §7; SWITCH_INVENTORY G18): the schema served at
-//! its path, a request reaching the engine whole, the status each outcome gets under each media
-//! type, a GET's refusal of a mutation, the playground, and what `GraphqlModule`'s identity does
-//! with two of them.
+//! GraphQL over HTTP, mounted: the schema served at its path, a request reaching the engine whole,
+//! the status each outcome gets under each media type, a GET's refusal of a mutation, the
+//! playground, and what `GraphqlModule`'s identity does with two of them.
 //!
 //! The engine is a stub that answers by what the query names, so these tests pin the binding and
 //! not a GraphQL library. Every call runs under a real-clock deadline.
@@ -438,10 +437,10 @@ async fn two_configurations_on_one_path_are_refused_when_the_app_listens() {
 }
 
 /// A POST body or a GET's `variables` that does not fit names what did not fit and never the value
-/// the caller sent (core DESIGN decision 74): the 422's error message, and `Debug` of a
-/// `GqlResponse` refusing with it, carry the path, the kind found and what was expected. A body
-/// that is not JSON is located by serde_json's phrase and the position. Planted break: the
-/// controller decoding with serde_json's message in the error.
+/// the caller sent: the 422's error message, and `Debug` of a `GqlResponse` refusing with it, carry
+/// the path, the kind found and what was expected. A body that is not JSON is located by
+/// serde_json's phrase and the position. Planted break: the controller decoding with serde_json's
+/// message in the error.
 #[tokio::test]
 async fn a_request_that_does_not_fit_names_the_path_and_never_the_value() {
     const PLANTED: &str = "planted";

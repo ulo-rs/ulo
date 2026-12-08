@@ -1,15 +1,15 @@
-//! Readiness checks (section 9.3).
+//! Readiness checks.
 //!
-//! Capabilities pinned: 42 (a check runs right after its binding and before anything that reads
-//! it, with retries, an attempt bound, a whole-check bound and a backoff; a failed check fails
-//! startup as `ConnectError::Readiness` with the attempts made and how the last one ended;
-//! credentials are redacted from the error).
+//! Pinned here: a check runs right after its binding and before anything that reads it, with
+//! retries, an attempt bound, a whole-check bound and a backoff; a failed check fails startup as
+//! `ConnectError::Readiness` with the attempts made and how the last one ended; and credentials are
+//! redacted from the error.
 //!
 //! Bounds run on `Frozen`, whose every sleep ends at once: a check that is still pending when
 //! polled is abandoned in that same poll, so no test waits on a clock. The backoff test uses
 //! `Recorded`, which also writes down each sleep it is asked for, and `Refusing`, which refuses
-//! each one as a runtime that has shut down does; the refused backoffs after a timed-out attempt and
-//! after the whole-check bound passed run on a `ScriptedTimer` refusing the backoff alone.
+//! each one as a runtime that has shut down does; the refused backoffs after a timed-out attempt
+//! and after the whole-check bound passed run on a `ScriptedTimer` refusing the backoff alone.
 
 #[macro_use]
 mod common;
@@ -363,11 +363,11 @@ fn shut_down(reason: &FailureReason) -> &RuntimeShutDown {
         .unwrap_or_else(|| panic!("the `Permanent` does not hold a `RuntimeShutDown`: {reason:?}"))
 }
 
-/// N3: a `Timer` that refuses the backoff, its runtime shut down, ends the check after the one
-/// refused wait, however many retries are left, and reports the refusal: `runtime_shut_down`,
-/// `Permanent`, the last attempt's error as its source. Retried without the wait instead, it would
-/// run all 1001 attempts; reported as the last attempt's error alone, it would read as a check out
-/// of attempts and as retryable.
+/// A `Timer` that refuses the backoff, its runtime shut down, ends the check after the one refused
+/// wait, however many retries are left, and reports the refusal: `runtime_shut_down`, `Permanent`,
+/// the last attempt's error as its source. Retried without the wait instead, it would run all 1001
+/// attempts; reported as the last attempt's error alone, it would read as a check out of attempts
+/// and as retryable.
 #[tokio::test]
 async fn a_backoff_the_timer_refuses_ends_the_check_with_the_refusal() {
     let sleeps = SleepLog::new();

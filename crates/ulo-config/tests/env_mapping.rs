@@ -1,6 +1,6 @@
 //! How an environment variable name or a `.env` key becomes a path: the prefix removed, the rest
-//! split at the separator and lowercased (integrations DESIGN §2.1, capability 2); and what reads
-//! the process environment, which is only what the application names.
+//! split at the separator and lowercased; and what reads the process environment, which is only
+//! what the application names.
 
 mod common;
 

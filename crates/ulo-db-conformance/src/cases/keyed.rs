@@ -22,9 +22,10 @@ struct Second;
 /// Two modules over the host's options, one keyed `First` and one `Second`, and the health module
 /// connect. Each instance is found by `module_keyed::<StoreModule<S>, Q>()`. Each qualified client
 /// resolves, to two distinct instances, and each answers a ping of its own; the unqualified client
-/// is no binding, since a keyed module requalifies its exports; and readiness reads true over two checks contributed by the store, one per instance. Last, the
-/// `First` client is closed through [`Store::close`] and the `Second` pinged again: distinct
-/// handles are not distinct pools, and separate pools still answer where a shared one does not.
+/// is no binding, since a keyed module requalifies its exports; and readiness reads true over two
+/// checks contributed by the store, one per instance. Last, the `First` client is closed through
+/// [`Store::close`] and the `Second` pinged again: distinct handles are not distinct pools, and
+/// separate pools still answer where a shared one does not.
 pub async fn two_instances<H: Host>() {
     let host = H::start().await;
     let root = Root::new()

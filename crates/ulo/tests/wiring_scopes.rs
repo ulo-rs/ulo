@@ -1,13 +1,12 @@
-//! Section 10.1 step 5, the needs-execution pass: a binding that cannot run in an execution
-//! reading per-execution data (`ScopeViolation`), hooks on a binding the pass inferred
-//! per-execution (`HooksOnPerExecution`), an explicit-singleton enhancer closure reading
-//! per-execution data (`ClosureScopeViolation`), and a hook, readiness, module-hook or metadata
-//! closure that runs where no execution exists (`ClosureNeedsExecution`).
+//! The needs-execution pass of `wire()`: a binding that cannot run in an execution reading
+//! per-execution data (`ScopeViolation`), hooks on a binding the pass inferred per-execution
+//! (`HooksOnPerExecution`), an explicit-singleton enhancer closure reading per-execution data
+//! (`ClosureScopeViolation`), and a hook, readiness, module-hook or metadata closure that runs
+//! where no execution exists (`ClosureNeedsExecution`).
 //!
-//! Capabilities pinned: 21 (a singleton on an execution-scoped binding is refused at startup,
-//! directly and through a transient), 22 (the accepted half: an `Auto` controller or enhancer
-//! reading execution data wires), 41 (the wiring half: a hook on an `Auto` type inferred
-//! per-execution), 26 (a closure's scope rule, its refusal half), 44.
+//! Pinned here: a singleton on an execution-scoped binding is refused at startup, directly and
+//! through a transient; an `Auto` controller or enhancer reading execution data wires; a hook on an
+//! `Auto` type inferred per-execution is refused; and so is a closure that breaks its scope rule.
 
 #[macro_use]
 mod common;

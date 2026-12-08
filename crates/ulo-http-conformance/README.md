@@ -64,19 +64,23 @@ its own `Embed` implementation, against the public API of `ulo-http` alone, with
 ## What a host declares
 
 A host's `EmbedLimits` hold every ability unless the host declares one absent with
-`without_<ability>(reason)`. A host that declares nothing is held to every scenario. The limits
-are checked in both directions: a host that passes a scenario it declares unsupported fails, and
-one declaring `forward_miss` that answers a `Forwardable` 404 itself fails the same way.
+`without_<ability>(reason)`. A host that declares nothing is held to every scenario. The
+abilities the scenarios read, `upgrades`, `pending_close` and `pending_reset`, are checked in
+both directions: a host that declares one absent and then shows it fails, as one that declares
+it and does not show it.
 
 Five more declarations record what a host does where hosts differ, and refuse nothing:
 `request_body`, `disconnect`, `drain_pending`, `drain_abandoned` and `drain_http2`, each set
-through its own setter on `EmbedLimits::NONE`. The scenarios on body limits, disconnects and the
-drain read them, and hold the host to the value declared.
+through its own setter on `EmbedLimits::NONE`. The disconnect and drain scenarios read the last
+four and hold the host to the value declared; no scenario reads `request_body`.
 
 `not_applicable { scenario: "reason" }` is for a scenario no capability describes, such as a wire
 check the host's server makes before the app sees the request. The test is stamped
-`#[ignore = "<reason>"]`, a name that is no scenario fails to compile, and
-`cargo test -- --ignored` runs it, where it fails.
+`#[ignore = "<reason>"]` in both modes, and a name that is no scenario fails to compile.
+`cargo test -- --ignored` runs it. `routing_extension`, `missing_host_refused` and `drain_http1`
+fail on a host they cannot apply to, as `drain_http2`, `drain_goaway` and `reset_before_head` fail
+on a host that serves no HTTP/2 without TLS; any other scenario passes or fails on what the host
+does.
 
 ## Scenarios
 

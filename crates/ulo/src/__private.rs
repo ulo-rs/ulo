@@ -33,6 +33,7 @@ use crate::transport::metadata::TransportMetadata;
 pub struct Site<S, Sc>(PhantomData<fn() -> (S, Sc)>);
 
 impl<S, Sc> Site<S, Sc> {
+    /// The probe the generated `dependencies` builds for one injection point.
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Site(PhantomData)
@@ -86,10 +87,11 @@ pub fn handler_param_at(d: &mut Dependencies, index: usize, declare: impl FnOnce
     d.relabel(DependencyLabel::Position(index), declare);
 }
 
-/// Whether `key` is one of `keys`, byte for byte: the assertion `#[handlers]` emits for each
-/// controller-level transport-scoped enhancer key against the `__ULO_KEY_<name>` constants its
-/// handlers' transport attributes emit (transports DESIGN §2.1, X1, X11). A loop over bytes,
-/// since a trait method such as `PartialEq::eq` is not callable in a `const fn` on stable.
+/// Whether `key` is one of `keys`, byte for byte: the assertion `#[handlers]` emits, through
+/// `ulo-handler-codegen`, for each controller-level transport-scoped enhancer key against the
+/// `__ULO_KEY_<name>` constants its handlers' transport attributes emit, so a key naming no
+/// transport of the impl's handlers (`htpp = ..`) fails to compile. A loop over bytes, since a
+/// trait method such as `PartialEq::eq` is not callable in a `const fn` on stable.
 pub const fn key_in(key: &str, keys: &[&str]) -> bool {
     let mut i = 0;
     while i < keys.len() {
@@ -116,8 +118,8 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The impl-level `value` entries of one `#[handlers]` impl, each built once by the generated
-/// `Handlers::mount` into an `Arc` and handed to every handler's mount function (transports
-/// DESIGN §2.1, X2). `T` is a tuple `(Arc<V0>, Arc<V1>, ..)`, one element per `value` entry in the
+/// `Handlers::mount` into an `Arc` and handed to every handler's mount function, which
+/// `ulo-handler-codegen` writes. `T` is a tuple `(Arc<V0>, Arc<V1>, ..)`, one element per `value` entry in the
 /// order written across the impl's three enhancer attributes, entries scoped to other transports
 /// included; `()` when the impl has none.
 ///
@@ -126,8 +128,9 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 /// `EnhancerSpec::{guard,interceptor,error_handler}_arc(Arc::clone(&shared.0.N))`.
 pub struct Shared<T>(pub T);
 
-/// The `#[meta]` transport probe every transport's handler attribute emits once per metadata
-/// value, at either tier, spanned at the value and under its gates (transports DESIGN §2.5, X24):
+/// The `#[meta]` transport probe every transport's handler attribute emits, through
+/// `ulo-handler-codegen`, once per metadata value, at either tier, spanned at the value and under
+/// its gates:
 ///
 /// ```text
 /// let (): () = (&&&::ulo::__private::MetaProbe::<::ulo_http::Http, _>::new(&value)).__ulo_check();
@@ -151,6 +154,7 @@ pub struct MetaProbe<T, V: ?Sized> {
 }
 
 impl<T, V: ?Sized> MetaProbe<T, V> {
+    /// The probe for `value`, whose type the arms read.
     pub fn new(_value: &V) -> Self {
         MetaProbe { _t: PhantomData, _v: PhantomData }
     }
@@ -193,7 +197,8 @@ impl<T, V: ?Sized> MetaAny for MetaProbe<T, V> {
 }
 
 /// What a constructor returns, `Self` or `Result<Self, E>`, decided by type rather than by the
-/// spelling of the return type, so an alias for a `Result` is read as one.
+/// spelling of the return type, so an alias for a `Result` is read as one. Called by the
+/// `Construct` impl `#[injectable]` and `#[controller]` write for an impl block's constructor.
 #[diagnostic::on_unimplemented(
     message = "a constructor returns `{T}` or `Result<{T}, E>`, not `{Self}`",
     label = "returned by this constructor",
@@ -226,14 +231,18 @@ pub mod hooks {
         OnModuleInit,
     };
 
+    /// The probe for one `Hooks<T>`; each `Register*` trait below is the arm for a type that
+    /// implements that hook's trait, and its `No*` twin the no-op arm for one that does not.
     pub struct Probe<T>(PhantomData<fn() -> T>);
 
     impl<T> Probe<T> {
+        /// The probe for `hooks`, whose `T` the arms read.
         pub fn of(_hooks: &Hooks<T>) -> Self {
             Probe(PhantomData)
         }
     }
 
+    /// Registers `OnModuleInit` for a `T` that implements it.
     pub trait RegisterInit<T> {
         fn __ulo_register_init(&self, h: &mut Hooks<T>);
     }
@@ -242,11 +251,13 @@ pub mod hooks {
             h.on_module_init();
         }
     }
+    /// The no-op arm for a `T` without `OnModuleInit`.
     pub trait NoInit<T> {
         fn __ulo_register_init(&self, _h: &mut Hooks<T>) {}
     }
     impl<T> NoInit<T> for &Probe<T> {}
 
+    /// Registers `OnApplicationBootstrap` for a `T` that implements it.
     pub trait RegisterBootstrap<T> {
         fn __ulo_register_bootstrap(&self, h: &mut Hooks<T>);
     }
@@ -255,11 +266,13 @@ pub mod hooks {
             h.on_application_bootstrap();
         }
     }
+    /// The no-op arm for a `T` without `OnApplicationBootstrap`.
     pub trait NoBootstrap<T> {
         fn __ulo_register_bootstrap(&self, _h: &mut Hooks<T>) {}
     }
     impl<T> NoBootstrap<T> for &Probe<T> {}
 
+    /// Registers `OnModuleDestroy` for a `T` that implements it.
     pub trait RegisterDestroy<T> {
         fn __ulo_register_destroy(&self, h: &mut Hooks<T>);
     }
@@ -268,11 +281,13 @@ pub mod hooks {
             h.on_module_destroy();
         }
     }
+    /// The no-op arm for a `T` without `OnModuleDestroy`.
     pub trait NoDestroy<T> {
         fn __ulo_register_destroy(&self, _h: &mut Hooks<T>) {}
     }
     impl<T> NoDestroy<T> for &Probe<T> {}
 
+    /// Registers `BeforeApplicationShutdown` for a `T` that implements it.
     pub trait RegisterBeforeShutdown<T> {
         fn __ulo_register_before_shutdown(&self, h: &mut Hooks<T>);
     }
@@ -281,11 +296,13 @@ pub mod hooks {
             h.before_application_shutdown();
         }
     }
+    /// The no-op arm for a `T` without `BeforeApplicationShutdown`.
     pub trait NoBeforeShutdown<T> {
         fn __ulo_register_before_shutdown(&self, _h: &mut Hooks<T>) {}
     }
     impl<T> NoBeforeShutdown<T> for &Probe<T> {}
 
+    /// Registers `OnApplicationShutdown` for a `T` that implements it.
     pub trait RegisterShutdown<T> {
         fn __ulo_register_shutdown(&self, h: &mut Hooks<T>);
     }
@@ -294,6 +311,7 @@ pub mod hooks {
             h.on_application_shutdown();
         }
     }
+    /// The no-op arm for a `T` without `OnApplicationShutdown`.
     pub trait NoShutdown<T> {
         fn __ulo_register_shutdown(&self, _h: &mut Hooks<T>) {}
     }
@@ -326,6 +344,7 @@ pub mod factory {
     }
 
     impl<F, Args> Probe<F, Args> {
+        /// The probe for one factory closure, which the chosen arm moves into the binding.
         pub fn new(factory: F) -> Self {
             Probe { factory: Cell::new(Some(factory)), _a: PhantomData }
         }
@@ -379,6 +398,8 @@ pub mod factory {
         }
     }
 
+    /// The providers arm one autoref further: a closure whose future's output is not a
+    /// `Result`, registered with the plain method.
     pub trait PlainBinding {
         type Built: Send + Sync + 'static;
 
@@ -546,6 +567,7 @@ pub mod factory {
         }
     }
 
+    /// The `into` arm one autoref further: a closure whose future's output is not a `Result`.
     pub trait PlainContribution {
         type Built: Send + Sync + 'static;
 
@@ -645,9 +667,11 @@ pub mod contribution_key {
 
     use crate::module::meta::Meta;
 
+    /// The probe for one `into K` list.
     pub struct Probe<K: ?Sized>(PhantomData<fn() -> *const K>);
 
     impl<K: ?Sized> Probe<K> {
+        /// The probe for `K`.
         pub fn new() -> Self {
             Probe(PhantomData)
         }
@@ -664,8 +688,10 @@ pub mod contribution_key {
         label = "`into` contributes to a collection; `{Self}` is read with `m.meta::<{Self}>()`",
         note = "write this module with `ModuleDef` and configure `{Self}` through `m.meta::<{Self}>()`"
     )]
+    /// Implemented by no type: the bound that turns the metadata arm into a compile error.
     pub trait ModuleMetadataNotAKey {}
 
+    /// The arm for a `K: Meta`, which refuses it.
     pub trait MetadataArm<K: ?Sized> {
         fn __ulo_check_contribution_key(&self)
         where
@@ -679,6 +705,7 @@ pub mod contribution_key {
         }
     }
 
+    /// The arm for any other key, which accepts it.
     pub trait KeyArm<K: ?Sized> {
         fn __ulo_check_contribution_key(&self) {}
     }
@@ -708,6 +735,7 @@ pub mod secret_field {
     use crate::module::def::ModuleDef;
     use crate::redact::Secret;
 
+    /// The probe for one field of a configured module.
     pub struct Probe<'a, F: ?Sized>(pub &'a F);
 
     /// A field type whose secrets `#[module]` registers: `Secret<T>`, and an `Option`, a `Vec`, a
@@ -835,9 +863,11 @@ pub mod controller_entry {
     use crate::Controller;
     use crate::dependency::Dependencies;
 
+    /// The probe for one type `T`.
     pub struct Probe<T: ?Sized>(PhantomData<fn() -> *const T>);
 
     impl<T: ?Sized> Probe<T> {
+        /// The probe for `T`, named by the expansion.
         pub fn new() -> Self {
             Probe(PhantomData)
         }
@@ -869,8 +899,10 @@ pub mod controller_entry {
         note = "a controller is reached through its transport, and only another controller injects it; a type to \
                 inject is declared with `#[injectable]`"
     )]
+    /// Implemented by no type: the bound that turns the controller arm into a compile error.
     pub trait ControllerNotAProvider {}
 
+    /// The providers check's arm for a `T: Controller`, which refuses it.
     pub trait ControllerArm<T: ?Sized> {
         fn __ulo_check_provider(&self)
         where
@@ -884,11 +916,13 @@ pub mod controller_entry {
         }
     }
 
+    /// The providers check's arm for any other type, which accepts it.
     pub trait ProviderArm<T: ?Sized> {
         fn __ulo_check_provider(&self) {}
     }
     impl<T: ?Sized> ProviderArm<T> for &Probe<T> {}
 
+    /// The mark's arm for a `T: Controller`, which marks it.
     pub trait MarkArm<T: ?Sized> {
         fn __ulo_mark_controller(&self, d: &mut Dependencies);
     }
@@ -898,6 +932,7 @@ pub mod controller_entry {
         }
     }
 
+    /// The mark's arm for any other type, which marks nothing.
     pub trait UnmarkedArm<T: ?Sized> {
         fn __ulo_mark_controller(&self, _: &mut Dependencies) {}
     }
@@ -908,7 +943,7 @@ pub mod controller_entry {
 /// types, to the depth bound `is_panic` and `is_permanent` use. `held` reads a transport crate's
 /// own error type that holds a `Redacted` its `source()` does not hand out: it returns that
 /// `Redacted` for such an error and `None` for any other, and the walk continues from it as from
-/// a `Redacted` it meets directly. Behind `ulo_transport::CallError::find`.
+/// a `Redacted` it meets directly. Called by `ulo_transport::CallError::find`.
 pub fn find_error<E: std::error::Error + 'static>(
     error: &BoxError,
     held: for<'a> fn(&'a (dyn std::error::Error + 'static)) -> Option<&'a crate::Redacted>,

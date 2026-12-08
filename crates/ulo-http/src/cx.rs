@@ -9,9 +9,9 @@ use crate::body::HttpBody;
 use crate::request::ConnInfo;
 use crate::transport::{Http, RequestHead};
 
-/// The per-request context: `Clone + Send + Sync`, every clone the same request (transports
-/// DESIGN §3.1). An `ExecutionRef`, the request head, the matched route and its path parameters,
-/// the client address, a take-once body slot and an interior-mutable response-head writer.
+/// The per-request context: `Clone + Send + Sync`, every clone the same request. It holds an
+/// `ExecutionRef`, the request head, the matched route and its path parameters, the client
+/// address, a take-once body slot and an interior-mutable response-head writer.
 ///
 /// A guard reads and writes through it: `cx.head()`, `cx.extensions().insert(..)`,
 /// `cx.exec().handler()`. A handler takes it as a parameter. A streaming reply holds a clone, through
@@ -85,18 +85,22 @@ impl std::fmt::Debug for PathParams {
 }
 
 impl PathParams {
+    /// The value of the parameter `name`; `None` when the pattern names no such parameter.
     pub fn get(&self, name: &str) -> Option<&str> {
         self.pairs.iter().find(|(key, _)| &**key == name).map(|(_, value)| value.as_str())
     }
 
+    /// Every parameter as `(name, value)`, in the order the pattern names them.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.pairs.iter().map(|(key, value)| (&**key, value.as_str()))
     }
 
+    /// The number of parameters the pattern names.
     pub fn len(&self) -> usize {
         self.pairs.len()
     }
 
+    /// Whether the pattern names no parameter.
     pub fn is_empty(&self) -> bool {
         self.pairs.is_empty()
     }
@@ -109,14 +113,17 @@ impl HttpCx {
         &self.inner.head
     }
 
+    /// The request method.
     pub fn method(&self) -> &Method {
         self.inner.head.method()
     }
 
+    /// The request target as the pre-dispatch stage left it.
     pub fn uri(&self) -> &Uri {
         self.inner.head.uri()
     }
 
+    /// The request headers as the pre-dispatch stage left them.
     pub fn headers(&self) -> &HeaderMap {
         self.inner.head.headers()
     }
@@ -142,14 +149,19 @@ impl HttpCx {
         self.inner.route.as_ref()?.params.get(name)
     }
 
+    /// Every path parameter of the matched route; `None` on a miss.
     pub fn params(&self) -> Option<&PathParams> {
         self.inner.route.as_ref().map(|route| &route.params)
     }
 
+    /// The execution this request runs in: its extensions, its cancellation and the container
+    /// lookups scoped to it.
     pub fn exec(&self) -> &ExecutionRef {
         &self.inner.exec
     }
 
+    /// The execution's extensions, where a guard or middleware writes a value for the handler to
+    /// read as `Ext<T>`.
     pub fn extensions(&self) -> &Extensions {
         self.inner.exec.extensions()
     }
@@ -164,6 +176,9 @@ impl HttpCx {
     /// A guard or interceptor that takes it leaves none for the handler, whose body extractor then
     /// fails with `ExtractError::BodyTaken`, answered 500 and logged at `warn` naming the
     /// extractor; `Option<Json<T>>` fails the same way rather than reading `None`.
+    ///
+    /// The body comes unbounded: neither the route's `MaxBody` nor the server's `max_body` applies
+    /// to it, so a caller reading it whole counts the bytes itself.
     pub fn take_body(&self) -> Option<HttpBody> {
         self.take_unread().ok()
     }
@@ -219,6 +234,7 @@ impl HttpCx {
         crate::client_ip::client_ip(self.inner.conn.peer, self.inner.head.headers(), self.inner.config.behind_proxy.as_ref())
     }
 
+    /// The connection the request arrived on: addresses, TLS, HTTP version.
     pub fn conn(&self) -> &ConnInfo {
         &self.inner.conn
     }

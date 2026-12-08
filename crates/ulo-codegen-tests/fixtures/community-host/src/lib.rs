@@ -26,7 +26,8 @@ use ulo::{App, BoxError, Shutdown, Signal};
 use ulo_http::embed::{Embed, EmbedLimits, OriginalPath};
 use ulo_http::{ConnInfo, HttpBody, OnUpgrade, Response, Upgraded};
 
-/// The host.
+/// The host's `Embed` declaration: what it can do, and how the app takes an upgrade from a hyper
+/// request.
 pub struct Hyperlite;
 
 impl Embed for Hyperlite {
@@ -53,7 +54,7 @@ impl Embed for Hyperlite {
 /// The embedding server for this host.
 pub type Embedded = ulo_http::embed::Embedded<Hyperlite>;
 
-/// Its handle.
+/// The handle the app is served through.
 pub type Handle = ulo_http::embed::Handle<Hyperlite>;
 
 type AppService = ulo_http::embed::Service<Hyperlite>;
@@ -68,6 +69,7 @@ pub struct HostService {
 }
 
 impl HostService {
+    /// A service for the connection from `peer`, mounting the app at the root.
     pub fn new(handle: &Handle, peer: SocketAddr) -> Self {
         HostService { app: handle.service(), peer, prefix: None }
     }

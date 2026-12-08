@@ -1,6 +1,6 @@
 //! `Valid<Payload<T>>` on a `#[message]` handler: a payload that passes reaches the handler, one
-//! that fails is answered as an `unprocessable` error envelope naming each violated field, and
-//! the handler does not run. Capability: `Valid` on WebSocket (G12).
+//! that fails is answered as an `unprocessable` error envelope naming each violated field, and the
+//! handler does not run.
 
 mod support;
 

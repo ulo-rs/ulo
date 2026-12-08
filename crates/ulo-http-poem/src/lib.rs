@@ -1,5 +1,19 @@
-//! Runs a `ulo` application inside a poem server (transports DESIGN §3.8): a native embedding, the
-//! adapter implementing `poem::Endpoint`, nested under a path or as the fallback.
+//! Runs a `ulo` application inside a poem server: a native embedding, the adapter implementing
+//! `poem::Endpoint`, nested under a path or as the fallback.
+//!
+//! Build an [`Embedded`], keep its [`Handle`], bind the `Embedded` to the app, mount
+//! [`endpoint()`] in the poem route with `Route::nest`, and serve both with [`run()`]. Every embedding
+//! setting is [`ulo_http::embed::Embedded`]'s: `nested_at`, `max_body`, `forward`, `on_miss`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-http-poem = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! poem = "3.1"
+//! ```
+//!
+//! No cargo features. poem is built with `server`.
 //!
 //! ```
 //! # use ulo::App;
@@ -18,15 +32,37 @@
 //! # }
 //! ```
 //!
-//! `Route::nest` strips the prefix, so the adapter has `strips_prefix`; mounting the
-//! endpoint with `Route::at("/api/*path", ..)` instead leaves the prefix on the path and is not
-//! supported. What it declares: the peer address from `remote_addr`; upgrades through
-//! `take_upgrade`; no miss forwarding; host extensions from `Request::extensions`; no TLS info;
-//! streamed bodies; a dropped body observed at the next failed write.
+//! # Supported
 //!
-//! Built-in forwards: `OriginalPath`, from `req.original_uri()`. The app's response, `Routing`
-//! included, keeps its extensions in poem's response, where a middleware around the endpoint
-//! reads it.
+//! What the adapter declares in its [`EmbedLimits`], which
+//! `listen()` checks against the app:
+//!
+//! - The peer and local addresses, from `remote_addr` and `local_addr` where they are socket
+//!   addresses.
+//! - Per-request upgrades through `take_upgrade`, so a WebSocket gateway can share the port.
+//! - Host extensions: what a poem middleware inserts into `Request::extensions` reaches the app.
+//! - The mount prefix stripped by `Route::nest`.
+//! - Streamed request and response bodies.
+//! - A call cancelled `Disconnected` when the peer resets an HTTP/2 stream before the response's
+//!   head.
+//! - A graceful stop that serves a request still arriving (the app answers it 503) and sends
+//!   HTTP/2 GOAWAY.
+//! - The app's response extensions, `Routing` included, kept in poem's response, where a
+//!   middleware around the endpoint reads them.
+//! - Built-in forward: `OriginalPath`, from `req.original_uri()`.
+//!
+//! # Not supported
+//!
+//! - `Miss::Forward`: a poem `Endpoint` answers every request it is handed.
+//! - TLS information: `ConnInfo::tls` is `None`.
+//! - Cancelling an HTTP/1.1 call whose peer closed the connection before the response's head:
+//!   poem awaits hyper's connection again after it ends on the peer's close, which keeps the call
+//!   running until it answers. The execution observes the disconnect at the response body's next
+//!   failed write.
+//! - Mounting the endpoint with `Route::at("/api/*path", ..)`, which leaves the prefix on the
+//!   path the app reads.
+
+#![warn(missing_docs)]
 
 mod endpoint;
 mod run;
@@ -36,7 +72,8 @@ use ulo_http::embed::{Disconnect, Embed, EmbedLimits, OriginalPath};
 pub use endpoint::{PoemEndpoint, endpoint};
 pub use run::run;
 
-/// The poem host.
+/// The poem host, as [`ulo_http::embed::Embed`] names it. Written through the aliases
+/// [`Embedded`] and [`Handle`] rather than by name.
 pub struct Poem;
 
 impl Embed for Poem {
@@ -59,8 +96,11 @@ impl Embed for Poem {
     }
 }
 
-/// The embedding server for poem, `ulo_http::embed::Embedded<Poem>`.
+/// The embedding server for poem, [`ulo_http::embed::Embedded`]`<Poem>`: bound to the app like any
+/// server, and binding no socket. Its constructor registers the built-in `forward` of
+/// `OriginalPath`.
 pub type Embedded = ulo_http::embed::Embedded<Poem>;
 
-/// Its handle, `ulo_http::embed::Handle<Poem>`.
+/// Its handle, [`ulo_http::embed::Handle`]`<Poem>`, from `Embedded::handle`: what [`endpoint()`]
+/// mounts and [`run()`] wires.
 pub type Handle = ulo_http::embed::Handle<Poem>;

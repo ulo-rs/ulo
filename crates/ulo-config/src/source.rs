@@ -16,7 +16,8 @@ mod sealed {
 
 /// One layer of configuration, read by [`ConfigBuilder::load`](crate::ConfigBuilder::load).
 ///
-/// Sealed: the five sources below are the design's, and a remote source is deferred, since a
+/// Sealed: the sources are this crate's [`File`], [`DotEnv`], [`Env`], [`Values`],
+/// [`Defaults::of`]'s [`TypeDefaults`] and the unit [`Defaults`]. There is no remote source: a
 /// network read before anything serves is not one `load` bounds or retries.
 pub trait Source: sealed::Sealed {
     /// Reads the source. Never fails; a failure is recorded in the layer.
@@ -24,6 +25,9 @@ pub trait Source: sealed::Sealed {
 }
 
 /// What one source read produced: its values, each with its origin, and the failures of the read.
+///
+/// Opaque: only [`Source::read`] makes one and only
+/// [`ConfigBuilder::load`](crate::ConfigBuilder::load) reads it.
 pub struct Layer {
     pub(crate) tree: Tree,
     pub(crate) failures: Vec<SourceFailure>,
@@ -91,8 +95,10 @@ fn segments(name: &str, prefix: Option<&str>, separator: &str) -> Option<Vec<Str
     if segments.iter().all(String::is_empty) { None } else { Some(segments) }
 }
 
-/// The unit form of the defaults source, accepted and inert: it names no type, so it has no value
-/// to read. [`Defaults::of`] is the source that carries values.
+/// The defaults source: [`Defaults::of`] builds the layer that carries a type's `Default`.
+///
+/// The unit value `Defaults` is itself a [`Source`], accepted and inert: it names no type, so it
+/// supplies no value.
 ///
 /// A section that wants defaults either goes through [`Defaults::of`] or writes `#[serde(default)]`
 /// on the type or its fields, which serde fills when no source supplied the value.
@@ -129,7 +135,8 @@ impl Defaults {
     /// [`at`](TypeDefaults::at) names a section.
     ///
     /// A section holding a [`Secret`](ulo::Secret) cannot use this: `Secret` has no `Serialize`,
-    /// by decision, so `T: Serialize` fails to hold.
+    /// so `T: Serialize` fails to hold. A separate defaults type that leaves the secret out serves
+    /// instead, as long as it serializes to the same paths.
     ///
     /// ```compile_fail
     /// use serde::{Deserialize, Serialize};
@@ -153,7 +160,8 @@ impl Defaults {
     /// fail to parse.
     ///
     /// A value that cannot be written as a tree, a map keyed by something other than a string
-    /// among them, is a failure of the layer reported by `wire()`, not a panic.
+    /// among them, is a failure of the layer reported by `wire()`, not a panic. A `None` field is
+    /// written as a null leaf, which an `Option` reads as `None`.
     pub fn of<T: Default + Serialize>() -> TypeDefaults {
         let value = serde_json::to_value(T::default()).map_err(|error| format!("{}'s default cannot be read as configuration: {error}", std::any::type_name::<T>()));
         TypeDefaults { value, path: Vec::new() }
@@ -237,7 +245,13 @@ enum Kind {
     Yaml,
 }
 
-/// A configuration file, required unless `.optional()`.
+/// A configuration file, required unless [`optional`](Self::optional).
+///
+/// The file is read when [`ConfigBuilder::load`](crate::ConfigBuilder::load) runs, from the path
+/// as given, relative to the process's working directory. It must be UTF-8; a leading byte-order
+/// mark is skipped. Every value carries the file, line and column it was written at. A file that
+/// is missing, unreadable, not UTF-8 or malformed is a failure of the layer, reported with every
+/// problem the parser found, and supplies no value.
 #[derive(Clone, Debug)]
 pub struct File {
     path: PathBuf,
@@ -246,24 +260,31 @@ pub struct File {
 }
 
 impl File {
-    /// TOML 1.0, read with the `toml` crate's spans.
+    /// TOML 1.0, read with the `toml` crate's spans. A date or time is read as the text TOML wrote
+    /// it, which a `String` field and `chrono` and `time` types parse alike. An integer outside
+    /// the `i128` range is a problem.
     pub fn toml(path: impl Into<PathBuf>) -> Self {
         File { path: path.into(), kind: Kind::Toml, optional: false }
     }
 
-    /// Strict JSON (RFC 8259): no comments, no trailing commas, line and column per value.
+    /// Strict JSON (RFC 8259): no comments, no trailing commas, line and column per value. The top
+    /// level must be an object, and a key written twice in one object is a problem naming both
+    /// positions.
     pub fn json(path: impl Into<PathBuf>) -> Self {
         File { path: path.into(), kind: Kind::Json, optional: false }
     }
 
-    /// YAML 1.2 by the core schema. Anchors and aliases are bounded at 100,000 expanded nodes and a
-    /// merge key (`<<`) is a problem naming its line.
+    /// YAML 1.2 by the core schema, behind the `yaml` feature. Anchors and aliases are bounded at
+    /// 100,000 expanded nodes and a merge key (`<<`) is a problem naming its line. The top level
+    /// must be a mapping, a file of more than one document is refused, and an empty file supplies
+    /// nothing. A tag is ignored and the node read as if untagged; a key must be a scalar.
     #[cfg(feature = "yaml")]
     pub fn yaml(path: impl Into<PathBuf>) -> Self {
         File { path: path.into(), kind: Kind::Yaml, optional: false }
     }
 
-    /// A missing file is no failure. A file that exists and does not parse still is.
+    /// A missing file is no failure, and supplies nothing. A file that exists and does not parse
+    /// still is.
     pub fn optional(mut self) -> Self {
         self.optional = true;
         self
@@ -299,10 +320,13 @@ impl Source for File {
 /// A `.env` file in the subset the crate's own parser reads: `KEY=VALUE` with an optional `export `
 /// prefix, single quotes literal, `\n`, `\"` and `\\` escapes in double quotes, `#` comments, no
 /// expansion and no multi-line values. A key written twice in one file is a problem naming both
-/// lines. The file is read into the layer and never into the process environment.
+/// lines. A key holds only ASCII letters, digits, `_`, `.` and `-`. In an unquoted value a `#`
+/// begins a comment only after whitespace, so `KEY=a#b` keeps the `#`. The file is read into the
+/// layer and never into the process environment.
 ///
-/// Its keys map to paths as `Env`'s do, through [`prefix`](Self::prefix) and
-/// [`separator`](Self::separator).
+/// Its keys map to paths as [`Env`]'s do, through [`prefix`](Self::prefix) and
+/// [`separator`](Self::separator), and its values are text that a typed read parses as the number
+/// or boolean the field asks for. Each value's origin is the file and its line.
 #[derive(Clone, Debug)]
 pub struct DotEnv {
     path: PathBuf,
@@ -312,22 +336,28 @@ pub struct DotEnv {
 }
 
 impl DotEnv {
+    /// The `.env` file at `path`, read at [`ConfigBuilder::load`](crate::ConfigBuilder::load);
+    /// required unless [`optional`](Self::optional), with no prefix and the separator `__`.
     pub fn file(path: impl Into<PathBuf>) -> Self {
         DotEnv { path: path.into(), optional: false, prefix: None, separator: String::from("__") }
     }
 
+    /// A missing file is no failure, and supplies nothing. A file that exists and does not parse
+    /// still is.
     pub fn optional(mut self) -> Self {
         self.optional = true;
         self
     }
 
-    /// Only keys starting with `prefix` are read, with the prefix removed.
+    /// Only keys starting with `prefix` are read, with the prefix removed. The match is
+    /// case-sensitive.
     pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = Some(prefix.into());
         self
     }
 
-    /// The text in a key that separates the segments of a path, `__` by default.
+    /// The text in a key that separates the segments of a path, `__` by default. An empty
+    /// separator makes the whole key, lowercased, one segment.
     pub fn separator(mut self, separator: impl Into<String>) -> Self {
         self.separator = separator.into();
         self
@@ -359,9 +389,23 @@ impl Source for DotEnv {
 /// Environment variables, read from the process by [`Env::process`] or from a map a test passes.
 ///
 /// A name loses its [`prefix`](Self::prefix), is split at the [`separator`](Self::separator) and is
-/// lowercased into a path: `APP_HTTP__PORT` under the prefix `APP_` is `http.port`. A value is
-/// text, which a typed read parses as the number or boolean the field asks for. A variable that
-/// is not UTF-8 is left out.
+/// lowercased into a path: `APP_HTTP__PORT` under the prefix `APP_` is `http.port`. Empty
+/// segments are dropped, so `APP___X` is `x`. A value is text, which a typed read parses as the
+/// number or boolean the field asks for. A variable whose name or value is not UTF-8 is left out.
+///
+/// Without a prefix every variable is read, `PATH` and `HOME` included, and each one no section
+/// reads is reported as unread by [`ConfigModule`](crate::ConfigModule) at `connect`, a warning
+/// each or a refusal under `deny_unread`. An application reading the process environment names a
+/// prefix.
+///
+/// ```
+/// use ulo_config::{Config, Env, Section};
+///
+/// let env = Env::from_map([("APP_HTTP__PORT", "8080"), ("HOME", "/root")]).prefix("APP_");
+/// let config = Config::builder().source(env).load();
+/// let port = Section::<u16>::read(&config, "http.port");
+/// assert_eq!(port.value().ok(), Some(&8080));
+/// ```
 #[derive(Clone)]
 pub struct Env {
     vars: Option<BTreeMap<String, String>>,
@@ -382,11 +426,14 @@ impl fmt::Debug for Env {
 }
 
 impl Env {
-    /// The process environment, read when the builder loads.
+    /// The process environment, read when the builder loads, with no prefix and the separator
+    /// `__`.
     pub fn process() -> Self {
         Env { vars: None, prefix: None, separator: String::from("__") }
     }
 
+    /// The variables in `vars` in place of the process's, for a test or a value assembled in
+    /// code; no prefix and the separator `__`. A name given twice keeps its last value.
     pub fn from_map<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<String>,
@@ -397,20 +444,23 @@ impl Env {
     }
 
     /// Only variables starting with `prefix` are read, with the prefix removed, and a variable
-    /// beginning with it that no section reads is warned about at `connect`.
+    /// beginning with it that no section reads is warned about at `connect`. The match is
+    /// case-sensitive.
     pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
         self.prefix = Some(prefix.into());
         self
     }
 
-    /// The text in a name that separates the segments of a path, `__` by default.
+    /// The text in a name that separates the segments of a path, `__` by default. An empty
+    /// separator makes the whole name, lowercased, one segment.
     pub fn separator(mut self, separator: impl Into<String>) -> Self {
         self.separator = separator.into();
         self
     }
 
-    /// One variable by its full name, from the map or the process: how `ulo-otel` reads the
-    /// standard `OTEL_*` names from the `Env` it is given.
+    /// One variable by its full name, from the map or the process, ignoring the prefix: how
+    /// `ulo-otel` reads the standard `OTEL_*` names from the `Env` it is given. `None` for a
+    /// variable that is unset or, from the process, not UTF-8.
     pub fn var(&self, name: &str) -> Option<String> {
         match &self.vars {
             Some(vars) => vars.get(name).cloned(),
@@ -440,12 +490,21 @@ impl Source for Env {
     }
 }
 
-/// A value of a type a `Values` entry accepts.
+/// A value of a type a [`Values`] entry accepts, converted from `bool`, `i8` to `i64`, `u8` to
+/// `u32`, `f32`, `f64`, `&str` and `String` through `From`.
+///
+/// `u64`, `usize` and the 128-bit integers have no conversion, since not every value fits an
+/// `i64`; convert first, or write the number as text. `Debug` prints the variant alone.
 #[derive(Clone, PartialEq)]
 pub enum Scalar {
+    /// A boolean.
     Bool(bool),
+    /// An integer, read by any integer field it fits and by a float field.
     Integer(i64),
+    /// A float, read by an `f32` or `f64` field.
     Float(f64),
+    /// Text, read by a string field. Unlike a variable's value it is not parsed as a number or
+    /// boolean.
     String(String),
 }
 
@@ -502,6 +561,10 @@ impl From<String> for Scalar {
 }
 
 /// Values set in code, each at a dotted path: `Values::new().set("http.port", 8080)`.
+///
+/// Usually the last source, for what `main` decides itself: a port from a command-line flag, a
+/// value a test pins. Each value's origin is [`Origin::Explicit`] with the path as written.
+/// `Debug` prints the paths alone.
 #[derive(Clone, Default)]
 pub struct Values {
     entries: Vec<(String, Scalar)>,
@@ -516,10 +579,14 @@ impl fmt::Debug for Values {
 }
 
 impl Values {
+    /// No values.
     pub fn new() -> Self {
         Values { entries: Vec::new() }
     }
 
+    /// Sets `value` at the dotted `path`, making the tables on the way. A later `set` of the same
+    /// path replaces the earlier one. The path takes no `[n]` index: `hosts[0]` is a key of that
+    /// name, not an array element. An empty path sets nothing.
     pub fn set(mut self, path: impl Into<String>, value: impl Into<Scalar>) -> Self {
         self.entries.push((path.into(), value.into()));
         self

@@ -1,28 +1,7 @@
-//! What a server serving gateways needs from the hub (transports DESIGN §3.5): the gateway table
-//! it serves, the handshake decision for each upgrade request, and, through
-//! [`Switch::serve`](crate::Switch::serve), the connection driver. The hand-off on the HTTP
-//! server's port and `ulo-ws-hyper`'s standalone server both serve through it, so a server is the
-//! socket code around these three calls.
-//!
-//! ```ignore
-//! # // reason: a fragment of a server's lifecycle: it elides the HTTP head parsing and the upgraded I/O
-//! // `prepare`
-//! let table = GatewayTable::own_port("my_server::Server", &mounted, &defaults, &mut failures);
-//! // `bind`
-//! table.start().await?;
-//! table.bound_at(&addrs);
-//! // each upgrade request
-//! match table.handshake(head, peer).await {
-//!     Handshake::Switch(switch) => {
-//!         write(switch.response());
-//!         switch.serve(async move { upgraded_io.await });
-//!     }
-//!     Handshake::Refuse(refusal) => write(refusal.into_response()),
-//! }
-//! // `drain`, `close`
-//! table.drain(token).await;
-//! table.close().await;
-//! ```
+//! What a server serving gateways needs from the hub: the gateway table it serves, the handshake
+//! decision for each upgrade request, and, through [`Switch::serve`](crate::Switch::serve), the
+//! connection driver. The hand-off on the HTTP server's port and `ulo-ws-hyper`'s standalone
+//! server both serve through it, so a server is the socket code around these three calls.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -59,6 +38,23 @@ pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_mi
 /// The settings a gateway reads where its attribute leaves one unset: `WsModule`'s for the
 /// gateways on the HTTP server's port, a standalone server's for those on its own.
 ///
+/// Built from `GatewayDefaults::default()`, every setting unset, and the builder methods. A
+/// standalone server such as `ulo_ws_hyper::Server` takes them through builder methods of its
+/// own and hands them to [`GatewayTable::own_port`]; an application sets them there or on
+/// [`WsModule`](crate::WsModule), not here.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_ws::config::{Bound, Count};
+/// use ulo_ws::{GatewayDefaults, Origins};
+///
+/// let defaults = GatewayDefaults::default()
+///     .max_connections(Count::Max(10_000))
+///     .pong_timeout(Bound::After(Duration::from_secs(10)))
+///     .origins(Origins::from(["https://app.example"]));
+/// # let _ = defaults;
+/// ```
+///
 /// [`challenge`](Self::challenge) and [`shed_retry_after`](Self::shed_retry_after) are read by a
 /// table serving its own port, a standalone server's or a host's calling
 /// [`GatewayTable::handshake`]: on the HTTP server's port the handshake is answered with that
@@ -93,6 +89,7 @@ pub struct GatewayDefaults {
 pub struct MessagesRead(#[cfg(feature = "conformance-probe")] Arc<AtomicUsize>);
 
 impl MessagesRead {
+    /// The count so far.
     #[cfg(feature = "conformance-probe")]
     pub fn get(&self) -> usize {
         self.0.load(Ordering::Acquire)
@@ -197,20 +194,24 @@ impl GatewayDefaults {
         self
     }
 
-    /// Queued outbound messages per connection, over which the gateway's `overflow` applies.
+    /// Queued outbound messages per connection, over which the gateway's `overflow` applies:
+    /// 1,024 at `Count::Default`, none at `Count::Unlimited`. `Count::Max(0)` is refused in
+    /// `prepare`.
     pub fn max_outbound(mut self, messages: Count) -> Self {
         self.max_outbound = messages;
         self
     }
 
     /// The keep-alive Ping's period: 30 seconds at `Bound::Default`; `Bound::Unbounded` sends none.
+    /// `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn ping_interval(mut self, interval: Bound) -> Self {
         self.ping_interval = interval;
         self
     }
 
-    /// How long a Pong may take before the connection ends as `Lost`: 30 seconds at
-    /// `Bound::Default`.
+    /// How long a Pong may take before the connection ends as `Lost`, and how long the client's
+    /// Close may take after the server's: 30 seconds at `Bound::Default`, no limit at
+    /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.pong_timeout = timeout;
         self
@@ -243,9 +244,37 @@ impl GatewayDefaults {
 }
 
 /// The gateways one server serves, with the application's rooms, its runtime, and the
-/// connections the server has open. Cheap to clone; every clone is the same table. Its last clone
-/// dropped without [`close`](Self::close), as a server's is when its app drops unclosed, aborts the
-/// connections it upgraded.
+/// connections the server has open: what a server of its own calls to serve gateways. An
+/// application never handles one.
+///
+/// A server builds it in `prepare` with [`own_port`](Self::own_port), calls
+/// [`start`](Self::start) and [`bound_at`](Self::bound_at) in `bind`,
+/// [`handshake`](Self::handshake) for each upgrade request, and [`drain`](Self::drain) and
+/// [`close`](Self::close) as the app shuts down:
+///
+/// ```ignore
+/// # // reason: a fragment of a server's lifecycle; it elides head parsing and the upgraded I/O
+/// // `prepare`
+/// let table = GatewayTable::own_port("my_server::Server", &mounted, &defaults, &mut failures);
+/// // `bind`
+/// table.start().await?;
+/// table.bound_at(&addrs);
+/// // each upgrade request
+/// match table.handshake(head, peer).await {
+///     Handshake::Switch(switch) => {
+///         write(switch.response());
+///         switch.serve(async move { upgraded_io.await });
+///     }
+///     Handshake::Refuse(refusal) => write(refusal.into_response()),
+/// }
+/// // `drain`, `close`
+/// table.drain(token).await;
+/// table.close().await;
+/// ```
+///
+/// Cheap to clone; every clone is the same table. Its last clone dropped without
+/// [`close`](Self::close), as a server's is when its app drops unclosed, aborts the connections
+/// it upgraded.
 #[derive(Clone)]
 pub struct GatewayTable {
     inner: Arc<Inner>,

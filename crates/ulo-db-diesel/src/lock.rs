@@ -35,6 +35,11 @@ pub(crate) mod postgres {
 
     /// `lock_timeout` holds the wait to `bound` on the server as well, so a session `ulo-db` gives
     /// up on at its bound stops waiting rather than taking the lock after the start has failed.
+    ///
+    /// The server's expiry (SQLSTATE 55P03) arrives as a bare `DatabaseError` whose SQLSTATE
+    /// diesel-async drops, not as `ulo_db::LockTimedOut`, and `lock_error` leaves it retryable.
+    /// `ulo-db`'s own clock for the same bound starts before this connection is made, so under
+    /// `StoreModule` it expires first and the start reports the lock wait.
     pub(crate) async fn lock(pool: PgPool, bound: Duration) -> Result<DieselLock, BoxError> {
         let mut conn = pool.manager().create().await?;
         let millis = bound.as_millis().clamp(1, i32::MAX as u128);

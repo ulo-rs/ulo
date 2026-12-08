@@ -1,5 +1,5 @@
 //! A server's link dropped without `close`, as it is when its app drops before the close step,
-//! releases its socket (F428): the address can be bound again. No datagram is sent: one the
+//! releases its socket: the address can be bound again. No datagram is sent: one the
 //! receive loop reads after the inbound stream's drop ends that loop, which would release the
 //! socket whether or not the drop reached the loop.
 //!

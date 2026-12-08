@@ -1,7 +1,7 @@
 //! The `@ Qualifier` slot of `#[module]`: `Type @ Q` and `expr @ Q` in `providers`, `Type @ Q` and
 //! `reexport Type @ Q` in `exports`. Each test wires and connects the module the attribute wrote
 //! and reads the bindings back by key, so a qualifier lowered to the wrong call fails by the key
-//! it bound. Capability 5 (qualified bindings of one type are told apart), through the attribute.
+//! it bound, so qualified bindings of one type are told apart through the attribute.
 
 use std::sync::Arc;
 

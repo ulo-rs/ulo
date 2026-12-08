@@ -1,4 +1,4 @@
-//! CORS, following the Fetch specification's CORS protocol (transports DESIGN §3.4).
+//! CORS, following the Fetch specification's CORS protocol.
 
 use std::error::Error;
 use std::fmt;
@@ -21,7 +21,11 @@ use crate::response::Response;
 /// .allow_origin("https://app.example").allow_credentials(true))`.
 ///
 /// A preflight, `OPTIONS` with `Access-Control-Request-Method`, is answered with 204 and the
-/// `Access-Control-Allow-*` headers without reaching routing. Every response it passes gets
+/// `Access-Control-Allow-*` headers. An unscoped `Cors` (`apply_value`, `apply`) answers it before
+/// routing; a scoped one (`apply_for`) runs after routing, for a path its patterns match. Without
+/// a `Cors` that runs for its path, a preflight is answered as any `OPTIONS`, 204 with `Allow` and
+/// no CORS headers on a route's path, which a browser takes as a failed preflight. Every response
+/// it passes gets
 /// `Vary: Origin`. It never sends `*` together with credentials: the specification forbids the
 /// combination, so `prepare` refuses a `Cors` allowing any origin with credentials.
 ///
@@ -101,6 +105,9 @@ impl Cors {
         self
     }
 
+    /// The request headers a preflight allows, as `Access-Control-Allow-Headers`; a later call
+    /// replaces the list, and [`allow_any_header`](Self::allow_any_header) replaces it too. Unset,
+    /// the header is omitted and a browser sends only CORS-safelisted headers.
     pub fn allow_headers(mut self, headers: impl IntoIterator<Item = HeaderName>) -> Self {
         let list: Vec<HeaderName> = headers.into_iter().collect();
         self.headers = AllowHeaders::List(list);
@@ -113,11 +120,17 @@ impl Cors {
         self
     }
 
+    /// Response headers a cross-origin page may read, as `Access-Control-Expose-Headers` on every
+    /// non-preflight response to an allowed origin; repeatable, each call adding to the list.
     pub fn expose_headers(mut self, headers: impl IntoIterator<Item = HeaderName>) -> Self {
         self.expose.extend(headers);
         self
     }
 
+    /// Whether a cross-origin request may carry cookies and credentials: `true` adds
+    /// `Access-Control-Allow-Credentials: true` to every answer to an allowed origin, the
+    /// preflight's included. Off by default; refused in `prepare` beside
+    /// [`allow_any_origin`](Self::allow_any_origin).
     pub fn allow_credentials(mut self, allow: bool) -> Self {
         self.credentials = allow;
         self

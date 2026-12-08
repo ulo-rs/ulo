@@ -1,6 +1,6 @@
 //! One reply metadata entry, checked where it is built: its key against the gRPC over HTTP/2 key
 //! grammar and the names the protocol reserves, and its value's form against the key's `-bin`
-//! suffix (transports DESIGN §6.2).
+//! suffix.
 
 use std::error::Error;
 use std::fmt;
@@ -60,7 +60,14 @@ enum Form {
 }
 
 impl MetadataEntry {
-    /// An ASCII entry: `key` must not end `-bin`, and `value` is printable ASCII.
+    /// An ASCII entry: `key` must not end `-bin`, and `value` is printable ASCII, empty allowed.
+    /// `key` is lowercased.
+    ///
+    /// # Errors
+    ///
+    /// [`MetadataError::InvalidKey`] for a key off the grammar, [`MetadataError::Reserved`] for a
+    /// reserved one, [`MetadataError::AsciiUnderBinaryKey`] for a key ending `-bin`, and
+    /// [`MetadataError::InvalidAscii`] for a value holding a byte outside `0x20` to `0x7E`.
     pub fn ascii(key: &str, value: &str) -> Result<MetadataEntry, MetadataError> {
         let name = checked_key(key)?;
         if name.ends_with("-bin") {
@@ -74,7 +81,13 @@ impl MetadataEntry {
         Ok(MetadataEntry { form: Form::Ascii(key, value) })
     }
 
-    /// A binary entry: `key` must end `-bin`, and `value` is any bytes.
+    /// A binary entry: `key` must end `-bin`, and `value` is any bytes, sent base64-encoded and
+    /// read back by the peer as the bytes. `key` is lowercased.
+    ///
+    /// # Errors
+    ///
+    /// [`MetadataError::InvalidKey`] for a key off the grammar, [`MetadataError::Reserved`] for a
+    /// reserved one, and [`MetadataError::BinaryUnderAsciiKey`] for a key not ending `-bin`.
     pub fn binary(key: &str, value: impl Into<Vec<u8>>) -> Result<MetadataEntry, MetadataError> {
         let name = checked_key(key)?;
         if !name.ends_with("-bin") {
@@ -119,28 +132,45 @@ fn checked_key(key: &str) -> Result<String, MetadataError> {
     Ok(name)
 }
 
-/// Why a [`MetadataEntry`] was refused. Each variant names the key, lowercased once it is on the
-/// grammar.
+/// Why a [`MetadataEntry`] was refused, or why a [`Response`](crate::Response) built with
+/// [`metadata`](crate::Response::metadata) or [`trailer`](crate::Response::trailer) fails as a
+/// reply. Each variant names the key, lowercased once it is on the grammar. `Display` says what to
+/// write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MetadataError {
     /// The key is empty or holds a character outside `0`-`9`, `a`-`z`, `_`, `-` and `.`.
     #[non_exhaustive]
-    InvalidKey { key: String },
+    InvalidKey {
+        /// The key as written.
+        key: String,
+    },
     /// The key begins `grpc-`, is `te`, `content-type` or `content-length`, or is a
     /// connection-specific name HTTP/2 forbids: `connection`, `keep-alive`, `proxy-connection`,
     /// `transfer-encoding` or `upgrade`.
     #[non_exhaustive]
-    Reserved { key: String },
+    Reserved {
+        /// The key, lowercased.
+        key: String,
+    },
     /// An ASCII value under a key ending `-bin`, which carries bytes.
     #[non_exhaustive]
-    AsciiUnderBinaryKey { key: String },
+    AsciiUnderBinaryKey {
+        /// The key, lowercased.
+        key: String,
+    },
     /// A binary value under a key not ending `-bin`, which carries ASCII.
     #[non_exhaustive]
-    BinaryUnderAsciiKey { key: String },
+    BinaryUnderAsciiKey {
+        /// The key, lowercased.
+        key: String,
+    },
     /// An ASCII value holding a byte outside `0x20` to `0x7E`.
     #[non_exhaustive]
-    InvalidAscii { key: String },
+    InvalidAscii {
+        /// The key, lowercased.
+        key: String,
+    },
 }
 
 const _: () = assert!(size_of::<MetadataError>() < 128, "clippy's `result_large_err` fires at 128 bytes");

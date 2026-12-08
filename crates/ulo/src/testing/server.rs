@@ -17,6 +17,35 @@ use crate::{BoundAddr, Servers};
 /// drop; on an executor nothing runs again, as a smol `Executor` after its `block_on` returns, the
 /// task is never dropped and the listener stays bound for the rest of the process. A test that
 /// checks the port, or that runs on smol, ends with `close`.
+///
+/// ```
+/// use ulo::testing::{TestApp, TestServer};
+/// use ulo::{controller, handlers, module};
+/// use ulo_runtime_tokio::Tokio;
+///
+/// #[controller]
+/// pub struct HelloController;
+///
+/// #[handlers]
+/// impl HelloController {
+///     #[ulo_http::get("/")]
+///     fn hello(&self) -> &'static str {
+///         "hello"
+///     }
+/// }
+///
+/// #[module(controllers = [HelloController])]
+/// pub struct AppModule;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let app = TestApp::of(AppModule).runtime(Tokio::current());
+/// let server = TestServer::start_on(app, ulo_http_hyper::Server::new("127.0.0.1:0")).await.unwrap();
+/// assert!(server.url("/").starts_with("http://127.0.0.1:"));
+/// // A client of the test's choice requests `server.url("/")` here.
+/// server.close().await.unwrap();
+/// # }
+/// ```
 pub struct TestServer {
     addresses: Vec<BoundAddr>,
     handle: AppHandle,
@@ -26,8 +55,16 @@ pub struct TestServer {
 impl TestServer {
     /// Wires and connects `app`, binds `servers` and serves them in a task of the app's runtime.
     /// `servers` is one server or a tuple, as `ulo_runtime_tokio::run` takes them. `app` carries
-    /// the runtime, as `TestApp::runtime` sets it: one without a runtime is refused by `listen`,
-    /// `StartupError::Bind` carrying `RuntimeMissing`.
+    /// the runtime, as [`TestApp::runtime`] sets it.
+    ///
+    /// `app` is a `TestApp<Settled>`: after an `override_*` call, scope the override with
+    /// [`in_module`](TestApp::in_module) or [`everywhere`](TestApp::everywhere), or settle it
+    /// unscoped with any later builder call, such as [`runtime`](TestApp::runtime).
+    ///
+    /// # Errors
+    ///
+    /// What `wire`, `connect`, `bind` and `listen` report; an app without a runtime is refused by
+    /// `listen` as `StartupError::Bind` carrying [`RuntimeMissing`](crate::RuntimeMissing).
     pub async fn start_on(app: TestApp, servers: impl Servers) -> Result<TestServer, StartupError> {
         let bound = servers.bind_to(app.connect().await?).listen().await?;
         let addresses = bound.addresses();
@@ -60,12 +97,18 @@ impl TestServer {
         format!("http://{}{slash}{path}", self.addr())
     }
 
+    /// A handle to the serving app, for what a test reads from it or to close it early.
     pub fn handle(&self) -> &AppHandle {
         &self.handle
     }
 
     /// Closes the app under the signal `test`, waits for the serving task to end and returns the
-    /// shutdown `serve` reported. The port is released when this returns.
+    /// shutdown `serve` reported. The port is released when this returns. When the app was
+    /// already closed through [`handle`](Self::handle), it answers that close's shutdown.
+    ///
+    /// # Errors
+    ///
+    /// The [`ShutdownError`] the shutdown reported.
     ///
     /// # Panics
     ///

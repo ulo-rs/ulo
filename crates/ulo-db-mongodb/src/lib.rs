@@ -1,49 +1,91 @@
-//! The MongoDB store for `ulo-db` (integrations DESIGN §4.6): `mongodb::Client`, bound bare.
+//! The MongoDB store for ulo: [`Mongo`] as a [`Store`](ulo_db::Store) binding
+//! `mongodb::Client` bare, so a provider takes `Dep<mongodb::Client>` and uses the driver
+//! directly. The connect, retry, close and health policy is `ulo-db`'s, and [`MongoModule`] is
+//! its [`StoreModule`](ulo_db::StoreModule).
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-config = "=0.1.0-alpha.3"
+//! ulo-db-mongodb = "=0.1.0-alpha.3"
+//! mongodb = "3"
+//! ```
+//!
+//! ```
+//! use mongodb::Client;
+//! use mongodb::bson::Document;
+//! use ulo::{Dep, Module, ModuleDef, ModuleIdentity, injectable};
+//! use ulo_config::Config;
+//! use ulo_db_mongodb::MongoModule;
+//!
+//! #[injectable]
+//! pub struct Events {
+//!     client: Dep<Client>,
+//! }
+//!
+//! impl Events {
+//!     pub async fn record(&self, event: Document) -> mongodb::error::Result<()> {
+//!         let events = self.client.database("app").collection::<Document>("events");
+//!         events.insert_one(event).await.map(drop)
+//!     }
+//! }
+//!
+//! pub struct Root {
+//!     config: Config,
+//! }
+//!
+//! impl Module for Root {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         // The section `mongo` holds `uri` and, optionally, `max_pool_size`,
+//!         // `min_pool_size` and `app_name`: `MongoOptions`.
+//!         m.import(MongoModule::from_config(&self.config, "mongo"));
+//!         m.provide::<Events>();
+//!     }
+//! }
+//! ```
 //!
 //! The crate is tokio-bound: the driver supports tokio alone in 3.x, so the app runs on
 //! `ulo-runtime-tokio`.
 //!
-//! ```
-//! # use ulo_db_mongodb::MongoModule;
-//! # fn f(m: &mut ulo::ModuleDef<'_>, config: &ulo_config::Config) {
-//! m.import(MongoModule::from_config(&config, "mongo"));
-//! # }
-//! ```
+//! # Connecting
 //!
 //! Whether `create` connects is decided by the URI. `Client::with_options` connects nothing, but
 //! `ClientOptions::parse` resolves a `mongodb+srv` URL's DNS inside `create`:
 //!
 //! | URI | `create` | Start | `.lazy()` |
 //! | --- | --- | --- | --- |
-//! | `mongodb://` | resolves nothing | `.ready(ping)` retries under `connect_within` | offered |
+//! | `mongodb://` | resolves nothing | the ping retries under `connect_within` | offered |
 //! | `mongodb+srv://` | resolves DNS, retried by `ulo-db`'s loop under `connect_within` | one confirming ping after the loop | refused at registration, naming the scheme |
 //!
 //! The store has no `.migrate(..)`: MongoDB has no migrator.
 //!
 //! MongoDB has no unknown-database error, since it creates a database on first write. A database
-//! named in the URL with no `authSource` becomes the authentication source and fails as
+//! named in the URI with no `authSource` becomes the authentication source and fails as
 //! `Authentication`.
 //!
 //! # Authenticated deployments
 //!
 //! The driver derives a SCRAM key on the thread that polls the connect, and the store leaves it
-//! there. The stall scenario (`connecting_does_not_stall_the_thread`, a one-thread runtime held to
-//! 50 ms) runs against a server without authentication, since the driver's debug build spends about
-//! 80 ms on that derivation. Measured against a Mongo 5.0.6 server with a root user and `--auth`,
-//! over ten runs of the scenario with a 5 ms ticker, the longest gap between two ticks was:
+//! there. In a release build that holds the thread for single milliseconds. In a debug build it
+//! holds it for about 80 ms, so an application on a one-thread runtime in debug with
+//! authentication sees a stall of that length per connect: the driver's cost, not the store's.
 //!
-//! | Build | Min | Median | Max |
-//! | --- | --- | --- | --- |
-//! | release | 6.4 ms | 7.1 ms | 9.3 ms |
-//! | debug | 75.7 ms | 78.0 ms | 87.2 ms |
+//! # TLS
 //!
-//! A release build stays far inside the bound, so the connect stays on the polling thread. A debug
-//! build exceeds it: an application that runs a one-thread runtime in debug with authentication
-//! sees a stall of about 80 ms per connect, the driver's cost and not the store's.
-//!
-//! # TLS coverage
-//!
-//! No test exercises a TLS connection to MongoDB. The suite runs against a container without TLS.
+//! TLS is the driver's, set in the URI (`tls=true`, `tlsCAFile`). A TLS configuration the driver
+//! refuses is `Permanent`. No test exercises a TLS connection to MongoDB.
+
+// The SCRAM figures: against a Mongo 5.0.6 server with a root user and `--auth`, over ten runs of
+// the stall scenario (`connecting_does_not_stall_the_thread`, one-thread runtime, 5 ms ticker),
+// the longest tick gap was 6.4 / 7.1 / 9.3 ms (min / median / max) in release and
+// 75.7 / 78.0 / 87.2 ms in debug. The scenario itself runs without authentication, since the debug
+// figure passes its 50 ms bound.
+
+#![warn(missing_docs)]
 
 mod options;
 mod store;
@@ -51,5 +93,8 @@ mod store;
 pub use options::MongoOptions;
 pub use store::Mongo;
 
-/// `StoreModule` for this crate's store.
+/// The store module for [`Mongo`].
+///
+/// A name for [`ulo_db::StoreModule`], whose page documents the builder: `from_config`,
+/// `from_options`, `connect_within`, `retries`, `backoff`, `lazy` and `without_health_check`.
 pub type MongoModule = ulo_db::StoreModule<Mongo>;

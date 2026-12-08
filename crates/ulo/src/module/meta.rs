@@ -7,12 +7,46 @@ use crate::dependency::Dependencies;
 /// Typed per-module metadata that a transport reads, written through
 /// [`ModuleDef::meta`](crate::ModuleDef::meta). `ulo-http` stores its route middleware this way.
 ///
-/// The module's first write builds the value, `m.meta::<T>()` from `Default` and
-/// `m.meta_with(init)` from `init`, and every write configures it in place. The dependencies it
-/// declares, such as the middleware types it resolves, are checked by the wiring pass against the
-/// module's visibility. A lazily loaded module that writes any metadata is refused with
-/// `LoadRefusal::Middleware`: transports read it when they bind.
+/// A transport crate implements it on its configuration type, and an application writes the
+/// value through `m.meta::<T>()`. The module's first write builds the value,
+/// `m.meta::<T>()` from `Default` and `m.meta_with(init)` from `init`, and every write configures
+/// it in place. The transport reads the value back through
+/// [`ModuleRef::meta`](crate::ModuleRef::meta) or the module a handler belongs to.
+///
+/// A lazily loaded module that writes any metadata is refused with `LoadRefusal::Middleware`:
+/// transports read it when they bind.
+///
+/// ```
+/// use ulo::{Dep, Dependencies, Meta};
+/// # struct RequestLogger;
+///
+/// #[derive(Default)]
+/// struct Middleware {
+///     names: Vec<&'static str>,
+///     declare: Vec<fn(&mut Dependencies)>,
+/// }
+///
+/// impl Middleware {
+///     fn apply_logger(&mut self) -> &mut Self {
+///         self.names.push("logger");
+///         self.declare.push(|d| { d.add::<Dep<RequestLogger>>(); });
+///         self
+///     }
+/// }
+///
+/// impl Meta for Middleware {
+///     fn dependencies(&self, d: &mut Dependencies) {
+///         for declare in &self.declare {
+///             declare(d);
+///         }
+///     }
+/// }
+/// ```
 pub trait Meta: Send + Sync + 'static {
+    /// Declares the bindings the value resolves later, such as the middleware types it names.
+    /// `wire()` checks each against the visibility of the module that wrote the value, and
+    /// refuses one that reads execution data, since the value is read outside any execution.
+    /// Called once, at `wire()`, on the value as the module left it. Declares nothing by default.
     fn dependencies(&self, _d: &mut Dependencies) {}
 }
 

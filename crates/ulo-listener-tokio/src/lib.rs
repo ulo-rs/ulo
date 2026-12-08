@@ -1,12 +1,23 @@
-//! The tokio listener for `ulo`'s hyper servers (transports DESIGN §3.7): `ulo-server-hyper`'s
-//! [`Listener`] over tokio's sockets, with `tokio-rustls` for TLS and hyper-util's `TokioIo` for
-//! hyper's I/O traits. The listener the HTTP backend, the standalone WebSocket server and the gRPC
-//! server use on tokio, and their default.
+//! The tokio listener for `ulo`'s hyper servers: `ulo-server-hyper`'s [`Listener`] over tokio's
+//! sockets, with `tokio-rustls` for TLS and hyper-util's `TokioIo` for hyper's I/O traits. The
+//! listener the HTTP backend, the standalone WebSocket server and the gRPC server use on tokio, and
+//! their default: `ulo_http_hyper::Server` is the hyper backend on [`TokioListener`]. An application
+//! names it only to spell a server out, `ServerOn::<TokioListener>`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-http-hyper = "=0.1.0-alpha.3"
+//! ulo-listener-tokio = "=0.1.0-alpha.3"
+//! ```
+//!
+//! No cargo features.
 //!
 //! ```
 //! # async fn f(app: ulo::App<ulo::Connected>) -> Result<(), Box<dyn std::error::Error>> {
-//! // `ulo_http_hyper::Server` is the hyper backend on this listener.
-//! let app = app.bind(ulo_http_hyper::Server::new("0.0.0.0:8080")).listen().await?;
+//! // The same server as `ulo_http_hyper::Server::new("0.0.0.0:8080")`, spelled out.
+//! let server = ulo_http_hyper::ServerOn::<ulo_listener_tokio::TokioListener>::new("0.0.0.0:8080");
+//! let app = app.bind(server).listen().await?;
 //! # let _ = app; Ok(())
 //! # }
 //! ```
@@ -15,6 +26,24 @@
 //! behave as on every other listener. Adopting needs a tokio runtime current: an app whose
 //! runtime is `ulo_runtime_tokio::Tokio` binds its servers inside one, and any other app's `bind` is
 //! refused naming the listener.
+//!
+//! # Supported
+//!
+//! - Plain TCP and TLS through `tokio-rustls`, on the rustls configuration `ulo_net::Tls` loads.
+//! - The sockets `ulo-net` binds or inherits, port 0 and socket activation included.
+//! - The TLS session's ALPN protocol, SNI name and verified client certificates, reported to the
+//!   server through `ulo_server_hyper::tls_info`.
+//!
+//! # Not supported
+//!
+//! - A `listen` awaited on a thread with no tokio runtime current, which is where an app on another
+//!   runtime binds: the bind fails, since tokio's sockets register with the current runtime's
+//!   reactor. A smol app uses `ulo-listener-smol`.
+//! - A tokio runtime built without `enable_io`: adopting a socket panics inside tokio, at the
+//!   app's `listen`, rather than failing the bind.
+//! - Unix domain sockets.
+
+#![warn(missing_docs)]
 
 use std::io;
 use std::pin::Pin;
@@ -31,6 +60,15 @@ use ulo_net::BoundListener;
 use ulo_net::rustls::ServerConfig;
 
 /// One socket adopted into tokio's reactor, with its TLS acceptor when the server has TLS.
+///
+/// [`Listener::adopt`] fails with an `io::Error` naming the endpoint when no tokio runtime is
+/// current on the calling thread. The TLS handshake runs on the connection's task, not in
+/// [`Listener::accept`].
+///
+/// # Panics
+///
+/// [`Listener::adopt`] panics, as `tokio::net::TcpListener::from_std` does, when the current tokio
+/// runtime was built without `enable_io`.
 pub struct TokioListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
@@ -65,7 +103,8 @@ impl Listener for TokioListener {
     }
 }
 
-/// An accepted connection on tokio's I/O traits, plain or after its TLS handshake.
+/// An accepted connection on tokio's I/O traits, plain or after its TLS handshake. A server reaches
+/// it through `Io::get_ref` and `TokioIo::inner`.
 pub struct TokioStream(Inner);
 
 enum Inner {

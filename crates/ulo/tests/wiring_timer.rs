@@ -1,9 +1,9 @@
-//! Section 10.1 step 6, the environment: a `Timer` wherever a wait is written (section 3.9), and
-//! no zero bound on any item `resolve_bound` resolves.
+//! The environment pass of `wire()`: a `Timer` is required wherever a wait is written, and no item
+//! may resolve to a zero bound.
 //!
-//! Capabilities pinned: 42 (readiness bounds and backoff need a clock), 44 (reported by `wire()`
-//! at the call that wrote the wait: `.timeout(..)`, `.attempt_timeout(..)` or `.backoff(..)`, and
-//! the registration for a trait const), 45. `Default` and `Unbounded` need no clock.
+//! A missing clock is reported by `wire()` at the call that wrote the wait: `.timeout(..)`,
+//! `.attempt_timeout(..)` or `.backoff(..)`, and at the registration for a trait const. Readiness
+//! bounds and backoff need a clock; `Default` and `Unbounded` need none.
 
 #[macro_use]
 mod common;

@@ -1,4 +1,4 @@
-//! `#[module(..)]`: a `Module` impl whose `register` calls the value API (§4, §8.1).
+//! `#[module(..)]`: a `Module` impl whose `register` calls the value API.
 //!
 //! A unit struct is identified by type (`ModuleIdentity::of_type::<Self>()`); a struct with
 //! fields is a configured module, identified by value (`ModuleIdentity::of_value(self)`, which

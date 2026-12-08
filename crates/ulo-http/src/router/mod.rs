@@ -1,4 +1,4 @@
-//! The router every backend shares (transports DESIGN §3.2). Built in `prepare`; a duplicate
+//! The router every backend shares. Built in `prepare`; a duplicate
 //! route, or two patterns that differ only in a parameter's name at one position, is a
 //! `StartupError::Configure` naming both handlers, and a route whose static segment holds a `\`,
 //! raw or as `%5C`, one naming its handler, since a request path holding one never reaches
@@ -9,7 +9,9 @@
 //! answers is 405 with `Allow`, which RFC 9110 requires; `GET` and `HEAD`, which every
 //! general-purpose server supports (§9.1), are 405 there too. `HEAD` is answered from the `GET`
 //! handler with the body omitted unless a `HEAD` handler exists. `OPTIONS` without a handler
-//! answers 204 with `Allow`; a CORS preflight never reaches routing.
+//! answers 204 with `Allow` and no CORS headers. A preflight an unscoped `Cors` entry answers
+//! never reaches routing; under a scoped `Cors` entry the preflight is routed first, as this
+//! `Options` miss, and the entry answers it in place of the 204.
 
 pub(crate) mod pattern;
 

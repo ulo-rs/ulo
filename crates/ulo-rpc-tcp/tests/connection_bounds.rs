@@ -1,5 +1,5 @@
-//! Q34-43 and Q34-52 through the link's own settings: an idle connection is sent `goaway` and
-//! closed once `idle_timeout` passes on the app's clock, and the bounds a server cannot honour are
+//! A server connection's bounds through the link's own settings: an idle connection is sent
+//! `goaway` and closed once `idle_timeout` passes on the app's clock, and the bounds a server cannot honour are
 //! refused before it binds. The scenarios on a stepped executor live in `ulo-rpc-tcp-core`'s
 //! `flow_tests`; these hold that the tokio link carries the settings to it.
 

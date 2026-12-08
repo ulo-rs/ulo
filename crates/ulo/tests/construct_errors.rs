@@ -1,12 +1,12 @@
-//! How a construction fails during `connect` (section 3.4, 3.9, 10.2).
+//! How a construction fails during `connect`.
 //!
-//! Capabilities pinned: 15 and 45 for the shapes `injection.rs` and `bindings.rs` leave to this
-//! file (`Panicked`, `TimedOut`, the redaction of a constructor's error), and the rule of section
-//! 9.2 that a failed `connect` runs no hook of what the walk had built. A constructor that returns
-//! `Err` is `Errored` and is in `injection.rs` and `bindings.rs`.
+//! Pinned here: the `Panicked` and `TimedOut` reasons, the redaction of a constructor's error, and
+//! that a constructor's failure stops the walk, with no init hook run and no destroy or shutdown
+//! hook of a binding that was built but never initialized. A constructor that returns `Err` is
+//! `Errored` and is in `injection.rs` and `bindings.rs`.
 //!
-//! Timeouts run on `Frozen`, whose every sleep ends at once, so a pending constructor is
-//! abandoned in the poll that starts it.
+//! Timeouts run on `Frozen`, whose every sleep ends at once, so a pending constructor is abandoned
+//! in the poll that starts it.
 
 #[macro_use]
 mod common;
@@ -140,7 +140,8 @@ async fn a_secret_in_a_constructors_error_is_redacted_and_the_original_stays_rea
     assert!(source.downcast_ref::<Boom>().is_some_and(|b| b.0.contains(SECRET)), "the original is handed over by type");
 }
 
-/// `m.value(Secret<String>)` registers the text it binds (§9.3), with no `m.secret(..)` beside it.
+/// `m.value(Secret<String>)` registers the text it binds for redaction, with no `m.secret(..)`
+/// beside it.
 #[tokio::test]
 async fn a_secret_bound_by_value_is_redacted_in_a_constructors_error() {
     const SECRET: &str = "v4lue-bound-secret";
@@ -186,7 +187,7 @@ impl std::fmt::Display for Token {
 }
 
 /// `m.value` registers `Secret<String>` and `Secret<&'static str>` alone; any other `Secret<T>`
-/// bound by value stays visible in a report until `m.secret(&s)` registers it (section 9.3).
+/// bound by value stays visible in a report until `m.secret(&s)` registers it.
 #[tokio::test]
 async fn a_secret_of_another_type_is_visible_in_a_report_without_m_secret() {
     const SECRET: &str = "custom-display-secret";

@@ -18,13 +18,44 @@ use ulo_net::BoundListener;
 use ulo_net::rustls::{ServerConfig, ServerConnection};
 
 /// Where a [`Serve`](crate::Serve)'s connections come from: one bound socket adopted into a
-/// runtime's reactor, with that runtime's TLS stack. `ulo-listener-tokio` implements it over tokio's
+/// runtime's reactor, with that runtime's TLS stack. Implemented by a runtime crate; a server is
+/// generic over it, and [`Serve`](crate::Serve) calls both methods. `ulo-listener-tokio` implements it over tokio's
 /// sockets and `tokio-rustls`, `ulo-listener-smol` over `async-net` and `futures-rustls`; which one a
 /// server is built with is the runtime it serves on.
 ///
 /// Everything else a server does is the accept loop's, the same on every runtime: one task per
 /// connection spawned through the app's `Runtime`, the handshake timeout timed by its `Timer`,
 /// the per-connection count, the drain and the close.
+///
+/// A plain-TCP listener over `async-net`:
+///
+/// ```
+/// use std::io;
+/// use std::sync::Arc;
+///
+/// use ulo_net::BoundListener;
+/// use ulo_net::rustls::ServerConfig;
+/// use ulo_server_hyper::{FuturesIo, Incoming, Listener};
+///
+/// struct PlainListener(async_net::TcpListener);
+///
+/// impl Listener for PlainListener {
+///     type Io = FuturesIo<async_net::TcpStream>;
+///
+///     fn adopt(listener: BoundListener, tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
+///         if tls.is_some() {
+///             return Err(io::Error::other("this listener serves no TLS"));
+///         }
+///         Ok(PlainListener(async_net::TcpListener::try_from(listener.into_std())?))
+///     }
+///
+///     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
+///         let (stream, peer) = self.0.accept().await?;
+///         let local = stream.local_addr().ok();
+///         Ok(Incoming::plain(FuturesIo::new(stream), peer, local))
+///     }
+/// }
+/// ```
 pub trait Listener: Sized + Send + Sync + 'static {
     /// One connection's I/O as hyper reads and writes it, after the TLS handshake where the
     /// listener has TLS.
@@ -66,6 +97,7 @@ impl<T: Send + 'static> Incoming<T> {
         Incoming { peer, local, handshake: Box::pin(handshake) }
     }
 
+    /// The peer's address, as the accept reported it.
     pub fn peer(&self) -> SocketAddr {
         self.peer
     }
@@ -95,9 +127,8 @@ pub fn tls_info(session: &ServerConnection) -> TlsInfo {
 ///
 /// A test reads it to know the server has begun a request before acting on it, the drain above
 /// all. A listener closed at the drain resets a connection still in its backlog, and hyper's
-/// graceful shutdown closes a connection it has read nothing from as idle (`hyper-1.11.1`,
-/// `proto/h1/dispatch.rs:91-100`), so a connection sent half a request is shown in progress only
-/// once the server has read some of it.
+/// graceful shutdown closes an HTTP/1.1 connection it has read nothing from as idle, so a
+/// connection sent half a request is shown in progress only once the server has read some of it.
 #[derive(Clone, Debug, Default)]
 pub struct ReadCount(Arc<AtomicUsize>);
 
@@ -109,7 +140,8 @@ impl ReadCount {
 }
 
 /// The most a connection's first counted read takes: hyper's initial read buffer, 8 KiB
-/// (`hyper-1.11.1`, `proto/h1/io.rs:15`).
+/// (`hyper-1.11.1`, `proto/h1/io.rs:15`). A larger value costs stack on every first read; a
+/// smaller one splits hyper's first read in two.
 const FIRST_READ: usize = 8 * 1024;
 
 /// An accepted connection's I/O, as hyper's I/O traits, counted into the server's [`ReadCount`] at

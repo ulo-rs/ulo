@@ -1,4 +1,4 @@
-//! Shutdown: one event per app, three triggers, one outcome for every receiver (§9.5). The
+//! Shutdown: one event per app, three triggers, one outcome for every receiver. The
 //! triggers are `serve`'s signal, a `close`, and a transport's `serve` ending while the app runs,
 //! which `serve` reports as the outcome's first failure, `ShutdownFailure::Serve`.
 //!
@@ -375,10 +375,10 @@ async fn run_shutdown_hook(
     Some(ShutdownFailure::Hook { hook: hook.kind, key: owner_key(graph, owner), reason: Box::new(reason) })
 }
 
-/// The partial teardown of a connect walk that failed (§9.2): the `OnModuleDestroy` hooks of
+/// The partial teardown of a connect walk that failed: the `OnModuleDestroy` hooks of
 /// `initialized`, the owners that had initialized, given in startup order and run in its exact
 /// reverse, each under its own bound and the whole under a `shutdown_timeout` cap starting now, as at
-/// close (§9.5). Every hook is attempted; what they record is returned in the order they ran.
+/// close. Every hook is attempted; what they record is returned in the order they ran.
 pub(crate) async fn tear_down(shared: &Arc<AppShared>, initialized: &[HookOwner]) -> Vec<ShutdownFailure> {
     let graph = shared.graph();
     let timer = shared.config.timer.as_deref();
@@ -418,7 +418,7 @@ pub(crate) async fn drain(shared: &Arc<AppShared>, progress: &mut Progress) -> (
     let mut settled = pin!(settled);
     match (progress.drain_end.unwrap_or(DrainEnd::Now), timer) {
         (DrainEnd::Open, _) => settled.await,
-        // The window's end only ends the wait, so it runs on `sleep` (§3.9): a runtime that has shut
+        // The window's end only ends the wait, so it runs on `sleep`: a runtime that has shut
         // down ends it at once.
         (DrainEnd::At(at), Some(timer)) if !at.saturating_duration_since(timer.now()).is_zero() => {
             let mut window = timer.sleep(at.saturating_duration_since(timer.now()));

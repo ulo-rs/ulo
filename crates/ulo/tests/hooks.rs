@@ -1,15 +1,14 @@
-//! Lifecycle hooks (section 9.1, 9.2) at run time.
+//! Lifecycle hooks at run time.
 //!
-//! Capabilities pinned: 39 (async hooks: module init then application bootstrap, either can fail
-//! and fail startup; at close before-shutdown, destroy and shutdown, the signal name reaching the
-//! two that take it; a module has hooks of its own), 40 (startup hooks run in dependency order and
-//! shutdown in the exact reverse), and the connect rows of section 3 for hooks: a hook that
-//! errs, panics or outlives its bound fails `connect` with `ConnectError::Hook` and the
-//! `FailureReason` that says how.
+//! Pinned here: hooks are async; module init runs before application bootstrap, and either can fail
+//! and fail startup; at close, before-shutdown, destroy and shutdown run, the signal name reaching
+//! the two that take it; a module has hooks of its own; startup hooks run in dependency order and
+//! shutdown hooks in the exact reverse; and a hook that errs, panics or outlives its bound fails
+//! `connect` with `ConnectError::Hook` and the `FailureReason` that says how.
 //!
 //! Trait hooks come from a hand-written `Construct` impl (`hooked!`); closure hooks from a binding
-//! handle or the module. Only a trait can register `OnApplicationBootstrap`. Shutdown-side
-//! failures (a hook that panics, times out or is skipped) are in `shutdown.rs`.
+//! handle or the module. Only a trait can register `OnApplicationBootstrap`. Shutdown-side failures
+//! (a hook that panics, times out or is skipped) are in `shutdown.rs`.
 //!
 //! Timeouts run on `Frozen`, whose every sleep ends at once, so an item that is still pending when
 //! polled is abandoned in that same poll and nothing waits on a real clock.

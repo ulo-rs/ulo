@@ -1,4 +1,4 @@
-//! Scenarios: routing ext.
+//! The `Routing` value a host reads off the app's response, through [`ROUTING_HEADER`](crate::ROUTING_HEADER).
 
 use crate::wire::{Exchange, is_reference, start};
 use crate::{Host, Mode};

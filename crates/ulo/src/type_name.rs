@@ -1,3 +1,6 @@
+//! [`TypeName`], a type as an error report names it, and the shortening every report applies to
+//! type paths.
+
 use std::any::{TypeId, type_name};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -26,6 +29,19 @@ pub struct TypeName {
 }
 
 impl TypeName {
+    /// The name of `T`.
+    ///
+    /// ```
+    /// use ulo::TypeName;
+    ///
+    /// mod billing {
+    ///     pub struct Config;
+    /// }
+    ///
+    /// let name = TypeName::of::<std::sync::Arc<billing::Config>>();
+    /// assert_eq!(name.to_string(), "Arc<Config>");
+    /// assert!(format!("{name:#}").ends_with("billing::Config>"));
+    /// ```
     pub fn of<T: ?Sized + 'static>() -> TypeName {
         TypeName { id: TypeId::of::<T>(), name: type_name::<T>() }
     }

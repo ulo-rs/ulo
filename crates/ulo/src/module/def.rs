@@ -28,11 +28,30 @@ use crate::transport::Role;
 use crate::transport::controller::{Controller, ControllerHandle, ControllerRecord, Handlers, Mount, MountFn};
 use crate::type_name::TypeName;
 
-/// What `Module::register` writes into: imports, bindings, contributions, controllers, exports,
+/// What [`Module::register`] writes into: imports, bindings, contributions, controllers, exports,
 /// inputs, module hooks, secrets and typed metadata. Registration is synchronous and free of
-/// I/O; nothing is built until `connect`.
+/// I/O; nothing is built until `connect`, or until an execution reads a per-execution binding.
 ///
-/// Every method records its caller's source location, which the wiring errors print.
+/// The methods fall into groups:
+///
+/// - Bindings under their own type's key: [`provide`](Self::provide) for a [`Construct`] type,
+///   [`value`](Self::value) for an instance, and a factory closure through [`with`](Self::with)
+///   (`Auto` scope), [`singleton`](Self::singleton), [`execution`](Self::execution) or
+///   [`transient`](Self::transient), each with a `try_` form for a fallible factory. Each returns
+///   a [`Handle`] that adds keys, a qualifier, a bound, a readiness check and hooks.
+/// - Collections: [`contribute`](Self::contribute), and [`enhancer`](Self::enhancer) for a
+///   global guard, interceptor or error handler.
+/// - Other keys: [`alias`](Self::alias) and [`input`](Self::input).
+/// - Controllers: [`controller`](Self::controller) and [`controller_with`](Self::controller_with).
+/// - Visibility: [`import`](Self::import), [`export`](Self::export),
+///   [`reexport`](Self::reexport) and [`global`](Self::global).
+/// - The module's own hooks: [`on_init`](Self::on_init), [`on_destroy`](Self::on_destroy),
+///   [`before_shutdown`](Self::before_shutdown) and [`on_shutdown`](Self::on_shutdown).
+/// - [`secret`](Self::secret), [`meta`](Self::meta) and [`qualifier`](Self::qualifier).
+///
+/// Every method records its caller's source location, which the wiring errors print. Mistakes are
+/// not reported here: `wire()` collects every one across all modules into one
+/// [`WiringErrors`](crate::WiringErrors). [`Module`] shows a module written by hand.
 pub struct ModuleDef<'a> {
     pub(crate) node: &'a mut ModuleNode,
 }
@@ -42,57 +61,81 @@ impl<'a> ModuleDef<'a> {
         ModuleDef { node }
     }
 
-    /// Imports `module`: this module sees its exports. Two imports of an equal identity, from
-    /// anywhere in the graph, are one module, and must carry equal
-    /// [`settings`](Module::settings). Modules may import one another, directly or through
-    /// others; a module importing itself is refused as
+    /// Imports `module`: this module sees its exports. Imports are registered after this
+    /// module's `register` returns, in the order written, which is part of collection order.
+    ///
+    /// Two imports of an equal identity, from anywhere in the graph, are one module, and must
+    /// carry equal [`settings`](Module::settings). Modules may import one another, directly or
+    /// through others; a module importing itself is refused as
     /// [`WiringError::ImportCycle`](crate::WiringError::ImportCycle).
     #[track_caller]
     pub fn import<M: Module>(&mut self, module: M) {
         self.node.imports.push(ImportRecord { module: Box::new(module), at: Location::caller() });
     }
 
-    /// Makes this module's exports visible to every module.
+    /// Makes this module's exports visible to every module, importer or not. Its bindings that
+    /// are not exported stay private. A lazily loaded module that is global and exports anything
+    /// is refused with `LoadRefusal::GlobalExport`.
     pub fn global(&mut self) {
         self.node.global = true;
     }
 
-    /// Exports the binding `T @ ()`. An export is the only way a binding leaves its module. The
-    /// module must bind `T` itself, or `wire()` reports `ExportNotBound`; a key an import
-    /// provides leaves through [`reexport`](Self::reexport).
+    /// Exports the binding `T @ ()` to this module's importers. An export is the only way a binding
+    /// leaves its module; a module importing this one, directly, sees the key, and its own
+    /// importers do not unless it re-exports it. The key may be one an `also_as` or an alias
+    /// added.
+    ///
+    /// The module must bind `T` itself, or `wire()` reports
+    /// [`WiringError::ExportNotBound`](crate::WiringError::ExportNotBound); a key an import
+    /// provides leaves through [`reexport`](Self::reexport). Inside a [`Keyed`](crate::Keyed)
+    /// module the key leaves as `T @ Q`.
     #[track_caller]
     pub fn export<T: ?Sized + 'static>(&mut self) {
         self.push_export(Key::of::<T, ()>(), false, Location::caller());
     }
 
-    /// Exports the binding `T @ Q`.
+    /// Exports the binding `T @ Q`, written with [`Handle::qualified`]. Refused as
+    /// [`export`](Self::export) is when the module does not bind it.
     #[track_caller]
     pub fn export_qualified<T: ?Sized + 'static, Q: 'static>(&mut self) {
         self.push_export(Key::of::<T, Q>(), false, Location::caller());
     }
 
-    /// Re-exports `T @ ()` from an import. Allowed only for a key this module can see
-    /// unambiguously.
+    /// Re-exports `T @ ()`, which one of this module's imports or a global exports, to this
+    /// module's importers. A key this module does not see is refused at `wire()` as
+    /// [`WiringError::ReexportNotVisible`](crate::WiringError::ReexportNotVisible), one two
+    /// sources export as [`WiringError::ReexportAmbiguous`](crate::WiringError::ReexportAmbiguous).
     #[track_caller]
     pub fn reexport<T: ?Sized + 'static>(&mut self) {
         self.push_export(Key::of::<T, ()>(), true, Location::caller());
     }
 
+    /// Re-exports `T @ Q`, as [`reexport`](Self::reexport) re-exports `T @ ()`.
     #[track_caller]
     pub fn reexport_qualified<T: ?Sized + 'static, Q: 'static>(&mut self) {
         self.push_export(Key::of::<T, Q>(), true, Location::caller());
     }
 
-    /// Registers a secret this module holds, so the redaction function replaces it in every
-    /// error this graph reports. Registration is per graph: no other graph's errors replace it.
-    /// The process also records it, for the panic hook
-    /// [`install_redacting_hook`](crate::panic::install_redacting_hook) installs.
+    /// Registers a secret this module holds, so its text is replaced in every error this app's
+    /// graph reports, the wiring report included. Registration is per graph: no other app's
+    /// errors replace it. The process also records it, for the panic hook
+    /// [`install_redacting_hook`](crate::panic::install_redacting_hook) installs. A secret shorter
+    /// than four characters is registered but never replaced, and an empty one is ignored.
+    ///
+    /// [`value`](Self::value) registers a `Secret<String>` or `Secret<&'static str>` bound by
+    /// value on its own; every other secret, a field of a configuration struct among them, is
+    /// registered here.
     pub fn secret<T: fmt::Display>(&mut self, secret: &Secret<T>) {
         self.node.secrets.push(secret.expose().to_string());
     }
 
-    /// Typed per-module metadata a transport reads, such as `ulo-http`'s middleware
+    /// The module's metadata of type `T`, built from `Default` on the first call and configured in
+    /// place by every call. Transports read it per module, such as `ulo-http`'s middleware
     /// configuration: `m.meta::<Middleware>().apply::<RequestLogger>().for_routes([..])`.
+    ///
+    /// What the value's [`Meta::dependencies`] declares is checked at `wire()` against this
+    /// module's visibility. A lazily loaded module that writes metadata is refused with
+    /// `LoadRefusal::Middleware`.
     pub fn meta<T: Meta + Default>(&mut self) -> &mut T {
         self.meta_with(T::default)
     }
@@ -103,7 +146,14 @@ impl<'a> ModuleDef<'a> {
         self.node.meta.get_or_insert_with(init)
     }
 
-    /// The module's own init hook, run after the init hooks of its providers.
+    /// Adds the module's own init hook: a closure whose parameters are injection points, read with
+    /// this module's visibility, returning a future of `Result<(), E>`. `connect` runs it after
+    /// the init hooks of this module's singletons. An `Err`, a failed read or a timeout fails
+    /// `connect` as [`ConnectError::Hook`](crate::ConnectError::Hook).
+    ///
+    /// Bounded by the builder's `hook_timeout` when the app has a [`Timer`](crate::Timer), or
+    /// by the [`ModuleHook`] the call returns. The hook runs outside any execution; one reading
+    /// execution data is refused at `wire()`.
     #[track_caller]
     pub fn on_init<Args, F, E>(&mut self, hook: F) -> ModuleHook<'_>
     where
@@ -115,6 +165,11 @@ impl<'a> ModuleDef<'a> {
         self.push_hook(HookKind::OnModuleInit, erase_init_hook::<Args, F, E>(hook), dependencies, location)
     }
 
+    /// Adds the module's own destroy hook, a closure of injection points returning a future of
+    /// `()`. It runs at shutdown after in-flight executions have drained, before the destroy hooks
+    /// of this module's singletons, and on a `connect` that fails once the module has
+    /// initialized. Bounded as [`on_init`](Self::on_init) is; a failure is recorded in the
+    /// shutdown's outcome and the remaining hooks still run.
     #[track_caller]
     pub fn on_destroy<Args, F>(&mut self, hook: F) -> ModuleHook<'_>
     where
@@ -125,6 +180,10 @@ impl<'a> ModuleDef<'a> {
         self.push_hook(HookKind::OnModuleDestroy, erase_destroy_hook::<Args, F>(hook), dependencies, location)
     }
 
+    /// Adds the module's own hook run at the start of shutdown, while the app still serves. The
+    /// closure takes the shutdown's [`Signal`](crate::Signal) first, then injection points:
+    /// `|signal: Signal, pool: Dep<PgPool>| async move { .. }`. Bounded as
+    /// [`on_init`](Self::on_init) is.
     #[track_caller]
     pub fn before_shutdown<Args, F>(&mut self, hook: F) -> ModuleHook<'_>
     where
@@ -135,6 +194,10 @@ impl<'a> ModuleDef<'a> {
         self.push_hook(HookKind::BeforeApplicationShutdown, erase_signalled_hook::<Args, F>(hook), dependencies, location)
     }
 
+    /// Adds the module's own hook run last in the shutdown sequence, after the transports have
+    /// closed their sockets. The closure takes the shutdown's [`Signal`](crate::Signal) first, as
+    /// [`before_shutdown`](Self::before_shutdown)'s does. Bounded as [`on_init`](Self::on_init)
+    /// is.
     #[track_caller]
     pub fn on_shutdown<Args, F>(&mut self, hook: F) -> ModuleHook<'_>
     where
@@ -145,8 +208,9 @@ impl<'a> ModuleDef<'a> {
         self.push_hook(HookKind::OnApplicationShutdown, erase_signalled_hook::<Args, F>(hook), dependencies, location)
     }
 
-    /// A `Construct` type under its own key, with its declared scope, `CONSTRUCT_TIMEOUT` and
-    /// trait hooks. The trait const writes the construction's bound, so the handle starts `Set`.
+    /// Binds a [`Construct`] type under its own key, built by `T::construct` with its declared
+    /// scope, `CONSTRUCT_TIMEOUT` and trait hooks. `#[module]` writes it for a type in `providers`.
+    /// The trait const writes the construction's bound, so the handle starts `Set`.
     ///
     /// A controller goes in [`controller`](Self::controller). `wire()` refuses one registered
     /// here, or through `provide_with`, `try_provide_with` or `Contribute::provide`, as
@@ -164,9 +228,10 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(record))
     }
 
-    /// A `Construct` type built by `factory` instead of `T::construct`: keyed by `T`, with
+    /// Binds a [`Construct`] type built by `factory` instead of `T::construct`: keyed by `T`, with
     /// `T::Scope` and `T::hooks`, which a plain factory never runs. The factory's parameters are
     /// the binding's dependencies; `T::dependencies` describes a constructor that does not run.
+    /// `CONSTRUCT_TIMEOUT` is not read, so the handle starts `Open`.
     #[track_caller]
     pub fn provide_with<T: Construct, Args>(
         &mut self,
@@ -178,6 +243,8 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(record))
     }
 
+    /// [`provide_with`](Self::provide_with) for a factory returning a `Result`: an `Err` fails the
+    /// construction as `FailureReason::Errored`, redacted.
     #[track_caller]
     pub fn try_provide_with<T: Construct, Args, E>(
         &mut self,
@@ -193,7 +260,9 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(record))
     }
 
-    /// A value under the key of its own type, a `Result` included.
+    /// Binds `value` under the key of its own type, a `Result` included, as a singleton that
+    /// exists from `wire()` on. Nothing is constructed, so the handle starts `Set`; a readiness
+    /// check and hooks still run at `connect`.
     ///
     /// A `Secret<String>` or a `Secret<&'static str>` bound here is registered for redaction. Any
     /// other `Secret<T>` needs `m.secret(&s)` beside it, or its text stays visible in reports.
@@ -205,8 +274,10 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(record))
     }
 
-    /// The lowering of `expr?` in a `#[module]` providers list. An `Err` is recorded, redacted,
-    /// under a `WiringErrors` entry naming the module and the key; `register` carries on.
+    /// Binds the `Ok` value as [`value`](Self::value) does. An `Err` is recorded and `register`
+    /// carries on: `wire()` reports it, redacted, as
+    /// [`WiringError::ValueFailed`](crate::WiringError::ValueFailed) naming the module and the key,
+    /// beside every other wiring error. `#[module]` writes it for `expr?` in `providers`.
     #[track_caller]
     pub fn try_value<T, E>(&mut self, value: Result<T, E>) -> Handle<'_, T, Binding<Singleton, Set>>
     where
@@ -227,14 +298,14 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(value_record::<T>(recipe, location)))
     }
 
-    /// A binding built by an async factory whose parameters are injection points, with `Auto`
-    /// scope; the future's output is the key. The lowering of `with = closure`, and of a bare
-    /// closure, in a `#[module]` providers list (§3.3, §4).
+    /// Binds what `factory` builds, with `Auto` scope. `factory` is a closure whose parameters are
+    /// injection points ([`Factory`]), and the output of its future is the key. `#[module]` writes
+    /// it for `with = closure`, and for a bare closure, in `providers`.
     ///
     /// For a provider `Auto` behaves as a singleton, so what it builds is what
-    /// [`singleton`](Self::singleton) builds; what differs is the record: the needs-execution pass
-    /// names `with(execution)` in its hint for one that reads execution data, and the hooks rule
-    /// reads it as a singleton's.
+    /// [`singleton`](Self::singleton) builds. What differs is the report: one that reads execution
+    /// data is refused as [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation)
+    /// with a hint naming `with(execution)`.
     #[track_caller]
     pub fn with<Args, F>(&mut self, factory: F) -> Handle<'_, F::Output, Binding<Auto, Open>>
     where
@@ -262,8 +333,10 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<Auto, T>(ctor, dependencies, location)))
     }
 
-    /// A singleton built by an async factory whose parameters are injection points; the
-    /// future's output is the key.
+    /// Binds a singleton built by `factory`, a closure whose parameters are injection points
+    /// ([`Factory`]); the output of its future is the key. Built once during `connect`, after
+    /// everything it reads. A factory reading execution data is refused at `wire()` as
+    /// [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation).
     #[track_caller]
     pub fn singleton<Args, F>(&mut self, factory: F) -> Handle<'_, F::Output, Binding<Singleton, Open>>
     where
@@ -276,8 +349,9 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<Singleton, F::Output>(ctor, dependencies, location)))
     }
 
-    /// A singleton whose factory returns a `Result`; the `Ok` type is the key and an `Err`
-    /// fails `connect` as `ConnectError::Construct { reason: Errored }`.
+    /// Binds a singleton whose factory returns a `Result`; the `Ok` type is the key and an `Err`
+    /// fails `connect` as [`ConnectError::Construct`](crate::ConnectError::Construct) with
+    /// `FailureReason::Errored`, the error redacted.
     #[track_caller]
     pub fn try_singleton<Args, F, T, E>(&mut self, factory: F) -> Handle<'_, T, Binding<Singleton, Open>>
     where
@@ -291,6 +365,9 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<Singleton, T>(ctor, dependencies, location)))
     }
 
+    /// Binds what `factory` builds once per execution, shared by every reader inside that
+    /// execution. A read outside an execution fails with `LookupError::ExecutionRequired`, and
+    /// a singleton reading it is refused at `wire()`. The handle has no hooks or readiness check.
     #[track_caller]
     pub fn execution<Args, F>(&mut self, factory: F) -> Handle<'_, F::Output, Binding<PerExecution, Open>>
     where
@@ -303,8 +380,9 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<PerExecution, F::Output>(ctor, dependencies, location)))
     }
 
-    /// An execution-scoped binding whose factory returns a `Result`; an `Err` inside a call
-    /// reports as `LookupError::Construct { reason: Errored }`.
+    /// Binds an execution-scoped binding whose factory returns a `Result`. An `Err` fails the read
+    /// as `LookupError::Construct` with `FailureReason::Errored`, and every later read in that
+    /// execution receives the same error without a second build.
     #[track_caller]
     pub fn try_execution<Args, F, T, E>(&mut self, factory: F) -> Handle<'_, T, Binding<PerExecution, Open>>
     where
@@ -318,6 +396,9 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<PerExecution, T>(ctor, dependencies, location)))
     }
 
+    /// Binds what `factory` builds anew for every injection point that reads it. A transient that
+    /// reads execution data passes that need to its readers. The handle has no hooks or readiness
+    /// check.
     #[track_caller]
     pub fn transient<Args, F>(&mut self, factory: F) -> Handle<'_, F::Output, Binding<Transient, Open>>
     where
@@ -330,6 +411,8 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<Transient, F::Output>(ctor, dependencies, location)))
     }
 
+    /// [`transient`](Self::transient) for a factory returning a `Result`. An `Err` fails that read
+    /// as `LookupError::Construct` with `FailureReason::Errored`.
     #[track_caller]
     pub fn try_transient<Args, F, T, E>(&mut self, factory: F) -> Handle<'_, T, Binding<Transient, Open>>
     where
@@ -343,18 +426,22 @@ impl<'a> ModuleDef<'a> {
         Handle::new(self.push(factory_record::<Transient, T>(ctor, dependencies, location)))
     }
 
-    /// Contributions to the collection `U`, from this and any other module. Under a role key a
-    /// mounted handler's transport reads, or one any module contributes to through
-    /// [`enhancer`](Self::enhancer), each is an enhancer; otherwise each is a provider
-    /// contribution, `Auto` meaning singleton.
+    /// A builder adding contributions to the collection `U`, which gathers them from every module
+    /// and is read as [`Many<U>`](crate::Many). Under a role key a mounted handler's transport
+    /// reads, or one any module contributes to through [`enhancer`](Self::enhancer), each is an
+    /// enhancer; otherwise each is a provider contribution, `Auto` meaning singleton. See
+    /// [`Contribute`].
     pub fn contribute<U: ?Sized + Send + Sync + 'static>(&mut self) -> Contribute<'_, U> {
         Contribute::new(&mut *self.node)
     }
 
-    /// Global enhancers: contributions to the role key `R`, through the builder
-    /// [`contribute`](Self::contribute) returns, marked so that it has no `qualified`. An `Auto`
+    /// Global enhancers: contributions to the role key `R`, such as `AnyGuard<Http>`, through the
+    /// builder [`contribute`](Self::contribute) returns, marked so that it has no `qualified`.
+    /// Every handler of `R`'s transport runs them. Global guards and interceptors run before the
+    /// controller's and the method's, in collection order. Global error handlers are offered an
+    /// error after the method's and the controller's, the last contributed first. An `Auto`
     /// enhancer is a singleton when nothing below it needs an execution and is built per call
-    /// otherwise (§3.3). Stack order puts the global level first, in collection order (§7).
+    /// otherwise.
     ///
     /// A contribution through `contribute` under a role key a mounted handler's transport reads
     /// is an enhancer too. This entry is what marks a role key no mounted handler reads: through
@@ -381,12 +468,14 @@ impl<'a> ModuleDef<'a> {
         Contribute::for_role(&mut *self.node)
     }
 
-    /// The key `T @ Q` as a second name for an existing binding of `T`, named in `.of::<Existing>()`.
+    /// A builder for the key `T @ Q` as a second name for an existing binding of `T`, whose
+    /// qualifier [`Alias::of`] names. See [`Alias`].
     pub fn alias<T: ?Sized + Send + Sync + 'static, Q: 'static>(&mut self) -> Alias<'_, T, Q> {
         Alias::new(&mut *self.node)
     }
 
-    /// An execution input, declared by a transport's own global module.
+    /// A builder declaring `T` as an execution input, a value a transport seeds on each of its
+    /// executions; [`Input::seeded_by`] names the transport. See [`Input`].
     pub fn input<T: Send + Sync + 'static>(&mut self) -> Input<'_, T> {
         Input::new(&mut *self.node)
     }
@@ -402,8 +491,8 @@ impl<'a> ModuleDef<'a> {
     /// `WiringError::ControllerProvided`, naming both registrations.
     ///
     /// The handle sets a runtime prefix for every route and gateway path of the controller,
-    /// `m.controller::<GraphqlEndpoint>().at(config.path.clone())` (transports DESIGN §2.5, X3);
-    /// dropped, the controller has none.
+    /// `m.controller::<GraphqlEndpoint>().at(config.path.clone())`; dropped, the controller has
+    /// none.
     #[track_caller]
     pub fn controller<C: Handlers>(&mut self) -> ControllerHandle<'_> {
         self.push_controller::<C>(Arc::new(<C as Handlers>::mount), Location::caller())
@@ -577,9 +666,11 @@ fn shutdown_dependencies<Args, F: ShutdownFactory<Args>>() -> Dependencies {
     dependencies
 }
 
-/// The handle a module hook returns: its bound is written once, with `.timeout(..)` or
-/// `.unbounded()`, or left at `Default`. A wiring error about the bound names the call that wrote
-/// it, and a zero `.timeout(..)` is refused at `wire()`.
+/// What [`ModuleDef::on_init`] and the other module hooks return: the hook's bound, written once
+/// with [`timeout`](Self::timeout) or [`unbounded`](Self::unbounded), or left at `Default`
+/// when the handle is dropped: the builder's `hook_timeout` on an app with a [`Timer`](crate::Timer),
+/// no bound on one without. `B` is [`Open`] until a bound is written and
+/// [`Set`] after, where neither method exists.
 pub struct ModuleHook<'m, B = Open> {
     node: &'m mut ModuleNode,
     _b: PhantomData<B>,
@@ -590,11 +681,17 @@ impl<'m> ModuleHook<'m, Open> {
         ModuleHook { node, _b: PhantomData }
     }
 
+    /// Bounds the hook to `d`. Needs a [`Timer`](crate::Timer): on an app with none, `wire()`
+    /// refuses it as [`WiringError::BoundWithoutTimer`](crate::WiringError::BoundWithoutTimer)
+    /// naming this call. A zero duration is refused as
+    /// [`WiringError::ZeroBound`](crate::WiringError::ZeroBound).
     #[track_caller]
     pub fn timeout(self, d: Duration) -> ModuleHook<'m, Set> {
         self.write(Bound::After(d), Location::caller())
     }
 
+    /// Removes the hook's bound, the builder's default included. A shutdown-side hook left
+    /// unbounded is still cut off by the builder's `shutdown_timeout` when one is set.
     #[track_caller]
     pub fn unbounded(self) -> ModuleHook<'m, Set> {
         self.write(Bound::Unbounded, Location::caller())

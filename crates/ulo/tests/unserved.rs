@@ -1,7 +1,7 @@
-//! A controller no bound server serves is refused by `listen()` (transports DESIGN §2.7, X6): one
-//! `StartupError::Configure` entry per controller, naming it and its transport, collected with
-//! the servers' own `prepare` failures. `AppBuilder::unserved::<T>()` passes the controllers of
-//! `T`, and an app that never calls `listen()` is not asked.
+//! A controller no bound server serves is refused by `listen()`: one `StartupError::Configure`
+//! entry per controller, naming it and its transport, collected with the servers' own `prepare`
+//! failures. `AppBuilder::unserved::<T>()` passes the controllers of `T`, and an app that never
+//! calls `listen()` is not asked.
 
 #[macro_use]
 mod common;

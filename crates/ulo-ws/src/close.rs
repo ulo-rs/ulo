@@ -1,5 +1,5 @@
-//! Close codes (transports DESIGN §4.2): the codes a Close frame may carry, and the one each error
-//! kind closes a refused connection with.
+//! Close codes: the codes a Close frame may carry, and the one each error kind closes a refused
+//! connection with.
 
 use std::error::Error;
 use std::fmt;
@@ -70,7 +70,13 @@ impl CloseCode {
     /// 3008, the registry's `Timeout`: the connect refusal of `Timeout`.
     pub const TIMEOUT: CloseCode = CloseCode(3008);
 
-    /// The code `code`, refused as the type's documentation states.
+    /// The code `code`.
+    ///
+    /// # Errors
+    ///
+    /// [`CloseCodeError::Reserved`] for 1004, 1005, 1006 and 1015,
+    /// [`CloseCodeError::Unassigned`] for 1016 to 2999, and [`CloseCodeError::OutOfRange`] below
+    /// 1000 and from 5000 up.
     pub const fn new(code: u16) -> Result<CloseCode, CloseCodeError> {
         match code {
             1000..=1003 | 1007..=1014 | 3000..=4999 => Ok(CloseCode(code)),
@@ -80,6 +86,7 @@ impl CloseCode {
         }
     }
 
+    /// The code as a number.
     pub const fn get(self) -> u16 {
         self.0
     }
@@ -134,18 +141,31 @@ impl fmt::Display for CloseCode {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloseCodeError {
-    /// The reason is over 123 bytes of UTF-8.
+    /// The reason is over 123 bytes of UTF-8, the most a Close frame's 125-byte payload carries
+    /// beside its code.
     #[non_exhaustive]
-    ReasonTooLong { len: usize },
-    /// 1004, 1005, 1006 or 1015.
+    ReasonTooLong {
+        /// The reason's length in bytes.
+        len: usize,
+    },
+    /// 1004, 1005, 1006 or 1015: reserved, never sent in a Close frame.
     #[non_exhaustive]
-    Reserved { code: u16 },
-    /// Outside 1000 to 4999.
+    Reserved {
+        /// The code refused.
+        code: u16,
+    },
+    /// Below 1000, or 5000 and up.
     #[non_exhaustive]
-    OutOfRange { code: u16 },
-    /// 1016 to 2999.
+    OutOfRange {
+        /// The code refused.
+        code: u16,
+    },
+    /// 1016 to 2999: the protocol's range, with no meaning the IANA registry assigns.
     #[non_exhaustive]
-    Unassigned { code: u16 },
+    Unassigned {
+        /// The code refused.
+        code: u16,
+    },
 }
 
 const _: () = assert!(size_of::<CloseCodeError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -216,6 +236,8 @@ impl Error for CloseCodeError {}
 /// }
 /// ```
 pub trait WithCloseCode: sealed::Sealed {
+    /// The error with `code` as the close code a connect refusal of it closes with, in place of
+    /// the kind's. A second call replaces the first.
     fn with_close_code(self, code: CloseCode) -> Self;
 
     /// The code [`with_close_code`](Self::with_close_code) set, as it was set, so an error handler
@@ -349,8 +371,8 @@ mod tests {
         assert_eq!(ascii.reason(), format!("internal: {}", "x".repeat(REASON_LIMIT - "internal: ".len())));
     }
 
-    /// Every close by kind carries the kind, on a code it shares and on one it owns alike
-    /// (Q34-41/49). Planted break: the prefix on shared codes alone, which leaves 3000, 3003 and
+    /// Every close by kind carries the kind, on a code it shares and on one it owns alike.
+    /// Planted break: the prefix on shared codes alone, which leaves 3000, 3003 and
     /// 3008 reading as an application's close.
     #[test]
     fn every_close_by_kind_carries_the_kind() {
@@ -377,7 +399,7 @@ mod tests {
 
     /// A message already starting with its own kind's prefix carries it once, cut to 123 bytes
     /// with the prefix whole, and a message that is the kind alone, as a connect guard's `Ok(false)`
-    /// writes it, or is empty, is the kind alone (Q30-5); another kind's prefix is the message's
+    /// writes it, or is empty, is the kind alone; another kind's prefix is the message's
     /// text and gains the kind's. Planted break: `forbidden` prefixed into `forbidden: forbidden`.
     #[test]
     fn a_message_already_carrying_the_prefix_is_not_prefixed_again() {

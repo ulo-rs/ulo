@@ -90,6 +90,7 @@ pub struct GraphqlWs<Q = ()> {
 /// builds per execution: `Session<ConnectionInit>`.
 ///
 /// It also holds the connection's protocol state, which the gateway reads; a clone shares it.
+/// `Debug` prints the payload's keys and no value, since a client sends its token in it.
 #[derive(Clone, Default)]
 pub struct ConnectionInit {
     pub(crate) payload: OnceLock<Map<String, Value>>,
@@ -107,6 +108,7 @@ impl fmt::Debug for ConnectionInit {
 
 impl ConnectionInit {
     /// The payload the client sent, `None` before `connection_init` arrives or when it sent none.
+    /// Set once, from the first `connection_init`; a second closes the connection with 4429.
     pub fn payload(&self) -> Option<&Map<String, Value>> {
         self.payload.get()
     }
@@ -140,6 +142,7 @@ impl InitTimeout {
         }
     }
 
+    /// The bound given to [`new`](Self::new).
     pub const fn bound(self) -> Bound {
         self.0
     }

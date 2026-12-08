@@ -7,25 +7,48 @@ use std::str::FromStr;
 use crate::activation::{Activation, ActivationError};
 use crate::host::HostPort;
 
-/// Where a server listens.
+/// Where a server listens: a socket address it binds, or a socket a supervisor bound and handed to
+/// the process.
+///
+/// A server builder takes an [`EndpointSpec`], which converts from an `Endpoint`, a `SocketAddr`
+/// or text; build an `Endpoint` directly for an inherited socket, which has no text form.
+///
+/// ```
+/// use ulo_net::Endpoint;
+///
+/// assert_eq!(Endpoint::parse("[::1]:8080")?.to_string(), "[::1]:8080");
+/// assert_eq!(Endpoint::inherited("http").to_string(), "inherited socket `http`");
+/// assert!(Endpoint::parse("localhost:8080").is_err(), "no name resolution");
+/// # Ok::<(), ulo_net::EndpointError>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Endpoint {
-    /// `"0.0.0.0:8080"`; port 0 lets the OS choose, and `Server::bound` reports its choice.
+    /// `"0.0.0.0:8080"`; port 0 lets the OS choose, and the server's
+    /// [`bound`](ulo::Server::bound) reports its choice.
     Addr(SocketAddr),
     /// A socket from `LISTEN_FDS` (systemd socket activation, or `ulo dev` holding it across
-    /// restarts), accepted only when `LISTEN_PID` is this process's ID.
+    /// restarts), accepted only when `LISTEN_PID` is this process's ID. Unix only: elsewhere a
+    /// server's `prepare` refuses it with [`ActivationError::Unsupported`]'s message.
     Inherited(ListenerName),
 }
 
 /// Which inherited socket: by its `LISTEN_FDNAMES` name, or by its position among `LISTEN_FDS`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ListenerName {
+    /// The `LISTEN_FDNAMES` entry. Several descriptors may carry one name; each use takes the next.
     Named(Cow<'static, str>),
+    /// The position among `LISTEN_FDS`, from 0, which is file descriptor 3.
     Index(usize),
 }
 
 impl Endpoint {
     /// `"0.0.0.0:0"`, `"[::1]:8080"`: a socket address, no name resolution.
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError`] for text that is not a socket address, a host name and port such as
+    /// `localhost:8080` included. Its message quotes the text as `ulo::secrets::setting_url` reports
+    /// it, with no userinfo, query or fragment, and with control characters escaped.
     pub fn parse(text: &str) -> Result<Endpoint, EndpointError> {
         text.parse::<SocketAddr>()
             .map(Endpoint::Addr)
@@ -68,10 +91,13 @@ impl fmt::Display for Endpoint {
 }
 
 /// What an endpoint names before any lookup: an [`Endpoint`], or a host name and port, which the
-/// TCP and UDP links resolve through the system resolver ([`HostPort::resolve`]).
+/// TCP and UDP links resolve through the system resolver ([`HostPort::resolve`]). Answered by
+/// [`EndpointSpec::target`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
+    /// A socket address or an inherited socket, used as it is.
     Endpoint(Endpoint),
+    /// A host name and port, looked up each time the link resolves it.
     Host(HostPort),
 }
 
@@ -203,8 +229,21 @@ pub(crate) fn is_format(c: char) -> bool {
 impl Error for EndpointError {}
 
 /// What a server builder takes: an [`Endpoint`], a `SocketAddr`, or text, which the server parses
-/// in `prepare` so a bad address is a `StartupError::Configure` beside every other configuration
-/// error rather than a failure in `main`.
+/// in `prepare` so a bad address is a [`StartupError::Configure`](ulo::StartupError::Configure)
+/// beside every other configuration error rather than a failure in `main`.
+///
+/// Building one never fails; the three readings, [`resolve`](Self::resolve),
+/// [`resolve_as_written`](Self::resolve_as_written) and [`target`](Self::target), parse it.
+///
+/// ```
+/// use ulo_net::{Endpoint, EndpointSpec, Target};
+///
+/// let spec = EndpointSpec::from("billing:7000");
+/// assert!(spec.resolve_as_written().is_err(), "a server's endpoint is a socket address");
+/// assert!(matches!(spec.target()?, Target::Host(host) if host.port() == 7000));
+/// assert_eq!(EndpointSpec::from("127.0.0.1:0").resolve_as_written()?, Endpoint::parse("127.0.0.1:0")?);
+/// # Ok::<(), ulo_net::EndpointError>(())
+/// ```
 ///
 /// `Debug` prints text as [`EndpointError`] quotes it, so a credential written where an address
 /// belongs is not printed.
@@ -238,6 +277,10 @@ impl EndpointSpec {
     /// address, or with inherited sockets this process cannot adopt (a `LISTEN_PID` naming another
     /// process among them), the address resolves as written. An [`Endpoint::Inherited`] resolves
     /// as written in either case.
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError`] for text that is not a socket address.
     pub fn resolve(&self) -> Result<Endpoint, EndpointError> {
         let endpoint = self.resolve_as_written()?;
         Ok(match endpoint {
@@ -249,6 +292,10 @@ impl EndpointSpec {
     /// The endpoint as written, without the `ULO_DEV` lookup [`resolve`](Self::resolve) makes:
     /// for a client, which connects to the address, and for a socket the activation cannot carry,
     /// such as a UDP link's.
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError`] for text that is not a socket address.
     pub fn resolve_as_written(&self) -> Result<Endpoint, EndpointError> {
         match &self.0 {
             Spec::Parsed(endpoint) => Ok(endpoint.clone()),
@@ -262,6 +309,11 @@ impl EndpointSpec {
     /// link that resolves host names, the TCP and UDP links; a server listening on a host name
     /// resolves it once, and [`resolve`](Self::resolve) on the address it picks makes the
     /// `ULO_DEV` lookup.
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError`] for text that is neither a socket address nor a host name and port as
+    /// [`HostPort::parse`] reads one.
     pub fn target(&self) -> Result<Target, EndpointError> {
         match &self.0 {
             Spec::Parsed(endpoint) => Ok(Target::Endpoint(endpoint.clone())),

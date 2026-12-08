@@ -1,4 +1,4 @@
-//! `ulo dev`: watch, rebuild, restart (transports DESIGN §9).
+//! `ulo dev`: watch the project, rebuild it on a change, and restart the application.
 //!
 //! Each change rebuilds with `cargo build` while the running application keeps serving; only a
 //! build that succeeds stops it, with SIGTERM and a grace period, and starts the new binary. A
@@ -71,6 +71,7 @@ fn place_fd(command: &mut std::process::Command, source: std::os::fd::OwnedFd, t
         .expect("one mapping cannot collide with another");
 }
 
+/// The arguments of `ulo dev`. Each cargo selection flag is passed to `cargo build` as written.
 #[derive(clap::Args)]
 pub struct DevArgs {
     /// Build and run in release mode
@@ -197,6 +198,9 @@ enum Trigger {
     Quit,
 }
 
+/// Runs `ulo dev` from the current directory until Ctrl-C or SIGTERM, then stops the application.
+/// Fails when the directory holds no `Cargo.toml`, when `--listen` names no TCP socket address or
+/// cannot be bound, or when the watcher cannot start.
 pub async fn execute(args: DevArgs) -> Result<()> {
     let root = std::env::current_dir().context("cannot read the current directory")?;
     if !root.join("Cargo.toml").exists() {

@@ -1,3 +1,4 @@
+#![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
 //!
 //! ## What the scenarios assert
@@ -8,11 +9,11 @@
 //! A store that lacks a capability, [`Capabilities::lazy_start`], [`Capabilities::migrations`] or
 //! [`Capabilities::close`], declares it absent with its reason in [`Host::capabilities`], and the
 //! scenarios that need it skip from the declaration, writing the reason to standard error through
-//! [`skipped`]. A scenario that cannot apply to a host for any other reason is declared not
-//! applicable with its reason, stamped `#[ignore]` so the report counts it as ignored, and run on a
-//! host it does not apply to it fails. A scenario a store should pass but does not yet is declared
-//! `pending`, with the reason and the change that must un-ignore it; it is also ignored, and also
-//! fails when run.
+//! [`skipped`]. A scenario that cannot apply to a host for any other reason is declared
+//! `not_applicable` with its reason in [`conformance_suite!`], which stamps it `#[ignore]` so the
+//! report counts it as ignored; run with `--ignored`, it fails. A scenario a store should pass but
+//! does not yet is declared `pending`, with the reason and the change that must un-ignore it; it is
+//! ignored too, and fails the same way when run.
 //!
 //! | Scenario | Applies to |
 //! | --- | --- |
@@ -30,7 +31,43 @@
 //! shares that suite's pieces through `ulo-conformance-support`: [`Budget`] with its `stall`,
 //! `block_on_one_thread`, [`startup_failed!`], [`report`], [`relay`] and the `not_applicable`
 //! stamping rules. A host short of memory bounds how many scenarios hold a server at once with
-//! [`PARALLEL_VAR`].
+//! [`Host::PARALLEL`] or [`PARALLEL_VAR`].
+//!
+//! ## Running one scenario alone
+//!
+//! Each scenario is a public `async fn` in [`cases`], generic over the host. A store crate debugging
+//! one calls it inside its harness's `block_on`, in place of the stamped test:
+//!
+//! ```no_run
+//! # struct MyHost;
+//! # impl ulo_db_conformance::Host for MyHost {
+//! #     type Harness = ulo_db_conformance::OnTokio;
+//! #     type Store = Fake;
+//! #     async fn start() -> Self { unimplemented!() }
+//! #     fn options(&self) -> String { unimplemented!() }
+//! #     fn unreachable_options(&self) -> String { unimplemented!() }
+//! #     fn bad_credentials(&self) -> String { unimplemented!() }
+//! #     fn malformed_options(&self, _: &str) -> String { unimplemented!() }
+//! #     async fn cut(&self) {}
+//! #     async fn restore(&self) {}
+//! #     fn lazily(&self, m: ulo_db_conformance::StoreModule<Fake>) -> ulo_db_conformance::StoreModule<Fake> { m }
+//! #     fn migrating(&self, m: ulo_db_conformance::StoreModule<Fake>, _: ulo_db_conformance::MigrationProbe) -> ulo_db_conformance::StoreModule<Fake> { m }
+//! # }
+//! # struct Fake;
+//! # impl ulo_db_conformance::Store for Fake {
+//! #     const NAME: &'static str = "fake";
+//! #     type Options = String;
+//! #     type Client = ();
+//! #     fn create_connects(_: &String) -> bool { false }
+//! #     fn validate(_: &String) -> Result<(), ulo_db::Problems> { Ok(()) }
+//! #     fn create(_: &String) -> ulo::BoxFuture<'static, Result<(), ulo::BoxError>> { Box::pin(async { Ok(()) }) }
+//! #     fn ping(_: &()) -> ulo::BoxFuture<'static, Result<(), ulo::BoxError>> { Box::pin(async { Ok(()) }) }
+//! #     fn close(_: ()) -> ulo::BoxFuture<'static, ()> { Box::pin(async {}) }
+//! # }
+//! use ulo_db_conformance::{Harness, OnTokio, cases};
+//!
+//! OnTokio::block_on(cases::health::outage_and_recovery::<MyHost>());
+//! ```
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -107,10 +144,13 @@ impl Capabilities {
         self.lazy_start.is_none()
     }
 
+    /// Declares `.lazy()` absent, with the reason a skip prints: the declaration of a host whose
+    /// options make `Store::create_connects` true, since registration refuses `.lazy()` there.
     pub const fn without_lazy_start(self, reason: &'static str) -> Self {
         Capabilities { lazy_start: Some(reason), ..self }
     }
 
+    /// The reason `.lazy()` was declared absent, `None` while it is held.
     pub const fn why_not_lazy_start(&self) -> Option<&'static str> {
         self.lazy_start
     }
@@ -120,10 +160,13 @@ impl Capabilities {
         self.migrations.is_none()
     }
 
+    /// Declares `.migrate(..)` absent, with the reason a skip prints: the declaration of a store
+    /// with no migrator. Both migration scenarios skip.
     pub const fn without_migrations(self, reason: &'static str) -> Self {
         Capabilities { migrations: Some(reason), ..self }
     }
 
+    /// The reason migrations were declared absent, `None` while they are held.
     pub const fn why_not_migrations(&self) -> Option<&'static str> {
         self.migrations
     }
@@ -134,10 +177,13 @@ impl Capabilities {
         self.close.is_none()
     }
 
+    /// Declares a closing `close` absent, with the reason a skip prints: the declaration of a store
+    /// whose client has no close, such as a Redis `ConnectionManager`.
     pub const fn without_close(self, reason: &'static str) -> Self {
         Capabilities { close: Some(reason), ..self }
     }
 
+    /// The reason a closing `close` was declared absent, `None` while it is held.
     pub const fn why_not_close(&self) -> Option<&'static str> {
         self.close
     }
@@ -154,6 +200,10 @@ type Reader = Arc<dyn Fn() -> ulo::BoxFuture<'static, usize> + Send + Sync>;
 /// other's application as theirs. A second application of the migration is caught by the
 /// migration itself, which the host writes as a `CREATE TABLE` the server refuses to repeat, so
 /// the replica that applied it second fails its start.
+///
+/// The suite builds one per migration scenario and hands it to [`Host::migrating`], whose
+/// migrations call [`reads_with`](Self::reads_with) and then [`rendezvous`](Self::rendezvous)
+/// before the store's migrator runs. Clones share their state.
 #[derive(Clone, Default)]
 pub struct MigrationProbe {
     arrivals: Arc<AtomicUsize>,
@@ -167,6 +217,7 @@ impl std::fmt::Debug for MigrationProbe {
 }
 
 impl MigrationProbe {
+    /// A probe no replica has reached and no migration has handed a reader.
     pub fn new() -> Self {
         MigrationProbe::default()
     }
@@ -181,6 +232,10 @@ impl MigrationProbe {
     /// Arrives, then waits until a second replica has, or half a second has passed on `H`'s clock.
     /// A yield, not a sleep, between looks: a polling interval would let the later arrival migrate
     /// alone for its length.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Harness::runtime`] panics: for `OnTokio`, on a thread inside no tokio runtime.
     pub async fn rendezvous<H: Harness>(&self) {
         use ulo::Timer;
         self.arrive();
@@ -205,6 +260,18 @@ impl MigrationProbe {
     /// Called by the host's migrations with a reader of the version table through the replica's
     /// own client; the latest replaces the earlier. A migration scenario fails, naming this method,
     /// when no migration called it.
+    ///
+    /// The reader is an `Arc<dyn Fn() -> ulo::BoxFuture<'static, usize> + Send + Sync>` answering
+    /// how many rows the table holds, zero where it does not exist yet:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use ulo_db_conformance::{Harness, MigrationProbe, OnTokio};
+    ///
+    /// let probe = MigrationProbe::new();
+    /// probe.reads_with(Arc::new(|| -> ulo::BoxFuture<'static, usize> { Box::pin(async { 1 }) }));
+    /// assert_eq!(OnTokio::block_on(probe.applied()), 1);
+    /// ```
     pub fn reads_with(&self, reader: Reader) {
         *self.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reader);
     }
@@ -226,10 +293,18 @@ impl MigrationProbe {
 }
 
 /// One store's environment for the suite: a server in a container, or for SQLite a file.
+///
+/// A store crate implements it once, in its own `tests/conformance.rs`, and hands the type to
+/// [`conformance_suite!`]. Each scenario calls [`start`](Self::start) once, reads options and
+/// capabilities from the environment it answers, calls [`cut`](Self::cut) and
+/// [`restore`](Self::restore) only in the scenarios about an outage, and drops the environment when
+/// it returns. `start`, `cut` and `restore` run unbounded: one that never returns hangs its
+/// scenario. The README's first run implements it over an in-memory store.
 pub trait Host: Sized + Send + Sync + 'static {
     /// The runtime the scenarios run on: `OnTokio`, behind the `tokio` feature.
     type Harness: Harness;
 
+    /// The store under test, whose `Options` every options method answers.
     type Store: Store;
 
     /// How many scenarios hold an environment at once; `None`, the default, leaves the scenarios to
@@ -292,8 +367,36 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// Stamps every scenario as a `#[test]` for the host type `$host`, each running its scenario through
 /// the host's [`Harness::block_on`].
 ///
+/// Invoked once, at the top level of a store crate's `tests/conformance.rs`, in one of three forms:
+/// `conformance_suite!(MyHost)`, `conformance_suite!(MyHost; not_applicable { .. })`, or
+/// `conformance_suite!(MyHost; not_applicable { .. }; pending { .. })`. Each stamped test first
+/// waits for a slot where [`Host::PARALLEL`] or [`PARALLEL_VAR`] bounds the suite, and holds it
+/// until its scenario returns. The macro also defines a `static` and items named
+/// `__ulo_db_conformance_*` in the invoking module, so a second invocation there fails to compile.
+///
+/// The tests are named after the scenarios, which are not always the names of their functions:
+///
+/// | Test | Scenario |
+/// | --- | --- |
+/// | `malformed_url_is_refused` | [`wire::malformed_url_is_refused`](crate::cases::wire::malformed_url_is_refused) |
+/// | `unreachable_database_fails_at_the_bound` | [`connect::unreachable_fails_at_the_bound`](crate::cases::connect::unreachable_fails_at_the_bound) |
+/// | `bad_credentials_fail_at_once` | [`connect::bad_credentials_are_permanent`](crate::cases::connect::bad_credentials_are_permanent) |
+/// | `a_connecting_create_is_retried_and_stops_on_permanent` | [`connect::create_loop`](crate::cases::connect::create_loop) |
+/// | `lazy_readiness_waits_for_the_first_ping` | [`lazy::waits_for_the_first_ping`](crate::cases::lazy::waits_for_the_first_ping) |
+/// | `health_goes_down_in_an_outage_and_recovers` | [`health::outage_and_recovery`](crate::cases::health::outage_and_recovery) |
+/// | `pool_closes_after_the_drain` | [`close::after_the_drain`](crate::cases::close::after_the_drain) |
+/// | `a_closed_pool_refuses_queries` | [`close::refuses_queries_after_close`](crate::cases::close::refuses_queries_after_close) |
+/// | `connecting_does_not_stall_the_thread` | [`stall::connecting_does_not_stall_the_thread`](crate::cases::stall::connecting_does_not_stall_the_thread), on one thread |
+/// | `unsupported_runtime_is_refused` | [`runtime::unsupported_runtime_is_refused`](crate::cases::runtime::unsupported_runtime_is_refused) |
+/// | `two_keyed_instances_stay_separate` | [`keyed::two_instances`](crate::cases::keyed::two_instances) |
+/// | `migrations_run_only_on_request` | [`migrate::only_on_request`](crate::cases::migrate::only_on_request) |
+/// | `migrations_run_once_across_replicas` | [`migrate::once_across_replicas`](crate::cases::migrate::once_across_replicas) |
+///
+/// "On one thread" marks the scenario run through [`Harness::block_on_one_thread`].
+///
 /// A scenario that cannot apply to a store for a reason no [`Capabilities`] entry names is
-/// declared with its reason, and stamped `#[ignore = "<reason>"]`, so the report prints the reason as written:
+/// declared with its reason, and stamped `#[ignore = "<reason>"]`, so the report prints the reason
+/// as written:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the store crate's own tests/conformance.rs

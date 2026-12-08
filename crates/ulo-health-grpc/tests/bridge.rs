@@ -1,7 +1,7 @@
 //! `HealthGrpc` over a served `grpc.health.v1`: `""` follows readiness, one `Watch` message per
 //! change and none for an unchanged evaluation, `Bound::Unbounded` leaving `""` to lifecycle
 //! transitions, `NOT_SERVING` written at `Stopping` before the drain, and a zero interval refused
-//! at `wire()`. Integrations DESIGN §3.4; capability "health surfaces" (G17).
+//! at `wire()`.
 
 use std::error::Error;
 use std::fmt;

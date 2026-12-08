@@ -1,7 +1,7 @@
 //! An app serving a gateway over the Redis adapter, bound, broadcasting once and dropped without
-//! `serve` or `close`, lets go of both its Redis connections once its last handle drops: the
-//! hub's delivery task ends, the subscription's task with it, which closes the Pub/Sub
-//! connection, and the publisher's connection drops with the adapter (F434).
+//! `serve` or `close`, lets go of both its Redis connections once its last handle drops: the hub's
+//! delivery task ends, the subscription's task with it, which closes the Pub/Sub connection, and
+//! the publisher's connection drops with the adapter.
 //!
 //! The Redis server is a stand-in on a local port answering the few commands the adapter sends,
 //! counting the connections it holds open: no container runs.

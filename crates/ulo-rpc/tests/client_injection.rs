@@ -1,7 +1,6 @@
 //! `RpcClientModule` as the way a provider reaches another service: a provider reads the client
 //! through `Dep<RpcClient>`, two keyed client modules bind two clients that each reach their own
-//! server, two unkeyed ones are ambiguous where a provider reads the client. Capability: RPC client
-//! injection (G20).
+//! server, two unkeyed ones are ambiguous where a provider reads the client.
 
 use std::time::Duration;
 

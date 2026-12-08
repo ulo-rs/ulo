@@ -9,7 +9,8 @@ use ulo_db::Store;
 
 use crate::options::{SeaOrmOptions, password_texts, scrub};
 
-/// The SeaORM store; the client is `sea_orm::DatabaseConnection`.
+/// The SeaORM store; the client is `sea_orm::DatabaseConnection`, configured by
+/// [`SeaOrmOptions`].
 ///
 /// Errors are classified through the SQLx error SeaORM carries, as `ulo-db-sqlx`'s table does.
 pub struct SeaOrm;
@@ -26,7 +27,7 @@ impl Store for SeaOrm {
         crate::options::validate(o)
     }
 
-    /// The URL's password component, beside the whole URL the section read registered.
+    /// The URL's password component, as written and percent-decoded.
     fn secrets(o: &SeaOrmOptions) -> Vec<Secret<String>> {
         password_texts(o.url.expose()).into_iter().map(Secret::new).collect()
     }

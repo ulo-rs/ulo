@@ -1,11 +1,10 @@
 //! A request's upgrade future yields the connection only when the response the service hands the
-//! backend is an `UpgradeHandler`'s 101 (transports DESIGN decision 280). hyper hands the
-//! connection to whoever holds the future once its last exchange ends, whatever status the
-//! request was answered with, so a pre-dispatch entry holding the future, which reads the request
-//! and its public `upgrade`, would otherwise take over the connection after the route's 200 or
-//! the 500 that replaces a handler's 101. Each request here carries a future
-//! that resolves when the test says the backend has handed the connection over, which is after
-//! the service has answered.
+//! backend is an `UpgradeHandler`'s 101. hyper hands the connection to whoever holds the future
+//! once its last exchange ends, whatever status the request was answered with, so a pre-dispatch
+//! entry holding the future, which reads the request and its public `upgrade`, would otherwise take
+//! over the connection after the route's 200 or the 500 that replaces a handler's 101. Each request
+//! here carries a future that resolves when the test says the backend has handed the connection
+//! over, which is after the service has answered.
 
 mod o1_support;
 

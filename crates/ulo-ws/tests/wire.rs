@@ -154,11 +154,11 @@ fn reason_of(message: &[u8]) -> String {
     }
 }
 
-/// A malformed message's reason repeats what the peer wrote at a bounded length, since the
-/// adapter logs it on every message: a node id at its first 64 bytes, and a parser's reason, which
-/// quotes a field the peer named and ends with the position, at its first 192 and its last 64
-/// (Q34-29), each cut at a character boundary and marked (F573). Planted breaks: the node repeated
-/// whole; the parser's reason cut at its head alone.
+/// A malformed message's reason repeats what the peer wrote at a bounded length, since the adapter
+/// logs it on every message: a node id at its first 64 bytes, and a parser's reason, which quotes a
+/// field the peer named and ends with the position, at its first 192 and its last 64, each cut at a
+/// character boundary and marked. Planted breaks: the node repeated whole; the parser's reason cut
+/// at its head alone.
 #[test]
 fn a_reason_repeats_a_long_peer_string_cut_and_marked() {
     // "é" is two bytes, so byte 64 falls inside one and the cut moves back to byte 63.
