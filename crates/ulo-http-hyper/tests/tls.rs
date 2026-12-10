@@ -102,6 +102,53 @@ async fn alpn_settles_the_protocol_the_client_offers() {
     served.stop().await;
 }
 
+/// The HTTP/2 connection preface (RFC 9113 §3.4): the magic octets, then an empty SETTINGS frame.
+const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00";
+
+/// The length of an HTTP/2 frame header, whose fourth octet is the frame's type.
+const FRAME_HEADER: usize = 9;
+
+/// Writes `sent`, then reads until a frame header's worth of bytes has arrived or the server has
+/// closed the connection, and returns what it wrote.
+async fn first_bytes(stream: &mut TlsStream<TcpStream>, sent: &[u8]) -> Vec<u8> {
+    stream.write_all(sent).await.expect("the bytes are written");
+    let mut read = Vec::new();
+    let mut buffer = [0u8; 512];
+    while read.len() < FRAME_HEADER {
+        let n = tokio::time::timeout(PATIENCE, stream.read(&mut buffer))
+            .await
+            .unwrap_or_else(|_| panic!("the server neither wrote nor closed in time; read {read:?}"))
+            .unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        read.extend_from_slice(&buffer[..n]);
+    }
+    read
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_protocol_alpn_settles_is_the_one_served() {
+    let served = Served::start().await;
+    let mut h2 = served.connect(&[b"h2"]).await;
+    let settings = first_bytes(&mut h2, PREFACE).await;
+    assert_eq!(settings.get(3), Some(&4), "after `h2`, the preface is answered with the server's SETTINGS frame: {settings:?}");
+    for (alpn, settled) in [(&[b"http/1.1".as_slice()][..], "`http/1.1`"), (&[], "no protocol")] {
+        let mut http1 = served.connect(alpn).await;
+        let answer = first_bytes(&mut http1, PREFACE).await;
+        assert!(answer.is_empty(), "after {settled}, the HTTP/2 preface was answered rather than the connection closed: {answer:?}");
+    }
+    let mut misspoken = served.connect(&[b"h2"]).await;
+    let answer = first_bytes(&mut misspoken, b"GET /hit HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(
+        !answer.starts_with(b"HTTP/") && answer.get(3) == Some(&4),
+        "after `h2`, an HTTP/1.1 request is met with the server's SETTINGS frame, not an HTTP/1.1 answer: {:?}",
+        String::from_utf8_lossy(&answer)
+    );
+    drop((h2, misspoken));
+    served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upgrade_over_tls_carries_bytes_both_ways() {
     let served = Served::start().await;

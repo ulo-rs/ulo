@@ -70,14 +70,7 @@ impl Handler for RocketHandler {
         let (body, demand, fill) = BufferedBody::new();
         let app_req = ulo_http::Request { head, body: HttpBody::new(body), conn, upgrade };
         let answer = self.handle.service().respond(request, app_req);
-        let (mut response, data) = answer_reading(answer, data, demand, fill, self.handle.max_body()).await;
-        // hyper 0.14 drops a `Content-Length` written after `Transfer-Encoding` and keeps the
-        // connection open, so the app never sees the pair it refuses. RFC 9112 §6.3 has the server
-        // close the connection after answering such a request; closing after every request
-        // carrying `Transfer-Encoding` covers the pair rocket hides.
-        if request.headers().contains("Transfer-Encoding") {
-            response.headers_mut().insert(http::header::CONNECTION, http::HeaderValue::from_static("close"));
-        }
+        let (response, data) = answer_reading(answer, data, demand, fill, self.handle.max_body()).await;
         if response.extensions().get::<Forwardable>().is_some()
             && let Some(data) = data
         {
@@ -86,7 +79,16 @@ impl Handler for RocketHandler {
         if let Some(routing) = response.extensions().get::<Routing>().cloned() {
             request.local_cache(move || Some(routing));
         }
-        Outcome::Success(convert::response(response, handoff, request.method() == Method::Head).await)
+        let mut answered = convert::response(response, handoff, request.method() == Method::Head).await;
+        // hyper 0.14 drops a `Content-Length` written after `Transfer-Encoding` and keeps the
+        // connection open, so the app never sees the pair it refuses. RFC 9112 §6.3 has the server
+        // close the connection after answering such a request; closing after every request
+        // carrying `Transfer-Encoding` covers the pair rocket hides. Set on rocket's response, the
+        // field holds for the 500 the conversion answers in place of one rocket cannot carry.
+        if request.headers().contains("Transfer-Encoding") {
+            answered.set_raw_header("Connection", "close");
+        }
+        Outcome::Success(answered)
     }
 }
 

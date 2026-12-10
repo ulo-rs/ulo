@@ -76,11 +76,12 @@ four and hold the host to the value declared; no scenario reads `request_body`.
 
 `not_applicable { scenario: "reason" }` is for a scenario no capability describes, such as a wire
 check the host's server makes before the app sees the request. The test is stamped
-`#[ignore = "<reason>"]` in both modes, and a name that is no scenario fails to compile.
+`#[ignore = "<reason>"]` in both modes, or in one mode alone when declared as
+`nested::scenario` or `fallback::scenario`, and a name that is no scenario fails to compile.
 `cargo test -- --ignored` runs it. `routing_extension`, `missing_host_refused` and `drain_http1`
 fail on a host they cannot apply to, as `drain_http2`, `drain_goaway` and `reset_before_head` fail
-on a host that serves no HTTP/2 without TLS; any other scenario passes or fails on what the host
-does.
+on a host that serves no HTTP/2 without TLS, each naming the scenario to declare; any other
+scenario passes or fails on what the host does.
 
 ## Scenarios
 

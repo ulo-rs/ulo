@@ -253,7 +253,7 @@ pub async fn missing_host_refused<H: Host>(mode: Mode) {
         let raw = exchange(&host, answered.as_bytes(), what).await;
         assert_eq!(status_of(&raw), Some(200), "{what}: {}", text(&raw));
     }
-    let mut send = crate::cases::drain::h2_connect(&host).await;
+    let mut send = crate::cases::drain::h2_connect(&host, "missing_host_refused").await;
     let request = http::Request::get(host.url("/hit")).body(()).expect("the request builds");
     let (response, _) = send.send_request(request, true).expect("the stream opens");
     let response = within(host.timer(), PATIENCE, response).await.expect("the stream answers within the patience").expect("the stream answers");

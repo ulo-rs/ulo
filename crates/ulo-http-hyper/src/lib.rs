@@ -50,8 +50,9 @@
 //! backend.
 //!
 //! - HTTP/1.0 and HTTP/1.1, and HTTP/2 over TLS. ALPN offers `h2` and `http/1.1`, and the
-//!   connection's first bytes decide: a client that settled `http/1.1`, or no protocol, and then
-//!   sends the HTTP/2 preface is served HTTP/2.
+//!   protocol it settles is the one served: HTTP/2 after `h2`, HTTP/1.1 after `http/1.1` or when
+//!   the client named no protocol (RFC 9113 §3.3). A client that then speaks the other protocol
+//!   has its connection closed, with no request reaching the app.
 //! - h2c, HTTP/2 without TLS by prior knowledge, when the server enables `.h2c(true)`.
 //! - TLS through `ulo_net::Tls`, on every endpoint of the server.
 //! - Inherited sockets and port 0.

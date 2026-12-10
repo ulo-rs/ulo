@@ -68,9 +68,6 @@
 //!   then takes the whole drain window (see below).
 //! - The request's HTTP version: every request reaches the app as HTTP/1.1 (see below).
 //! - A response header value that is no UTF-8 (see below).
-//! - Failing a response body of known length: the body is collected before rocket writes it, and
-//!   one that fails while collected goes out with the app's status and an empty body
-//!   (`content-length: 0`), logged at `error`. The client reads a successful empty response.
 //!
 //! A client that abandons a response during the drain is `DrainAbandoned::Window`. Once hyper's
 //! server has finished, rocket's launch waits out its whole `shutdown.grace` if anything still
@@ -94,6 +91,10 @@
 //! `content-length: 0` on every 204 and 304, which RFC 9110 §8.6 forbids on a 204; the app hands
 //! it both with an empty body and no length.
 //!
+//! A response body of known length is collected before rocket writes it, so rocket sends its
+//! `Content-Length`. One that fails while collected has had nothing written, and is answered with
+//! the app's 500 problem document in its place, logged at `error`.
+//!
 //! rocket 0.5 keeps no request's protocol version, and builds hyper's response with none. An
 //! HTTP/1.0 request asking `Connection: keep-alive` that the app refuses 400 with
 //! `Connection: close`, for two `Host` lines, keeps its connection, hyper writing `keep-alive` in
@@ -110,7 +111,11 @@
 //! request carrying `Transfer-Encoding` with `Connection: close`.
 //!
 //! A request whose head does not convert to `http` 1's types is answered with rocket's own 400
-//! catcher, before the app sees it.
+//! catcher, before the app sees it, and no error handler sees it. Over HTTP/2, which rocket serves
+//! with prior knowledge as well as over TLS, `h2` 0.3 takes a `:path` with no leading slash that
+//! `http` 1 refuses: `:path: a:b:c` produces one. Over HTTP/1.1 hyper 0.14 refuses such a head
+//! itself, and a fairing that alters the request produces one by adding a header whose name or
+//! value `http` refuses, a value holding LF for instance.
 //!
 //! A WebSocket closed over TLS ends with `close_notify` only if the upgraded I/O's shutdown reaches
 //! the TLS stream. rocket's `IoStream::poll_shutdown` forwards the shutdown to the stream it
