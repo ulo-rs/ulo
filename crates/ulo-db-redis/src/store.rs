@@ -117,8 +117,9 @@ impl Store for Redis {
         })
     }
 
-    /// `ConnectionManager` has no close: its task ends when the last clone drops, so a consumer
-    /// still holding a clone keeps the connection open past this call.
+    /// Drops the module's clone and nothing more. `ConnectionManager` has no close: its task ends
+    /// when the last clone drops, so a provider still holding a clone keeps the connection open,
+    /// and usable, past this call.
     fn close(c: ConnectionManager) -> BoxFuture<'static, ()> {
         Box::pin(async move { drop(c) })
     }

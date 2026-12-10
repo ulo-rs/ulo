@@ -318,14 +318,14 @@ pub(crate) fn check_root_cert(engine: Engine, url: &str) -> Result<(), ulo::BoxE
 /// Parses `url` as `engine`'s SQLx options and reads the root certificate the URL names only under
 /// the ssl modes that verify the server (`verify-ca` and `verify-full`, SQLx's `VerifyCa` and
 /// `VerifyFull` / `VerifyIdentity`), the rule `create` applies; in any other mode SQLx never reads
-/// the file and this returns `Ok`. SQLite has no root certificate, and an engine whose feature is
-/// off is not parsed, so both return `Ok`.
+/// the file and this returns `Ok`. SQLite has no root certificate and returns `Ok`. An engine whose
+/// feature is off cannot be parsed and is refused rather than passed.
 ///
 /// # Errors
 ///
-/// Inside `ulo::Permanent`: a URL that does not parse, a root certificate file that cannot be
-/// read (the message names its path, which is configuration and not a credential), and a file
-/// that is not PEM.
+/// Inside `ulo::Permanent`: a URL that does not parse, an engine not compiled in, a root
+/// certificate file that cannot be read (the message names its path, which is configuration and
+/// not a credential), and a file that is not PEM.
 #[cfg(all(feature = "tls", any(feature = "postgres", feature = "mysql")))]
 pub fn check_url_root_cert(engine: Engine, url: &str) -> Result<(), ulo::BoxError> {
     let verifies = match engine {
@@ -343,9 +343,32 @@ pub fn check_url_root_cert(engine: Engine, url: &str) -> Result<(), ulo::BoxErro
                 .map_err(|e| unreadable_url(engine, url, e))?;
             matches!(connect.get_ssl_mode(), sqlx::mysql::MySqlSslMode::VerifyCa | sqlx::mysql::MySqlSslMode::VerifyIdentity)
         }
-        _ => false,
+        Engine::Sqlite => false,
+        // Reached for an engine whose feature is off; unreachable with all three on.
+        #[allow(unreachable_patterns)]
+        other => {
+            return Err(ulo::Permanent::new(format!(
+                "the {} engine is not compiled into ulo-db-sqlx, so its URL is not read",
+                other.name()
+            ))
+            .into());
+        }
     };
     if verifies { check_root_cert(engine, url) } else { Ok(()) }
+}
+
+#[cfg(all(test, feature = "tls", feature = "postgres", not(feature = "mysql")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_whose_feature_is_off_is_refused_not_passed() {
+        let error = check_url_root_cert(Engine::MySql, "mysql://u:pw@h/db?ssl-mode=verify_ca&ssl-ca=/nope")
+            .expect_err("a MySQL URL is not parsed here");
+        assert!(error.is::<ulo::Permanent>(), "{error}");
+        assert!(!error.to_string().contains("pw"), "{error}");
+        check_url_root_cert(Engine::Sqlite, "sqlite::memory:").expect("SQLite has no root certificate");
+    }
 }
 
 /// The migration lock of Postgres and MySQL pins one pooled connection while SQLx's migrator takes

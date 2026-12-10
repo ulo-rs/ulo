@@ -62,8 +62,10 @@
 //! only a longer wait before a failure: a wrong password fails in 2 ms at 0, 1.2 s at 3 and 9.5 s
 //! at redis-rs's default of 6.
 //!
-//! `close` drops the module's clone of the manager. Its connection ends when the last clone
-//! drops, so a provider still holding one keeps the connection open past shutdown.
+//! `close` does not close the connection. `ConnectionManager` has no close of its own: `close`
+//! drops the module's clone, and the connection ends when the last clone drops. A provider
+//! holding a `Dep<ConnectionManager>`, or any other clone, keeps the connection open, and usable,
+//! past shutdown until it drops that clone.
 //!
 //! # Cargo features
 //!
