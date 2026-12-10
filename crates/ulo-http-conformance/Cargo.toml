@@ -71,3 +71,7 @@ required-features = ["tokio"]
 [[test]]
 name = "ignore_reason"
 required-features = ["tokio"]
+
+[[test]]
+name = "h2_not_served"
+required-features = ["tokio"]

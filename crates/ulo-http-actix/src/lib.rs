@@ -106,7 +106,9 @@
 //! failed write.
 //!
 //! A request whose head does not convert to `http` 1's types is answered by actix's own empty
-//! 400, before the app sees it; a head actix parsed always converts.
+//! 400, before the app sees it, and no error handler sees it. Over HTTP/2, served once actix-web's
+//! `http2` is enabled, `h2` 0.3 takes a `:path` with no leading slash that `http` 1 refuses:
+//! `:path: a:b:c` produces one in the fallback mode.
 
 #![warn(missing_docs)]
 
