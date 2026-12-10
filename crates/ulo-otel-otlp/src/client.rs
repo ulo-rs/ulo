@@ -23,7 +23,8 @@ const MAX_RESPONSE_BODY: u64 = 4 * 1024 * 1024;
 pub(crate) struct UreqClient {
     agent: ureq::Agent,
     /// Applied after whatever the exporter set, so an explicit header replaces one the exporter
-    /// read from `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+    /// read from `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, the reverse of
+    /// `opentelemetry-otlp`'s own merge: a setting given in code wins over the environment.
     headers: Vec<(HeaderName, HeaderValue)>,
 }
 

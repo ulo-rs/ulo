@@ -71,7 +71,7 @@
   `file:` URI and `sqlite://<path>` (diesel rewrites `sqlite://` to `file:`, read in `diesel`
   2.3.14 `src/sqlite/connection/raw.rs:46-50`), and refuses an empty location, a NUL byte, another
   `scheme://`, and `sqlite:<path>`, which diesel opens as a file named after the whole text.
-  `max_size` zero is refused at `max_size`; `wait_timeout_secs` zero is deadpool's "do not wait".
+  `max_size` zero is refused at `max_size`; `wait_timeout_secs` zero is refused at `wait_timeout_secs`, as the SQLx and SeaORM stores refuse a zero acquire timeout: deadpool reads it as "do not wait", which fails `get` whenever no connection is free. A Postgres URL whose `sslmode` is not `disable` and a MySQL URL asking for TLS are refused at `url`, since the store connects without TLS.
 - **`secrets`:** the password as written and percent-decoded, from the userinfo and from a
   `password=` query parameter, as D2's `password_forms`; none for SQLite.
 - **`wait_timeout_secs` set** gives the pool `deadpool::Runtime::Tokio1`, which deadpool needs for

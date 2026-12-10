@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::format::{Format, dotenv};
-use crate::problems::Problems;
+use crate::problems::{Problem, Problems};
 use crate::tree::{Node, Origin, Tree, Value};
 
 mod sealed {
@@ -17,8 +17,8 @@ mod sealed {
 /// One layer of configuration, read by [`ConfigBuilder::load`](crate::ConfigBuilder::load).
 ///
 /// Sealed: the sources are this crate's [`File`], [`DotEnv`], [`Env`], [`Values`],
-/// [`Defaults::of`]'s [`TypeDefaults`] and the unit [`Defaults`]. There is no remote source: a
-/// network read before anything serves is not one `load` bounds or retries.
+/// and [`Defaults::of`]'s [`TypeDefaults`]. There is no remote source: a network read before
+/// anything serves is not one `load` bounds or retries.
 pub trait Source: sealed::Sealed {
     /// Reads the source. Never fails; a failure is recorded in the layer.
     fn read(&self) -> Layer;
@@ -31,7 +31,6 @@ pub trait Source: sealed::Sealed {
 pub struct Layer {
     pub(crate) tree: Tree,
     pub(crate) failures: Vec<SourceFailure>,
-    pub(crate) defaults: bool,
 }
 
 pub(crate) struct SourceFailure {
@@ -42,7 +41,7 @@ pub(crate) struct SourceFailure {
 
 impl Layer {
     fn of(tree: Tree) -> Layer {
-        Layer { tree, failures: Vec::new(), defaults: false }
+        Layer { tree, failures: Vec::new() }
     }
 
     fn failed(source: &str, message: impl Into<String>) -> Layer {
@@ -52,11 +51,7 @@ impl Layer {
     }
 
     fn failed_with(source: &str, problems: Problems) -> Layer {
-        Layer {
-            tree: Tree::empty(),
-            failures: vec![SourceFailure { source: source.to_owned(), problems }],
-            defaults: false,
-        }
+        Layer { tree: Tree::empty(), failures: vec![SourceFailure { source: source.to_owned(), problems }] }
     }
 }
 
@@ -97,8 +92,14 @@ fn segments(name: &str, prefix: Option<&str>, separator: &str) -> Option<Vec<Str
 
 /// The defaults source: [`Defaults::of`] builds the layer that carries a type's `Default`.
 ///
-/// The unit value `Defaults` is itself a [`Source`], accepted and inert: it names no type, so it
-/// supplies no value.
+/// `Defaults` is not itself a [`Source`]: a layer needs the type whose `Default` it carries, so
+/// `.source(Defaults)` does not compile.
+///
+/// ```compile_fail
+/// use ulo_config::{Config, Defaults};
+///
+/// let _ = Config::builder().source(Defaults);
+/// ```
 ///
 /// A section that wants defaults either goes through [`Defaults::of`] or writes `#[serde(default)]`
 /// on the type or its fields, which serde fills when no source supplied the value.
@@ -165,14 +166,6 @@ impl Defaults {
     pub fn of<T: Default + Serialize>() -> TypeDefaults {
         let value = serde_json::to_value(T::default()).map_err(|error| format!("{}'s default cannot be read as configuration: {error}", std::any::type_name::<T>()));
         TypeDefaults { value, path: Vec::new() }
-    }
-}
-
-impl sealed::Sealed for Defaults {}
-
-impl Source for Defaults {
-    fn read(&self) -> Layer {
-        Layer { tree: Tree::empty(), failures: Vec::new(), defaults: true }
     }
 }
 
@@ -490,17 +483,16 @@ impl Source for Env {
     }
 }
 
-/// A value of a type a [`Values`] entry accepts, converted from `bool`, `i8` to `i64`, `u8` to
-/// `u32`, `f32`, `f64`, `&str` and `String` through `From`.
+/// A value of a type a [`Values`] entry accepts, converted from `bool`, every integer type up to
+/// 64 bits, `isize`, `usize`, `f32`, `f64`, `&str` and `String` through `From`.
 ///
-/// `u64`, `usize` and the 128-bit integers have no conversion, since not every value fits an
-/// `i64`; convert first, or write the number as text. `Debug` prints the variant alone.
+/// `i128` and `u128` have no conversion; write the number as text. `Debug` prints the variant alone.
 #[derive(Clone, PartialEq)]
 pub enum Scalar {
     /// A boolean.
     Bool(bool),
     /// An integer, read by any integer field it fits and by a float field.
-    Integer(i64),
+    Integer(i128),
     /// A float, read by an `f32` or `f64` field.
     Float(f64),
     /// Text, read by a string field. Unlike a variable's value it is not parsed as a number or
@@ -531,13 +523,16 @@ macro_rules! scalar_from {
 }
 
 scalar_from! {
-    i8 => Integer as i64,
-    i16 => Integer as i64,
-    i32 => Integer as i64,
-    i64 => Integer as i64,
-    u8 => Integer as i64,
-    u16 => Integer as i64,
-    u32 => Integer as i64,
+    i8 => Integer as i128,
+    i16 => Integer as i128,
+    i32 => Integer as i128,
+    i64 => Integer as i128,
+    isize => Integer as i128,
+    u8 => Integer as i128,
+    u16 => Integer as i128,
+    u32 => Integer as i128,
+    u64 => Integer as i128,
+    usize => Integer as i128,
     f32 => Float as f64,
     f64 => Float as f64,
 }
@@ -585,8 +580,11 @@ impl Values {
     }
 
     /// Sets `value` at the dotted `path`, making the tables on the way. A later `set` of the same
-    /// path replaces the earlier one. The path takes no `[n]` index: `hosts[0]` is a key of that
-    /// name, not an array element. An empty path sets nothing.
+    /// path replaces the earlier one. An empty path sets nothing.
+    ///
+    /// The path takes no `[n]` index: `Values` sets keys and not array elements, and a section read
+    /// would take `hosts[0]` as an element, so a path with a `[` or `]` in it is a failure of the
+    /// source, reported by every section read.
     pub fn set(mut self, path: impl Into<String>, value: impl Into<Scalar>) -> Self {
         self.entries.push((path.into(), value.into()));
         self
@@ -598,17 +596,34 @@ impl sealed::Sealed for Values {}
 impl Source for Values {
     fn read(&self) -> Layer {
         let mut tree = Tree::empty();
+        let mut problems = Problems::new();
         for (key, scalar) in &self.entries {
+            if key.contains(['[', ']']) {
+                problems.list.push(Problem {
+                    path: key.clone(),
+                    origin: Some(Origin::Explicit { key: key.clone() }),
+                    message: String::from(
+                        "a `Values` path names keys and takes no `[n]` index; a section read would take it as an array element",
+                    ),
+                    flattened: false,
+                    truncated: false,
+                });
+                continue;
+            }
             let path: Vec<String> = key.split('.').filter(|segment| !segment.is_empty()).map(str::to_owned).collect();
             let value = match scalar {
                 Scalar::Bool(flag) => Value::Bool(*flag),
-                Scalar::Integer(number) => Value::Integer(i128::from(*number)),
+                Scalar::Integer(number) => Value::Integer(*number),
                 Scalar::Float(number) => Value::Float(*number),
                 Scalar::String(text) => Value::String(text.clone()),
             };
             tree.set(&path, Node { value, origin: Origin::Explicit { key: key.clone() } });
         }
-        Layer::of(tree)
+        let mut layer = Layer::of(tree);
+        if !problems.is_empty() {
+            layer.failures.push(SourceFailure { source: String::from("values set in code"), problems });
+        }
+        layer
     }
 }
 
@@ -649,8 +664,7 @@ mod tests {
         Section::<Service>::read(config, path).value().cloned().map_err(ToString::to_string)
     }
 
-    /// A default the type itself refuses is reported with the origin `default`, where the unit
-    /// `Defaults` supplies nothing and the problem would name a missing field.
+    /// A default the type itself refuses is reported with the origin `default`.
     #[test]
     fn a_default_shows_its_origin_in_a_problem() {
         let config = Config::builder().source(Defaults::of::<Service>()).load();
@@ -673,18 +687,33 @@ mod tests {
         assert_eq!((service.name, service.port, service.label), (Named("api".into()), 8080, None));
     }
 
+    /// A `[n]` in a `Values` path is a failure of the source, reported by a section the key is not
+    /// in.
+    #[test]
+    fn a_bracketed_values_path_is_a_reported_failure() {
+        let config = Config::builder().source(Values::new().set("hosts[0]", "a").set("port", 80)).load();
+        let section = Section::<u16>::read(&config, "port");
+        let text = section.value().expect_err("the source failed").to_string();
+        assert!(text.contains("hosts[0]") && text.contains("takes no `[n]` index"), "{text}");
+        assert!(text.contains("value set for hosts[0]"), "{text}");
+    }
+
+    /// `u64` and `usize` convert, at every value of the type.
+    #[test]
+    fn unsigned_64_bit_values_convert_whole() {
+        let config = Config::builder()
+            .source(Values::new().set("n", u64::MAX).set("workers", 4_usize).set("m", i64::MIN))
+            .load();
+        assert_eq!(Section::<u64>::read(&config, "n").value().ok(), Some(&u64::MAX));
+        assert_eq!(Section::<usize>::read(&config, "workers").value().ok(), Some(&4));
+        assert_eq!(Section::<i64>::read(&config, "m").value().ok(), Some(&i64::MIN));
+    }
+
     /// `at` places the defaults under a section's path.
     #[test]
     fn defaults_at_a_path_fill_that_section() {
         let config = Config::builder().source(Defaults::of::<Service>().at("svc")).source(Values::new().set("svc.name", "api")).load();
         assert_eq!(read(&config, "svc").expect("the section reads").port, 8080);
-    }
-
-    /// The unit `Defaults` stays accepted and supplies nothing.
-    #[test]
-    fn the_unit_defaults_is_inert() {
-        let config = Config::builder().source(Defaults).load();
-        assert!(read(&config, "").is_err());
     }
 
     /// A map keyed by something that is not text cannot be a tree; the layer reports it.

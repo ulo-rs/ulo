@@ -89,13 +89,14 @@ impl SpawnBlocking for Given {
     }
 
     /// Required by the trait and reached only by `SyncConnectionWrapper::new` and `establish`,
-    /// which this crate calls neither of. A `Given` is the handle of the runtime the app was given,
-    /// and a function with no argument has no such runtime to read, so it panics rather than look
-    /// one up or build one. A connection of the SQLite pool's type is made through the pool.
+    /// which the store's pool calls neither of. A caller that establishes
+    /// `SyncConnectionWrapper::<SqliteConnection, Given>` directly gets the handle of the runtime
+    /// it is running on; outside any runtime this panics, because it builds none.
     fn get_runtime() -> Self {
-        panic!(
-            "ulo_db_diesel::Given has no runtime of its own; SQLite connections of this type are made by the store's pool"
-        )
+        match Handle::try_current() {
+            Ok(handle) => Given { handle },
+            Err(_) => panic!("ulo_db_diesel::Given found no Tokio runtime to take blocking work from"),
+        }
     }
 }
 
@@ -479,3 +480,24 @@ pub use mysql::{MySql, MySqlPool};
 pub use postgres::{PgPool, Postgres};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{Sqlite, SqlitePool};
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use diesel_async::sync_connection_wrapper::SpawnBlocking;
+
+    use super::*;
+
+    #[test]
+    fn get_runtime_takes_the_calling_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let id = runtime.handle().id();
+        let given = runtime.block_on(async { <Given as SpawnBlocking>::get_runtime() });
+        assert_eq!(given.handle.id(), id);
+    }
+
+    #[test]
+    #[should_panic(expected = "found no Tokio runtime")]
+    fn get_runtime_outside_a_runtime_panics() {
+        let _ = <Given as SpawnBlocking>::get_runtime();
+    }
+}
