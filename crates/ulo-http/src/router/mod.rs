@@ -36,6 +36,9 @@ pub(crate) struct Router {
     /// Every method some route answers, `GET`, `HEAD` and `OPTIONS` always among them: a method
     /// outside it is 501 on a matching path.
     served: Vec<Method>,
+    /// The largest body limit any route takes, the server's `max_body` when that is larger: the
+    /// limit a request body is read under before routing decides its own.
+    pub(crate) max_body_ceiling: u64,
 }
 
 /// One pattern and the handlers answering it, by method.
@@ -213,7 +216,8 @@ impl Router {
                 served.push(method.clone());
             }
         }
-        Ok(Router { routes, served })
+        let max_body_ceiling = routes.iter().flat_map(|entry| &entry.methods).map(|(_, target)| target.max_body).fold(default_max_body, u64::max);
+        Ok(Router { routes, served, max_body_ceiling })
     }
 
     /// The most specific pattern matching `path` decides: its handler for `method`, then a `GET`

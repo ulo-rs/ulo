@@ -73,6 +73,15 @@ pub struct Running {
 /// Starts the app, or answers what `listen()` refused it with: the route table and the
 /// pre-dispatch stage are built there.
 async fn launch(root: Root, drain: Option<Duration>) -> Result<Running, StartupError> {
+    launch_serving(root, drain, |server| server).await
+}
+
+/// [`launch`] with the server's settings changed by `configure` before it binds.
+async fn launch_serving(
+    root: Root,
+    drain: Option<Duration>,
+    configure: impl FnOnce(ulo_http::Server<Keeper>) -> ulo_http::Server<Keeper>,
+) -> Result<Running, StartupError> {
     let keeper = Keeper::default();
     let builder = App::builder(root).runtime(ulo_runtime_tokio::Tokio::current());
     let builder = match drain {
@@ -85,7 +94,7 @@ async fn launch(root: Root, drain: Option<Duration>) -> Result<Running, StartupE
         .connect()
         .await
         .expect("the app connects")
-        .bind(ulo_http::Server::with_backend("127.0.0.1:0", keeper.clone()))
+        .bind(configure(ulo_http::Server::with_backend("127.0.0.1:0", keeper.clone())))
         .listen();
     let app = tokio::time::timeout(PATIENCE, app).await.expect("listen finished in time")?;
     let handle = app.handle();
@@ -99,6 +108,11 @@ async fn launch(root: Root, drain: Option<Duration>) -> Result<Running, StartupE
 /// Starts the app; panics when `listen()` refuses it.
 pub async fn start(register: fn(&mut ModuleDef<'_>)) -> Running {
     launch(Root(register), None).await.unwrap_or_else(|error| panic!("the app listens: {error}"))
+}
+
+/// Starts the app on a server whose `max_body` is `bytes`; panics when `listen()` refuses it.
+pub async fn start_with_max_body(register: fn(&mut ModuleDef<'_>), bytes: u64) -> Running {
+    launch_serving(Root(register), None, |server| server.max_body(bytes)).await.unwrap_or_else(|error| panic!("the app listens: {error}"))
 }
 
 /// Starts the app with a drain window of `window`, after which a call still running is abandoned.

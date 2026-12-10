@@ -253,8 +253,9 @@ async fn a_post_that_is_not_json_is_415_and_a_body_that_is_no_request_is_a_reque
     assert!(seen.requests().is_empty(), "the engine heard nothing of either");
 
     let json = [("content-type", "application/json")];
-    // A body that is not UTF-8 is not JSON, whatever a reader that skips string contents makes of it.
-    for body in [&b"NONSENSE"[..], br#"{"query":"#, b"{\"query\":\"\xff\"}"] {
+    // A body that is not UTF-8 is not JSON, whatever a reader that skips string contents makes of
+    // it, and neither is an empty one.
+    for body in [&b"NONSENSE"[..], br#"{"query":"#, b"{\"query\":\"\xff\"}", b""] {
         let unparsed = app.call("POST", "/graphql", &json, body).await;
         let shown = String::from_utf8_lossy(body);
         assert_eq!(unparsed.status, StatusCode::BAD_REQUEST, "{shown}: {}", unparsed.text());

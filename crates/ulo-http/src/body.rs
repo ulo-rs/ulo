@@ -1,4 +1,6 @@
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -6,7 +8,7 @@ use futures_core::Stream;
 use http_body::{Body as _, Frame, SizeHint};
 use http_body_util::combinators::UnsyncBoxBody;
 use ulo::{BoxError, ExecutionRef};
-use ulo_transport::Tracked;
+use ulo_transport::{ExtractError, Tracked};
 
 /// The one body type of requests and responses: a stream of `Bytes` frames, the `http_body::Body`
 /// every backend converts to and from at its edge.
@@ -19,6 +21,10 @@ pub struct HttpBody {
     /// rebuilt around this one through [`HttpBody::new`] starts unmarked and is wrapped again, and
     /// its end is reported once, the first report winning.
     tracked: bool,
+    /// The limit of the [`Capped`] this body is, so a second [`capped`](Self::capped) lowers it
+    /// in place and the bytes already read keep counting. A body rebuilt around this one through
+    /// [`HttpBody::new`] starts without one, and a second cap is wrapped around it.
+    cap: Option<Arc<AtomicU64>>,
 }
 
 /// `HttpBody` under the name a response reads with: `Body::stream(s)`.
@@ -67,7 +73,22 @@ impl HttpBody {
         B::Error: Into<BoxError>,
     {
         use http_body_util::BodyExt;
-        HttpBody { inner: body.map_err(Into::into).boxed_unsync(), tracked: false }
+        HttpBody { inner: body.map_err(Into::into).boxed_unsync(), tracked: false, cap: None }
+    }
+
+    /// This request body held to `limit` bytes: a data frame that takes the count past it, or a
+    /// size hint whose lower bound already does, ends the body with an
+    /// `ExtractError::TooLarge` naming `body` and `limit`, boxed, and nothing after it. A body
+    /// this already returned is narrowed in place, keeping the bytes it has read, so a limit set
+    /// after routing counts what a pre-dispatch entry read before it.
+    pub(crate) fn capped(self, limit: u64) -> HttpBody {
+        if let Some(cap) = &self.cap {
+            cap.fetch_min(limit, Ordering::AcqRel);
+            return self;
+        }
+        let cap = Arc::new(AtomicU64::new(limit));
+        let body = HttpBody::new(Capped { inner: self, limit: Arc::clone(&cap), read: 0, ended: false });
+        HttpBody { cap: Some(cap), ..body }
     }
 
     /// This body wrapped in `Tracked`, so the execution's `on_stream_end` callbacks learn whether
@@ -145,6 +166,57 @@ impl http_body::Body for HttpBody {
 
     fn is_end_stream(&self) -> bool {
         self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// A request body held to a limit that [`HttpBody::capped`] may lower while it is read.
+struct Capped {
+    inner: HttpBody,
+    limit: Arc<AtomicU64>,
+    read: u64,
+    /// The limit was passed: the error frame went out and nothing follows it.
+    ended: bool,
+}
+
+impl Capped {
+    fn refuse(&mut self, limit: u64) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        self.ended = true;
+        Poll::Ready(Some(Err(Box::new(ExtractError::too_large("body", limit)))))
+    }
+}
+
+impl http_body::Body for Capped {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        if this.ended {
+            return Poll::Ready(None);
+        }
+        let limit = this.limit.load(Ordering::Acquire);
+        // A body that declares more than the limit is refused before any of it is read.
+        if this.read.saturating_add(this.inner.size_hint().lower()) > limit {
+            return this.refuse(limit);
+        }
+        let frame = std::task::ready!(Pin::new(&mut this.inner).poll_frame(cx));
+        if let Some(Ok(frame)) = &frame
+            && let Some(data) = frame.data_ref()
+        {
+            this.read = this.read.saturating_add(data.len() as u64);
+            if this.read > limit {
+                return this.refuse(limit);
+            }
+        }
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.ended || self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {

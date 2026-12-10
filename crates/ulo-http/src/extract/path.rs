@@ -16,8 +16,9 @@ use crate::transport::Http;
 /// every guard.
 ///
 /// Each value is percent-decoded but for `%2F`, which stays as sent, so a value from one segment
-/// holds no `/`; a `{*rest}` value spans segments and holds the `/` between them. Bytes that do not
-/// decode as UTF-8 become U+FFFD rather than failing.
+/// holds no `/`; a `{*rest}` value spans segments and holds the `/` between them. A value that is
+/// not UTF-8 once decoded fails the call with 400 `Malformed` naming `path`, after the guards and
+/// interceptors admit, whether or not the handler takes a `Path`.
 ///
 /// ```
 /// # use ulo::{controller, handlers};

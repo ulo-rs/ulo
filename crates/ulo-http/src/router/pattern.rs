@@ -8,8 +8,9 @@
 //! A request path's segments are percent-decoded before they are compared or captured, as path
 //! decoding rather than form decoding: `+` stays `+`, and an encoded slash, `%2F` or `%2f`, stays
 //! as the client wrote it, so a `/` in a captured value is always a separator the client sent.
-//! A decoded byte sequence that is not UTF-8 is captured with U+FFFD in place of each invalid
-//! sequence.
+//! A parameter whose decoded bytes are not UTF-8 is captured as no value: the route still matches,
+//! and [`PathParams`] records the parameter's name, which the service answers 400. A static segment
+//! whose decoded bytes are not UTF-8 matches only the same escapes written in the pattern.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -98,7 +99,7 @@ impl Pattern {
     /// `matches` over a path already normalized and split, so the router splits a request path
     /// once for every pattern it tries. A parameter or a rest never captures an empty segment.
     pub(crate) fn match_split(&self, path: &str, pieces: &[(usize, &str)]) -> Option<PathParams> {
-        let mut pairs = Vec::new();
+        let mut params = PathParams::default();
         for (index, segment) in self.segments.iter().enumerate() {
             match segment {
                 Segment::Rest(name) => {
@@ -106,8 +107,8 @@ impl Pattern {
                     if piece.is_empty() {
                         return None;
                     }
-                    pairs.push((Arc::clone(name), decode(&path[offset..]).into_owned()));
-                    return Some(PathParams { pairs });
+                    params.capture(name, decode(&path[offset..]));
+                    return Some(params);
                 }
                 Segment::Static(text) => {
                     let &(_, piece) = pieces.get(index)?;
@@ -120,11 +121,11 @@ impl Pattern {
                     if piece.is_empty() {
                         return None;
                     }
-                    pairs.push((Arc::clone(name), decode(piece).into_owned()));
+                    params.capture(name, decode(piece));
                 }
             }
         }
-        (pieces.len() == self.segments.len()).then_some(PathParams { pairs })
+        (pieces.len() == self.segments.len()).then_some(params)
     }
 
     fn shape(&self) -> Shape<'_> {
@@ -442,8 +443,9 @@ fn parse_segments(text: &str, scope: bool) -> Result<Vec<Segment>, Cow<'static, 
         } else {
             // Decoded as a request segment is, so the router, a scope at runtime and the
             // comparison of a scope with a route pattern in `prepare` read one form whichever
-            // side wrote `%C3%A9` and whichever wrote `é`.
-            Segment::Static(decode(piece).into_owned())
+            // side wrote `%C3%A9` and whichever wrote `é`. Escapes that decode to no UTF-8 stay as
+            // written, and a request segment matches them as written.
+            Segment::Static(decode(piece).map_or_else(|| piece.to_owned(), Cow::into_owned))
         };
         segments.push(segment);
     }
@@ -488,11 +490,11 @@ fn check_name(name: &str) -> Result<(), &'static str> {
 /// equal as sent, or equal once decoded, so `/caf%C3%A9` matches the pattern `/café` and the
 /// pattern `/caf%C3%A9` alike.
 fn static_matches(text: &str, piece: &str) -> bool {
-    text == piece || (piece.contains('%') && decode(piece) == text)
+    text == piece || (piece.contains('%') && decode(piece).is_some_and(|decoded| decoded == text))
 }
 
-/// `piece` percent-decoded, an invalid UTF-8 sequence read as U+FFFD, with each encoded slash left
-/// as written: a value captured from one segment then holds no `/`. A path holding a dot segment
+/// `piece` percent-decoded, `None` when the decoded bytes are not UTF-8, with each encoded slash
+/// left as written: a value captured from one segment then holds no `/`. A path holding a dot segment
 /// or a `\`, raw or as `%5C`, is refused before routing, so no captured value holds a `\` or a
 /// dot segment either. That keeps `root.join(value)` from walking out of `root` through a
 /// separator or a dot segment, not from every way out: a Windows `Path::join` replaces `root`
@@ -500,21 +502,21 @@ fn static_matches(text: &str, piece: &str) -> bool {
 /// ordinary value. `Path`'s documentation gives the check an application joining a value runs.
 /// `%252F` decodes to the text `%2F` as well, so a captured `%2F` does not say which of the two
 /// the client sent.
-fn decode(piece: &str) -> Cow<'_, str> {
+fn decode(piece: &str) -> Option<Cow<'_, str>> {
     let Some(first) = encoded_slash(piece) else {
-        return percent_decode_str(piece).decode_utf8_lossy();
+        return percent_decode_str(piece).decode_utf8().ok();
     };
     let mut decoded = String::with_capacity(piece.len());
     let mut rest = piece;
     let mut at = Some(first);
     while let Some(slash) = at {
-        decoded.push_str(&percent_decode_str(&rest[..slash]).decode_utf8_lossy());
+        decoded.push_str(&percent_decode_str(&rest[..slash]).decode_utf8().ok()?);
         decoded.push_str(&rest[slash..slash + 3]);
         rest = &rest[slash + 3..];
         at = encoded_slash(rest);
     }
-    decoded.push_str(&percent_decode_str(rest).decode_utf8_lossy());
-    Cow::Owned(decoded)
+    decoded.push_str(&percent_decode_str(rest).decode_utf8().ok()?);
+    Some(Cow::Owned(decoded))
 }
 
 /// The byte offset of the first `%2F` or `%2f` in `text`.
@@ -528,11 +530,37 @@ mod tests {
 
     #[test]
     fn an_encoded_slash_stays_as_written_and_everything_else_decodes() {
-        assert_eq!(decode("a%20b%2Fc%2fd%2520"), "a b%2Fc%2fd%20");
-        assert_eq!(decode("..%2F..%2Fetc"), "..%2F..%2Fetc");
-        assert_eq!(decode("%%2F"), "%%2F", "a `%` that starts no escape is kept, and the slash after it too");
-        assert_eq!(decode("%C3%A9%2F%C3%A9"), "é%2Fé");
-        assert_eq!(decode("plain"), "plain");
+        assert_eq!(decode("a%20b%2Fc%2fd%2520").as_deref(), Some("a b%2Fc%2fd%20"));
+        assert_eq!(decode("..%2F..%2Fetc").as_deref(), Some("..%2F..%2Fetc"));
+        assert_eq!(decode("%%2F").as_deref(), Some("%%2F"), "a `%` that starts no escape is kept, and the slash after it too");
+        assert_eq!(decode("%C3%A9%2F%C3%A9").as_deref(), Some("é%2Fé"));
+        assert_eq!(decode("plain").as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn bytes_that_decode_to_no_utf_8_are_no_value_on_either_side_of_an_encoded_slash() {
+        for piece in ["%FF", "a%C3", "%C3%28", "%FF%2Fok", "ok%2F%FF", "%ED%A0%80"] {
+            assert_eq!(decode(piece), None, "{piece}");
+        }
+    }
+
+    #[test]
+    fn a_parameter_that_decodes_to_no_utf_8_is_named_and_the_route_still_matches() {
+        let pattern = Pattern::parse("/files/{name}/{*rest}").expect("the pattern parses");
+        let params = pattern.matches("/files/%FFx/a/b").expect("the route matches");
+        assert_eq!(params.undecodable.as_deref(), Some("name"));
+        assert_eq!(params.get("rest"), Some("a/b"));
+        assert_eq!(params.get("name"), None);
+        let params = pattern.matches("/files/ok/%C3").expect("the route matches");
+        assert_eq!(params.undecodable.as_deref(), Some("rest"));
+        assert!(pattern.matches("/files/caf%C3%A9/x").expect("the route matches").undecodable.is_none());
+    }
+
+    #[test]
+    fn a_static_segment_matches_an_undecodable_escape_only_as_written() {
+        let pattern = Pattern::parse("/raw/%FF").expect("the pattern parses");
+        assert!(pattern.matches("/raw/%FF").is_some());
+        assert!(pattern.matches("/raw/%EF%BF%BD").is_none(), "U+FFFD is not the escape the pattern holds");
     }
 
     /// Whether `route` matches every path the scope `exclude` shares with `pattern`, `None` when
