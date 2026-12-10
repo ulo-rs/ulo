@@ -135,7 +135,8 @@ async fn post<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError
         return Err(ExtractError::unsupported_media_type("body", "application/json").into());
     }
     let media = Media::negotiate(cx.headers())?;
-    let body = <Bytes as FromCall<Http>>::from_call(&cx).await?;
+    // An empty body is a request that is not JSON, answered in the response format as one is.
+    let body = <Option<Bytes> as FromCall<Http>>::from_call(&cx).await?.unwrap_or_default();
     let request = match decode_json::<GqlRequest>(&body) {
         Ok(request) => request,
         Err(failure) => {

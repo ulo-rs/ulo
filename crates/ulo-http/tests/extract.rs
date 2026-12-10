@@ -78,6 +78,17 @@ impl Inputs {
         id.to_string()
     }
 
+    #[ulo_http::get("/echo/{name}/{*rest}")]
+    fn echo(&self, Path((name, rest)): Path<(String, String)>) -> String {
+        format!("{name}|{rest}")
+    }
+
+    /// Reads no path parameter.
+    #[ulo_http::get("/ignores/{name}")]
+    fn ignores(&self) -> &'static str {
+        "ran"
+    }
+
     #[ulo_http::get("/record/{id}")]
     fn record(&self, Path(ids): Path<Ids>) -> String {
         ids.id.to_string()
@@ -193,6 +204,40 @@ impl Inputs {
     #[meta(MaxBody(8))]
     fn bytes(&self, bytes: Bytes) -> String {
         bytes.len().to_string()
+    }
+
+    #[ulo_http::post("/json-small")]
+    #[meta(MaxBody(8))]
+    fn json_small(&self, Json(value): Json<serde_json::Value>) -> String {
+        value.to_string()
+    }
+
+    #[ulo_http::post("/optional/bytes")]
+    fn optional_bytes(&self, bytes: Option<Bytes>) -> String {
+        bytes.map_or_else(|| "none".to_owned(), |bytes| format!("{:?}", bytes))
+    }
+
+    #[ulo_http::post("/optional/form")]
+    fn optional_form(&self, login: Option<Form<Login>>) -> String {
+        login.map_or_else(|| "none".to_owned(), |Form(login)| login.user)
+    }
+
+    #[ulo_http::post("/optional/stream")]
+    async fn optional_stream(&self, body: Option<BodyStream>) -> String {
+        let Some(mut body) = body else { return "none".to_owned() };
+        let mut read = Vec::new();
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(bytes) => read.extend_from_slice(&bytes),
+                Err(error) => return describe_boxed(&error),
+            }
+        }
+        String::from_utf8_lossy(&read).into_owned()
+    }
+
+    #[ulo_http::post("/optional/upload")]
+    fn optional_upload(&self, parts: Option<Multipart>) -> &'static str {
+        if parts.is_some() { "some" } else { "none" }
     }
 
     #[ulo_http::get("/host")]
@@ -669,5 +714,92 @@ async fn a_validated_query_beside_a_json_body_reads_each_from_its_own_part() {
 
     apps.succeeds(call("/spelled/valid-query?name=pen&qty=3"), "pen|3|2").await;
     apps.fails(call("/spelled/valid-query?name=pen&qty=0"), StatusCode::UNPROCESSABLE_ENTITY, "Invalid|Query|1").await;
+    apps.stop().await;
+}
+
+/// A path parameter whose percent-decoded bytes are not UTF-8 fails the request with
+/// `Malformed` naming `path`, 400, whether or not the handler reads it, and the detail names the
+/// parameter without its bytes.
+#[tokio::test]
+async fn a_path_parameter_that_decodes_to_no_utf_8_fails_400_and_is_never_read_lossily() {
+    let apps = Apps::start().await;
+
+    apps.succeeds(|| Call::get("/echo/caf%C3%A9/a%20b/c"), "café|a b/c").await;
+    for path in ["/echo/%FF/x", "/echo/ok/x/%C3", "/ignores/a%E9b"] {
+        let reply = apps.fails(move || Call::get(path), BAD, "Malformed|path").await;
+        let detail = reply.json()["detail"].as_str().unwrap_or_default().to_owned();
+        assert!(detail.contains("is not UTF-8"), "{path}: {detail}");
+        assert!(!detail.contains('\u{FFFD}') && !detail.contains("%E9") && !detail.contains("%FF"), "{path}: {detail}");
+    }
+    let named = apps.plain.send(Call::get("/echo/ok/%FF")).await;
+    assert!(named.text().contains("`rest`"), "the detail names the parameter: {}", named.text());
+    apps.stop().await;
+}
+
+/// A body of unknown length with no frame, or with an empty one, is a request with no body, as
+/// `Content-Length: 0` is: the length is learned by reading the first frame.
+fn no_frames(path: &'static str) -> impl Fn() -> Call {
+    move || Call::new(Method::POST, path).chunks(Vec::<&str>::new())
+}
+
+fn one_empty_frame(path: &'static str) -> impl Fn() -> Call {
+    move || Call::new(Method::POST, path).chunks([""])
+}
+
+/// For a body extractor, absent is an empty body, decided before the media type: `Option<E>` is
+/// `None` for one whatever its `Content-Type`, a body of unknown length included.
+#[tokio::test]
+async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_media_type_check() {
+    let apps = Apps::start().await;
+
+    for path in ["/spelled/optional", "/optional/bytes", "/optional/form", "/optional/stream", "/optional/upload"] {
+        apps.succeeds(move || Call::new(Method::POST, path), "none").await;
+        apps.succeeds(move || Call::new(Method::POST, path).header("content-length", "0"), "none").await;
+        apps.succeeds(no_frames(path), "none").await;
+        apps.succeeds(one_empty_frame(path), "none").await;
+        apps.succeeds(move || Call::new(Method::POST, path).header("content-type", "text/plain").chunks(Vec::<&str>::new()), "none").await;
+        apps.succeeds(move || Call::new(Method::POST, path).header("content-type", "application/json").chunks([""]), "none").await;
+    }
+    apps.stop().await;
+}
+
+/// A bare body extractor fails an empty body `Missing` before it reads the media type, so a body
+/// of unknown length that turns out empty answers as one of `Content-Length: 0` does.
+#[tokio::test]
+async fn a_bare_body_extractor_fails_an_empty_body_missing_before_the_media_type() {
+    let apps = Apps::start().await;
+
+    for path in ["/json", "/form", "/bytes", "/stream-through", "/upload"] {
+        apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain"), BAD, "Missing|body").await;
+        apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain").chunks(Vec::<&str>::new()), BAD, "Missing|body").await;
+        apps.fails(move || Call::new(Method::POST, path).chunks([""]), BAD, "Missing|body").await;
+    }
+    apps.stop().await;
+}
+
+/// A body with bytes gets the media-type check before any check of its content, its size
+/// included, whether its length is declared or learned by reading.
+#[tokio::test]
+async fn a_body_with_bytes_is_checked_for_its_media_type_before_its_size() {
+    let apps = Apps::start().await;
+    let known = |content_type: &'static str| move || Call::new(Method::POST, "/json-small").header("content-type", content_type).body("[1,2,3,4,5,6]");
+    let unknown = |content_type: &'static str| move || Call::new(Method::POST, "/json-small").header("content-type", content_type).chunks(["[1,2,3,4,5,6]"]);
+
+    apps.fails(known("text/plain"), StatusCode::UNSUPPORTED_MEDIA_TYPE, "UnsupportedMediaType|body|application/json").await;
+    apps.fails(unknown("text/plain"), StatusCode::UNSUPPORTED_MEDIA_TYPE, "UnsupportedMediaType|body|application/json").await;
+    apps.fails(known("application/json"), StatusCode::PAYLOAD_TOO_LARGE, "TooLarge|body|8").await;
+    apps.fails(unknown("application/json"), StatusCode::PAYLOAD_TOO_LARGE, "TooLarge|body|8").await;
+    apps.succeeds(|| Call::new(Method::POST, "/json-small").header("content-type", "application/json").chunks(["", "[1,", "2]"]), "[1,2]").await;
+    apps.stop().await;
+}
+
+/// The first frame read to learn whether the body is empty reaches the handler: an empty frame
+/// before it is skipped, and the frames after it follow in order.
+#[tokio::test]
+async fn the_frame_read_to_find_the_body_s_first_byte_is_handed_on_with_the_rest() {
+    let apps = Apps::start().await;
+
+    apps.succeeds(|| Call::new(Method::POST, "/optional/stream").chunks(["", "ab", "", "cd"]), "abcd").await;
+    apps.succeeds(|| Call::new(Method::POST, "/optional/bytes").chunks(["", "ab", "cd"]), "b\"abcd\"").await;
     apps.stop().await;
 }

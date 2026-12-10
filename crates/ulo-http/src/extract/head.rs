@@ -72,27 +72,45 @@ impl FromCall<Http> for HeaderMap {
     }
 }
 
-/// The `Last-Event-ID` a reconnecting SSE client sends: `None` on a first connection. It hands over
-/// what the client sent and resumes nothing; the handler decides what it means. Reads no body. It
-/// never fails with `Missing`, so `Option<LastEventId>` is never `None`; a value that is not UTF-8
-/// is `ExtractError::Malformed` (400). `Debug` prints whether one was sent and never the id,
-/// which is the caller's resumption token.
+/// The `Last-Event-ID` a reconnecting SSE client sends. It hands over what the client sent and
+/// resumes nothing; the handler decides what it means. Reads no body.
+///
+/// A header extractor: a request without the header, a first connection, fails with
+/// `ExtractError::Missing` (400) naming `last-event-id`, so a stream that also serves first
+/// connections takes `Option<LastEventId>`, `None` there. A value that is not UTF-8 is
+/// `ExtractError::Malformed` (400). `Debug` prints no id, which is the caller's resumption token.
+///
+/// ```
+/// # use ulo::{controller, handlers};
+/// use ulo_http::LastEventId;
+/// # #[controller]
+/// # struct Feed;
+///
+/// #[handlers]
+/// impl Feed {
+///     #[ulo_http::get("/resume")]
+///     fn resume(&self, last: Option<LastEventId>) -> String {
+///         last.map_or_else(|| "from the start".to_owned(), |LastEventId(id)| format!("after {id}"))
+///     }
+/// }
+/// # fn main() {}
+/// ```
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct LastEventId(pub Option<String>);
+pub struct LastEventId(pub String);
 
 impl std::fmt::Debug for LastEventId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LastEventId").field("sent", &self.0.is_some()).finish()
+        f.debug_tuple("LastEventId").finish_non_exhaustive()
     }
 }
 
 impl FromCall<Http> for LastEventId {
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         let Some(value) = cx.headers().get(LAST_EVENT_ID) else {
-            return Ok(LastEventId(None));
+            return Err(ExtractError::missing(LAST_EVENT_ID));
         };
         match std::str::from_utf8(value.as_bytes()) {
-            Ok(id) => Ok(LastEventId(Some(id.to_owned()))),
+            Ok(id) => Ok(LastEventId(id.to_owned())),
             Err(error) => Err(ExtractError::malformed(LAST_EVENT_ID, cx.app().redact(Box::new(error)))),
         }
     }
@@ -125,12 +143,11 @@ mod tests {
     }
 
     #[test]
-    fn a_last_event_id_s_debug_output_says_whether_one_was_sent_and_never_the_id() {
-        let sent = LastEventId(Some("tok-s3cr3t".to_owned()));
+    fn a_last_event_id_s_debug_output_carries_no_id() {
+        let sent = LastEventId("tok-s3cr3t".to_owned());
         for text in [format!("{sent:?}"), format!("{sent:#?}")] {
             assert!(!text.contains("s3cr3t"), "the id appears in {text}");
-            assert!(text.contains("true"), "{text}");
+            assert!(text.contains("LastEventId"), "{text}");
         }
-        assert!(format!("{:?}", LastEventId(None)).contains("false"));
     }
 }

@@ -7,7 +7,7 @@ use bytes::{Bytes, BytesMut};
 use futures_core::Stream;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 use http::StatusCode;
-use http_body::Body as _;
+use http_body::{Body as _, Frame, SizeHint};
 use http_body_util::BodyExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -31,7 +31,7 @@ const BODY: &str = "body";
 /// | Condition | Error | Status |
 /// | --- | --- | --- |
 /// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
-/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | the body is empty: none, `Content-Length: 0`, or a streamed body ending before its first byte, whatever the `Content-Type` | `Missing` | 400 |
 /// | `Content-Type` neither `application/json` nor `+json` | `UnsupportedMediaType` | 415 |
 /// | `Content-Length` over the route's limit, before reading | `TooLarge` | 413 |
 /// | the bytes read pass the limit | `TooLarge` | 413 |
@@ -40,10 +40,10 @@ const BODY: &str = "body";
 /// | JSON that does not fit `T` | `Mismatched` | 422 |
 ///
 /// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
-/// unset. `Option<Json<T>>` is `None` for a request with no body and fails as `Json<T>` for the
-/// rest. A chunked body with no bytes is not known empty until read: it passes the `Missing` check
-/// and fails later, 415 or `Malformed`, under `Option` too. [`Valid<Json<T>>`](crate::Valid)
-/// adds 422 `Invalid` when `T`'s rules fail.
+/// unset. A streamed body is read up to its first byte to decide whether it is empty, and that
+/// first frame is handed on with the rest; a read failing there answers after the media-type check,
+/// in its place in the table. `Option<Json<T>>` is `None` for an empty body and fails as `Json<T>`
+/// for the rest. [`Valid<Json<T>>`](crate::Valid) adds 422 `Invalid` when `T`'s rules fail.
 ///
 /// JSON that does not fit `T` is a field missing or of the wrong type (RFC 9110 §15.5.21), and
 /// so is JSON the decoder refuses for what it holds whatever category serde_json files it under:
@@ -101,11 +101,11 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Http> for Json<T> {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let body = take_present::<Self>(cx)?;
+        let present = take_present::<Self>(cx).await?;
         if !media_type(cx).is_some_and(is_json) {
             return Err(ExtractError::unsupported_media_type(BODY, "application/json"));
         }
-        let bytes = collect(cx, body).await?;
+        let bytes = collect(cx, present.body()?).await?;
         decode_json(&bytes).map(Json).map_err(|failure| failure.into_extract(BODY, cx.app()))
     }
 }
@@ -137,7 +137,7 @@ impl<T: Validate> Validate for Json<T> {
 /// | Condition | Error | Status |
 /// | --- | --- | --- |
 /// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
-/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | the body is empty: none, `Content-Length: 0`, or a streamed body ending before its first byte, whatever the `Content-Type` | `Missing` | 400 |
 /// | `Content-Type` other than `application/x-www-form-urlencoded` | `UnsupportedMediaType` | 415 |
 /// | `Content-Length` over the route's limit, or the bytes read passing it | `TooLarge` | 413 |
 /// | the caller went away mid-body | `Cancelled` | 499 |
@@ -145,7 +145,8 @@ impl<T: Validate> Validate for Json<T> {
 ///
 /// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
 /// unset. Every byte sequence decodes as a form, so what fails after the read is the fit to `T`,
-/// named by field. `Option<Form<T>>` is `None` only for a request with no body.
+/// named by field. `Option<Form<T>>` is `None` for an empty body, as the first row decides it,
+/// and fails as `Form<T>` for the rest.
 ///
 /// A name written more than once fills a `Vec` field with every value, in the order written; into
 /// a field that is not a sequence it is `Mismatched` naming the field, as [`Query`](crate::Query)
@@ -165,11 +166,11 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Http> for Form<T> {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let body = take_present::<Self>(cx)?;
+        let present = take_present::<Self>(cx).await?;
         if media_type(cx).as_deref() != Some("application/x-www-form-urlencoded") {
             return Err(ExtractError::unsupported_media_type(BODY, "application/x-www-form-urlencoded"));
         }
-        let bytes = collect(cx, body).await?;
+        let bytes = collect(cx, present.body()?).await?;
         let decoded = parse_form(&bytes);
         let pairs: Vec<(&str, &str)> = decoded.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
         from_pairs::<T>(&pairs, Source::Form).map(Form).map_err(|error| error.into_mismatch(BODY, cx))
@@ -186,16 +187,17 @@ impl<T: Validate> Validate for Form<T> {
 /// handler has at most one body-consuming parameter, a second failing to compile, and the
 /// extractor runs where its parameter sits in the signature, after every guard.
 ///
-/// A request without a body extracts as empty `Bytes`, so `Option<Bytes>` is never `None` on a
-/// request. A body a guard or interceptor took first is `BodyTaken` (500); a `Content-Length` over
-/// the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, or bytes read past it,
-/// `TooLarge` (413); a caller that went away mid-body `Cancelled` (499); any other failed read
-/// `Malformed` (400).
+/// A body a guard or interceptor took first is `BodyTaken` (500); an empty body, none,
+/// `Content-Length: 0` or a streamed body ending before its first byte, `Missing` (400), so
+/// `Option<Bytes>` is `None` for one; a `Content-Length` over the route's
+/// [`MaxBody`](crate::MaxBody), else the server's `max_body`, or bytes read past it, `TooLarge`
+/// (413); a caller that went away mid-body `Cancelled` (499); any other failed read `Malformed`
+/// (400).
 impl FromCall<Http> for Bytes {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let body = take::<Self>(cx)?;
+        let body = take_present::<Self>(cx).await?.body()?;
         collect(cx, body).await
     }
 }
@@ -205,9 +207,12 @@ impl FromCall<Http> for Bytes {
 /// extractor runs where its parameter sits in the signature, after every guard.
 ///
 /// Extraction fails only before the first chunk: `BodyTaken` (500) for a body a guard or
-/// interceptor took first, `TooLarge` (413) for a `Content-Length` over the route's
-/// [`MaxBody`](crate::MaxBody), else the server's `max_body`. A request without a body extracts as
-/// a stream that ends at once.
+/// interceptor took first, `Missing` (400) for an empty body, none, `Content-Length: 0` or a
+/// streamed body ending before its first byte, and `TooLarge` (413) for a `Content-Length` over
+/// the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`. `Option<BodyStream>` is
+/// `None` for an empty body. Deciding emptiness reads a streamed body up to its first byte; the
+/// stream yields that chunk first, and a read failing there fails extraction, `TooLarge` (413),
+/// `Cancelled` (499) or `Malformed` (400).
 ///
 /// Once the handler runs, failures arrive as items. A chunk that takes the count past the limit
 /// is an `ExtractError::TooLarge`, boxed, and the stream returns `None` after it. A read that fails
@@ -254,10 +259,10 @@ impl FromCall<Http> for BodyStream {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let body = take::<Self>(cx)?;
+        let present = take_present::<Self>(cx).await?;
         let limit = max_body(cx);
         refuse_declared_excess(cx, limit)?;
-        Ok(BodyStream { body, limit, read: 0, app: cx.app().clone() })
+        Ok(BodyStream { body: present.body()?, limit, read: 0, app: cx.app().clone() })
     }
 }
 
@@ -270,16 +275,19 @@ impl FromCall<Http> for BodyStream {
 /// | Condition | Error | Status |
 /// | --- | --- | --- |
 /// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
-/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | the body is empty: none, `Content-Length: 0`, or a streamed body ending before its first byte, whatever the `Content-Type` | `Missing` | 400 |
 /// | not `multipart/form-data` with a `boundary` parameter | `UnsupportedMediaType` | 415 |
 /// | `Content-Length` over the route's limit | `TooLarge` | 413 |
 ///
 /// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
-/// unset. Nothing of the body is read during extraction. A body that turns out longer than the
-/// limit while its parts are read fails that `next_field` call, or the read of the part under
-/// way, with a [`multipart::Error`](crate::multipart::Error); a handler that returns it unclaimed
-/// answers 413 as well, and 499 for a caller that went away. Any other `multer::Error` a handler
-/// returns, such as a body that breaks the boundary, is `Malformed` (400) naming `body`.
+/// unset. `Option<Multipart>` is `None` for an empty body. Extraction reads a streamed body up to
+/// its first byte to decide whether it is empty, and the parts are read from that byte on; a read
+/// failing there fails extraction after the rows above, `TooLarge` (413), `Cancelled` (499) or
+/// `Malformed` (400). A body that turns out longer than the limit while its parts are read fails
+/// that `next_field` call, or the read of the part under way, with a
+/// [`multipart::Error`](crate::multipart::Error); a handler that returns it unclaimed answers 413
+/// as well, and 499 for a caller that went away. Any other `multer::Error` a handler returns, such
+/// as a body that breaks the boundary, is `Malformed` (400) naming `body`.
 pub struct Multipart {
     pub(crate) inner: multer::Multipart<'static>,
 }
@@ -295,7 +303,7 @@ impl FromCall<Http> for Multipart {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let body = take_present::<Self>(cx)?;
+        let present = take_present::<Self>(cx).await?;
         let boundary = cx
             .headers()
             .get(CONTENT_TYPE)
@@ -304,6 +312,7 @@ impl FromCall<Http> for Multipart {
             .ok_or(ExtractError::unsupported_media_type(BODY, "multipart/form-data"))?;
         let limit = max_body(cx);
         refuse_declared_excess(cx, limit)?;
+        let body = present.body()?;
         Ok(Multipart { inner: multer::Multipart::new(BodyStream { body, limit, read: 0, app: cx.app().clone() }, boundary) })
     }
 }
@@ -332,15 +341,74 @@ fn take<E>(cx: &HttpCx) -> Result<HttpBody, ExtractError> {
     }
 }
 
-/// The body for an extractor `E` that requires one, as [`take`] answers it, and `Missing` when the
-/// request carries none, so an `Option` of the extractor is `None` then. A request carries none
-/// when its body has ended before it was read or it declares `Content-Length: 0`.
-fn take_present<E>(cx: &HttpCx) -> Result<HttpBody, ExtractError> {
-    let body = take::<E>(cx)?;
+/// A body extractor's body once its absence is decided: the body, or the failure met reading its
+/// first frame, which the extractor reports after its media-type check.
+struct Present(Result<HttpBody, ExtractError>);
+
+impl Present {
+    fn body(self) -> Result<HttpBody, ExtractError> {
+        self.0
+    }
+}
+
+/// The body for extractor `E`, as [`take`] answers it, and `Missing` for a body with no bytes,
+/// decided before anything else is checked, so an `Option` of the extractor is `None` then. A body
+/// has no bytes when it has ended before it is read, when the request declares
+/// `Content-Length: 0`, or, for a body of unknown length, when it ends before a data frame holding
+/// a byte: that first frame is read here and handed back ahead of the rest.
+async fn take_present<E>(cx: &HttpCx) -> Result<Present, ExtractError> {
+    let mut body = take::<E>(cx)?;
     if body.is_end_stream() || declared_length(cx) == Some(0) {
         return Err(ExtractError::missing(BODY));
     }
-    Ok(body)
+    if body.size_hint().lower() > 0 {
+        return Ok(Present(Ok(body)));
+    }
+    loop {
+        match body.frame().await {
+            None => return Err(ExtractError::missing(BODY)),
+            Some(Err(error)) => return Ok(Present(Err(read_failure(cx.app(), error)))),
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) if data.is_empty() => {}
+                Ok(data) => return Ok(Present(Ok(HttpBody::new(Peeked { first: Some(data), rest: body })))),
+                // Trailers come last, so a body whose first frame is its trailers has no bytes.
+                Err(_trailers) => return Err(ExtractError::missing(BODY)),
+            },
+        }
+    }
+}
+
+/// A body whose first data frame [`take_present`] read, handed out again ahead of the rest.
+struct Peeked {
+    first: Option<Bytes>,
+    rest: HttpBody,
+}
+
+impl http_body::Body for Peeked {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if let Some(first) = self.first.take() {
+            return Poll::Ready(Some(Ok(Frame::data(first))));
+        }
+        Pin::new(&mut self.rest).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.first.is_none() && self.rest.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let rest = self.rest.size_hint();
+        let first = self.first.as_ref().map_or(0, |first| first.len() as u64);
+        let mut hint = SizeHint::new();
+        if let Some(upper) = rest.upper() {
+            hint.set_upper(upper.saturating_add(first));
+        }
+        hint.set_lower(rest.lower().saturating_add(first));
+        hint
+    }
 }
 
 /// The essence of `Content-Type`, the type and subtype lowercased without parameters.
@@ -386,10 +454,15 @@ async fn collect(cx: &HttpCx, mut body: HttpBody) -> Result<Bytes, ExtractError>
     Ok(buffer.freeze())
 }
 
-/// A failed read of the body as an extraction error: `Cancelled` when [`caller_left`] reads it as
-/// the caller going away, `Malformed` otherwise, the host's error redacted through the app either
-/// way.
+/// A failed read of the body as an extraction error: the `TooLarge` the service's body limit ends
+/// the body with, as it stands; `Cancelled` when [`caller_left`] reads it as the caller going away;
+/// `Malformed` otherwise, the host's error redacted through the app either way.
 pub(crate) fn read_failure(app: &AppHandle, error: BoxError) -> ExtractError {
+    let error: BoxError = match error.downcast::<ExtractError>() {
+        Ok(limit) if matches!(*limit, ExtractError::TooLarge { .. }) => return *limit,
+        Ok(other) => other,
+        Err(error) => error,
+    };
     let left = caller_left(&*error);
     let source = app.redact(error);
     if left { ExtractError::cancelled(BODY, source) } else { ExtractError::malformed(BODY, source) }

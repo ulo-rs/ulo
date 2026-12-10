@@ -73,9 +73,14 @@ pub(crate) struct MatchedRoute {
 /// A matched route's path parameters, percent-decoded but for `%2F`, which stays as sent, in the
 /// order the pattern names them. `Debug` prints the names and no value, since a route is where a
 /// token ends up when it is placed in a path.
+///
+/// Every value is UTF-8: a request whose parameter decodes to bytes that are not is answered 400
+/// before its handler runs, so a handler never reads one.
 #[derive(Clone, Default)]
 pub struct PathParams {
     pub(crate) pairs: Vec<(Arc<str>, String)>,
+    /// The first parameter whose decoded bytes are not UTF-8, which `dispatch` answers 400.
+    pub(crate) undecodable: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for PathParams {
@@ -104,11 +109,22 @@ impl PathParams {
     pub fn is_empty(&self) -> bool {
         self.pairs.is_empty()
     }
+
+    /// Records `name`'s decoded value, `None` when its bytes are not UTF-8.
+    pub(crate) fn capture(&mut self, name: &Arc<str>, value: Option<std::borrow::Cow<'_, str>>) {
+        match value {
+            Some(value) => self.pairs.push((Arc::clone(name), value.into_owned())),
+            None => {
+                self.undecodable.get_or_insert_with(|| Arc::clone(name));
+            }
+        }
+    }
 }
 
 impl HttpCx {
-    /// The request head as the pre-dispatch stage left it, a rewritten path included. The seeded
-    /// `Dep<RequestHead>` input is the head as the client sent it.
+    /// The request head as the pre-dispatch stage left it, a rewritten path included: the head
+    /// the seeded `Dep<RequestHead>` input reads in the same guard, interceptor, handler or error
+    /// handler.
     pub fn head(&self) -> &RequestHead {
         &self.inner.head
     }
@@ -118,9 +134,16 @@ impl HttpCx {
         self.inner.head.method()
     }
 
-    /// The request target as the pre-dispatch stage left it.
+    /// The request target as the pre-dispatch stage left it, the one routing matched.
     pub fn uri(&self) -> &Uri {
         self.inner.head.uri()
+    }
+
+    /// The request target as the app received it, before any pre-dispatch entry rewrote it, as
+    /// [`RequestHead::received_uri`] answers it: for an access log, or a redirect back to what the
+    /// client asked for.
+    pub fn received_uri(&self) -> &Uri {
+        self.inner.head.received_uri()
     }
 
     /// The request headers as the pre-dispatch stage left them.
@@ -145,6 +168,8 @@ impl HttpCx {
     }
 
     /// One path parameter of the matched route, percent-decoded but for `%2F`, which stays as sent.
+    /// A parameter whose decoded bytes are not UTF-8 has no value here, in a guard or an
+    /// interceptor; the call then fails 400 in place of the handler.
     pub fn param(&self, name: &str) -> Option<&str> {
         self.inner.route.as_ref()?.params.get(name)
     }
@@ -177,8 +202,11 @@ impl HttpCx {
     /// fails with `ExtractError::BodyTaken`, answered 500 and logged at `warn` naming the
     /// extractor; `Option<Json<T>>` fails the same way rather than reading `None`.
     ///
-    /// The body comes unbounded: neither the route's `MaxBody` nor the server's `max_body` applies
-    /// to it, so a caller reading it whole counts the bytes itself.
+    /// The body is held to the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`,
+    /// as the body extractors are, the bytes a pre-dispatch entry read before it counted: a frame
+    /// that takes the count past the limit, or a declared length over it, ends the body with an
+    /// `ExtractError::TooLarge` naming `body`, boxed. A guard or interceptor returning that error
+    /// with `?` answers 413 unless an error handler claims it.
     pub fn take_body(&self) -> Option<HttpBody> {
         self.take_unread().ok()
     }
@@ -267,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_path_params_debug_output_carries_the_names_and_no_value() {
-        let params = PathParams { pairs: vec![("token".into(), "s3cr3t-value".to_owned()), ("id".into(), "42".to_owned())] };
+        let params = PathParams { pairs: vec![("token".into(), "s3cr3t-value".to_owned()), ("id".into(), "42".to_owned())], undecodable: None };
         for text in [format!("{params:?}"), format!("{params:#?}")] {
             assert!(!text.contains("s3cr3t") && !text.contains("42"), "a value appears in {text}");
             assert!(text.contains("token") && text.contains("id"), "the names are kept: {text}");

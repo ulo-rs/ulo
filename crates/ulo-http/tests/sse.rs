@@ -82,11 +82,16 @@ impl Feeds {
     }
 
     #[ulo_http::get("/resume")]
-    fn resume(&self, last: LastEventId) -> String {
-        match last.0 {
-            Some(id) => format!("id:{id}"),
+    fn resume(&self, last: Option<LastEventId>) -> String {
+        match last {
+            Some(LastEventId(id)) => format!("id:{id}"),
             None => "none".to_owned(),
         }
+    }
+
+    #[ulo_http::get("/resume-required")]
+    fn resume_required(&self, LastEventId(id): LastEventId) -> String {
+        format!("id:{id}")
     }
 }
 
@@ -223,6 +228,20 @@ async fn last_event_id_hands_over_what_the_client_sent_and_none_on_a_first_conne
     assert_eq!((again.status, again.text()), (StatusCode::OK, "id:42".to_owned()));
     let empty = app.send(Call::get("/resume").header("last-event-id", "")).await;
     assert_eq!(empty.text(), "id:", "an empty id is the client's reset, handed over as sent");
+    app.stop().await;
+}
+
+/// A header extractor's absence is the header missing: bare, it fails `Missing` naming the header,
+/// and an empty value is present.
+#[tokio::test]
+async fn last_event_id_without_the_header_is_missing_and_an_empty_one_is_present() {
+    let app = start(feeds).await;
+
+    let first = app.send(Call::get("/resume-required")).await;
+    assert_eq!(first.status, StatusCode::BAD_REQUEST, "{}", first.text());
+    assert_eq!(first.json()["detail"], "`last-event-id` is missing");
+    let empty = app.send(Call::get("/resume-required").header("last-event-id", "")).await;
+    assert_eq!((empty.status, empty.text()), (StatusCode::OK, "id:".to_owned()));
     app.stop().await;
 }
 

@@ -254,9 +254,10 @@ impl EmbedLimits {
     }
 
     /// The host removes the mount prefix before its handler sees the path, as axum's
-    /// `nest_service` and poem's `nest` do. On a host without it [`Service::respond`] strips the
-    /// `.nested_at` prefix itself, answering a path outside it as the app's `NoRoute` 404 and
-    /// logging that at `warn` once with the reason. Nothing is refused.
+    /// `nest_service` and poem's `nest` do. On a host without it [`Service`] strips the
+    /// `.nested_at` prefix itself, through [`Service::respond`] and the tower `Service::call`
+    /// alike, answering a path outside it as the app's `NoRoute` 404 and logging that at `warn`
+    /// once with the reason. Nothing is refused.
     pub const fn strips_prefix(&self) -> bool {
         self.strips_prefix.is_none()
     }
@@ -1220,10 +1221,9 @@ impl Future for Stopping {
 /// app's, problem details for an error, with [`Routing`](crate::Routing) in its extensions; the
 /// service never fails.
 ///
-/// Only [`respond`](Self::respond) removes the `.nested_at` prefix for a host declared
-/// [`without_strips_prefix`](EmbedLimits::without_strips_prefix). The tower `Service::call` routes
-/// the path as it arrives, so a host mounting through it hands over the path with the prefix
-/// already removed.
+/// For a host declared [`without_strips_prefix`](EmbedLimits::without_strips_prefix), both
+/// [`respond`](Self::respond) and the tower `Service::call` remove the `.nested_at` prefix
+/// before routing, keeping the query. A path outside the prefix answers the app's 404.
 pub struct Service<A: Embed> {
     shared: Arc<Shared>,
     copies: Arc<OnceLock<Box<[HostCopy<A>]>>>,
@@ -1337,7 +1337,11 @@ where
         let mut copied = http::Extensions::new();
         self.copy(&head, &mut copied);
         head.extensions.extend(copied);
-        let answer = self.answer(self.convert(head, body));
+        let mut req = self.convert(head, body);
+        if let Some(reason) = self.shared.strips_prefix {
+            self.strip_prefix(&mut req, reason);
+        }
+        let answer = self.answer(req);
         Box::pin(async move { Ok::<_, Infallible>(answer.await) })
     }
 }
