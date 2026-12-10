@@ -234,12 +234,12 @@ impl GrpcCx {
     /// `warn`. Answered with `Ok` from an error handler, it claims the error and ends the error
     /// handlers; an interceptor answers it in place of calling `next`.
     ///
-    /// The reply is sent as built: its message and details do not pass through the app's
-    /// redaction, so a registered `Secret` in them reaches the caller as written. Returning the
-    /// same `Status` as the error instead offers it to the next error handler, and when none
-    /// claims it the wire sends its code and metadata as built and its text redacted.
+    /// The status's message and the text in its details pass through the app's redaction, as a
+    /// status returned as an error does: a registered `Secret` in them reaches the caller as
+    /// `[redacted]`. Its code and metadata are sent as built. Returning the same `Status` as the
+    /// error instead offers it to the next error handler rather than claiming the error.
     pub fn reply_status(&self, status: Status) -> Reply {
-        dispatch::status_reply(status)
+        dispatch::status_reply(crate::status::redacted_status(status, &self.inner.app))
     }
 
     /// The request body, once: the first body-consuming extractor takes it.
@@ -510,11 +510,36 @@ where
 }
 
 /// One item of a reply stream: a message, or an error whose kind survives into the error handlers
-/// on the late path, since it converts into a `CallError`. Implemented for `Result<T, E>` alone,
-/// `T` the message and `E` any error converting into a [`CallError`], a
-/// [`Classify`](crate::Classify) type among them, so a stream of bare messages is written
-/// `stream.map(Ok::<_, CallError>)`. An item ending the stream with a `tonic::Status` of its own,
-/// its trailing metadata included, is [`from_status(status)`](crate::from_status).
+/// on the late path, since it converts into a `CallError`. This crate implements it for
+/// `Result<T, E>`, `T` the message and `E` any error converting into a [`CallError`], a
+/// [`Classify`](crate::Classify) type among them. An item ending the stream with a
+/// `tonic::Status` of its own, its trailing metadata included, is
+/// [`from_status(status)`](crate::from_status).
+///
+/// A bare prost message is not an item here: an impl over every prost message would overlap the
+/// one for `Result`, for which prost may implement `Message` in a later release. A stream of bare
+/// messages is written `stream.map(Ok::<_, CallError>)`, or the crate defining the message, the
+/// one `ulo-build` writes it into, implements the trait for it, after which a stream of it is a
+/// reply stream:
+///
+/// ```
+/// use ulo_grpc::{CallError, IntoGrpcItem};
+///
+/// #[derive(Clone, PartialEq, ulo_grpc::prost::Message)]
+/// #[prost(prost_path = "ulo_grpc::prost")]
+/// pub struct Tick {
+///     #[prost(uint64, tag = "1")]
+///     pub n: u64,
+/// }
+///
+/// impl IntoGrpcItem for Tick {
+///     type Message = Tick;
+///
+///     fn into_grpc_item(self) -> Result<Tick, CallError> {
+///         Ok(self)
+///     }
+/// }
+/// ```
 pub trait IntoGrpcItem: Send + 'static {
     /// The prost message an `Ok` item carries.
     type Message: prost::Message + Default + Send + 'static;
