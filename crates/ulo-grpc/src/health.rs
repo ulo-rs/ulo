@@ -2,10 +2,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Mutex;
-use tonic::server::NamedService;
 use tonic_health::ServingStatus;
 use tonic_health::pb::health_server::HealthServer;
 use tonic_health::server::{HealthReporter, HealthService};
@@ -37,10 +35,12 @@ use ulo::DynamicModule;
 /// - The overall status `""` reads SERVING from the start. The server writes nothing to it at
 ///   `bind`, and NOT_SERVING when the drain begins.
 /// - Each service a handler's method path names, `users.v1.UserService`, is written SERVING when
-///   the server binds and NOT_SERVING when the drain begins. Until `bind` it has no status.
-/// - The application writes any name, those two included, through [`set`](Self::set) and
-///   [`set_named`](Self::set_named). The last write to a name wins, so a write before `bind` to a
-///   service the server knows is overwritten by the server's SERVING.
+///   the server binds, unless something wrote it first, and NOT_SERVING when the drain begins.
+///   Until `bind` it has no status of the server's.
+/// - The application writes any name, those two included, through [`set_named`](Self::set_named).
+///   A write before `listen()`, from an init hook, stands through `bind`, so a service can start
+///   NOT_SERVING and turn SERVING when the application says so. After that the last write to a
+///   name wins, and the drain's NOT_SERVING is written over whatever the application wrote.
 ///
 /// Each write compares with the last status written for the name and reaches tonic-health's
 /// reporter only when it changes it, so a `Watch` subscriber receives one message per change, as
@@ -56,8 +56,6 @@ use ulo::DynamicModule;
 pub struct GrpcHealth {
     reporter: HealthReporter,
     written: Arc<Mutex<HashMap<String, ServingStatus>>>,
-    /// Set by `delegate_overall`; read only by `set_by_server`, for `""`.
-    delegated: Arc<AtomicBool>,
 }
 
 impl GrpcHealth {
@@ -65,7 +63,6 @@ impl GrpcHealth {
         GrpcHealth {
             reporter: HealthReporter::new(),
             written: Arc::new(Mutex::new(HashMap::from([(String::new(), ServingStatus::Serving)]))),
-            delegated: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -80,30 +77,10 @@ impl GrpcHealth {
         .label("GrpcHealth")
     }
 
-    /// Records the caller as the one writer of the overall status `""`, through
-    /// [`set_named`](Self::set_named). It changes nothing the server writes: the server's `bind`
-    /// writes only the services its handlers' paths name, not `""`, and the drain writes `""`
-    /// `NOT_SERVING` either way. A write to `""` before `listen()` stands until the drain with or
-    /// without this call. The drain's write is a floor: whatever the caller wrote, `""` reads
-    /// `NOT_SERVING` once the drain begins, so a caller that never writes it, or whose own write
-    /// was skipped by a spent shutdown cap, still stops a client polling health before the GOAWAY.
-    ///
-    /// `ulo-health-grpc`'s bridge calls it from its init hook. Calling it twice is calling it once.
-    pub fn delegate_overall(&self) {
-        self.delegated.store(true, Ordering::Release);
-    }
-
-    /// Sets the status of the service `S` names by its
-    /// [`NamedService::NAME`], `S` being a tonic server type.
-    /// `ulo-build` writes no server, so a service answered by handlers is set by name, through
-    /// [`set_named`](Self::set_named). Unchanged, it sends nothing.
-    pub async fn set<S: NamedService>(&self, status: ServingStatus) {
-        self.write(S::NAME, status).await;
-    }
-
     /// Sets the status of the service named `name`, its fully qualified proto name
     /// `users.v1.UserService`, or of the overall status `""`. Unchanged, it sends nothing. A name
-    /// no handler answers is served as written.
+    /// no handler answers is served as written. Written before `listen()`, it is what the service
+    /// reports once the server binds, in place of the server's SERVING.
     pub async fn set_named(&self, name: &str, status: ServingStatus) {
         self.write(name, status).await;
     }
@@ -117,17 +94,19 @@ impl GrpcHealth {
         self.written.lock().await.get(name).copied()
     }
 
-    /// A write the server makes at `bind`, which leaves `""` alone once
-    /// [`delegate_overall`](Self::delegate_overall) has run. The server passes the service names of
-    /// its handler paths, which are `""` only for a marker `PATH` beginning `//`.
-    pub(crate) async fn set_by_server(&self, name: &str, status: ServingStatus) {
-        if name.is_empty() && self.delegated.load(Ordering::Acquire) {
+    /// The server's SERVING at `bind`, written only to a name nothing has written: a status the
+    /// application set before `listen()` stands, and `""`, which starts SERVING, is never written
+    /// here.
+    pub(crate) async fn serve_unwritten(&self, name: &str) {
+        let mut written = self.written.lock().await;
+        if written.contains_key(name) {
             return;
         }
-        self.write(name, status).await;
+        self.reporter.set_service_status(name, ServingStatus::Serving).await;
+        written.insert(name.to_owned(), ServingStatus::Serving);
     }
 
-    /// The drain's `NOT_SERVING` for `name`, `""` included whether or not it was delegated.
+    /// The drain's `NOT_SERVING` for `name`, `""` included whoever else writes it.
     pub(crate) async fn set_at_drain(&self, name: &str) {
         self.write(name, ServingStatus::NotServing).await;
     }
