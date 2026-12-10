@@ -1729,6 +1729,12 @@ mod tests {
 
     use super::*;
 
+    /// The text of the error a `Permanent` refusal wraps, which the startup report prints; the
+    /// marker's own `Display` is its label.
+    fn wrapped_text(refused: &BoxError) -> String {
+        refused.downcast_ref::<Permanent>().and_then(std::error::Error::source).map_or_else(|| refused.to_string(), ToString::to_string)
+    }
+
     /// One URL, redacted whole: a comma inside the password does not split it.
     #[test]
     fn the_endpoint_is_the_url_without_its_credentials() {
@@ -1845,7 +1851,7 @@ mod tests {
             }
             Err(refused) => {
                 assert!(refused.is::<Permanent>(), "a pattern AMQP cannot name is refused as retryable: {refused}");
-                Err(refused.to_string())
+                Err(wrapped_text(&refused))
             }
         }
     }
@@ -1901,7 +1907,7 @@ mod tests {
             Subscription::new("fits", Instances::Every),
             Subscription::new("b".repeat(230), Instances::Every),
         ];
-        let refused = declared(&subscriptions).err().expect("two unusable patterns were served").to_string();
+        let refused = wrapped_text(&declared(&subscriptions).err().expect("two unusable patterns were served"));
         assert!(refused.contains("is 300 bytes, and its event exchange"), "the 300-byte pattern is not named: {refused}");
         assert!(refused.contains("is 230 bytes and its event is declared `every_instance`"), "the 230-byte pattern is not named: {refused}");
         assert!(!refused.contains("`fits`"), "a pattern that fits is named: {refused}");
@@ -1949,7 +1955,7 @@ mod tests {
         let unusable = [Subscription::new("p".repeat(242), Instances::One), Subscription::new("e".repeat(209), Instances::Every)];
         let refused = link.subscribable(&unusable).expect_err("patterns AMQP cannot name were accepted");
         assert!(refused.is::<Permanent>(), "a pattern AMQP cannot name is refused as retryable: {refused}");
-        assert_eq!(refused.to_string(), declared(&unusable).err().expect("`listen` refuses them").to_string(), "the refusal differs from `listen`'s");
+        assert_eq!(wrapped_text(&refused), wrapped_text(&declared(&unusable).err().expect("`listen` refuses them")), "the refusal differs from `listen`'s");
     }
 
     /// A client connect that panics fails the call waiting on it `Unavailable` holding the

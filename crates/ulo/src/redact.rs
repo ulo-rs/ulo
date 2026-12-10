@@ -20,8 +20,8 @@ use crate::timer::BoxError;
 /// An error from outside the core, as every core error stores one: the original, and a text with
 /// every [`Secret`] the graph registered replaced by `[redacted]` and the userinfo of anything
 /// shaped like a URL stripped. The text is the error's message followed by each message down its
-/// `source()` chain, a link whose message the text already holds skipped, a panic's message for
-/// a caught panic, or a text the core wrote for it.
+/// `source()` chain, a link whose message the text already holds and a `Permanent`'s label
+/// skipped, a panic's message for a caught panic, or a text the core wrote for it.
 /// Formatting writes that text and never the original; `source()` is `None`, so a reporter walking
 /// the chain stops at the text too. The original is reached through [`downcast_ref`](Self::downcast_ref) and
 /// [`original`](Self::original) alone, which is what lets an error handler map a constructor's
@@ -884,16 +884,26 @@ pub(crate) fn scrub_text<'t>(secrets: &SecretRegistry, text: &'t str) -> Cow<'t,
 /// Bounded, in case a `source()` chain loops back on itself.
 const MAX_CHAIN: usize = 32;
 
+/// A [`Permanent`](crate::Permanent) is a classification `is_permanent` reads, so its label is
+/// left out and the text reads as the error it wraps.
 fn chain_text(error: &(dyn Error + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut next = error.source();
+    let mut head = error;
     let mut links = 0;
+    while head.is::<crate::Permanent>()
+        && links < MAX_CHAIN
+        && let Some(wrapped) = head.source()
+    {
+        head = wrapped;
+        links += 1;
+    }
+    let mut text = head.to_string();
+    let mut next = head.source();
     while let Some(cause) = next {
         if links == MAX_CHAIN {
             break;
         }
         let message = cause.to_string();
-        if !message.is_empty() && !text.contains(&message) {
+        if !cause.is::<crate::Permanent>() && !message.is_empty() && !text.contains(&message) {
             text.push_str(": ");
             text.push_str(&message);
         }

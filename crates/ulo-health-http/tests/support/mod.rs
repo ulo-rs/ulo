@@ -64,24 +64,31 @@ pub struct Toggle {
     reason: &'static str,
     /// When set, the check never answers.
     stuck: bool,
+    /// When set, the down reason is wrapped in `ulo::Permanent`.
+    permanent: bool,
 }
 
 impl Toggle {
     pub fn readiness(name: &'static str) -> Arc<Toggle> {
-        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::Default, up: AtomicBool::new(true), reason: "the check is down", stuck: false })
+        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::Default, up: AtomicBool::new(true), reason: "the check is down", stuck: false, permanent: false })
     }
 
     pub fn liveness(name: &'static str) -> Arc<Toggle> {
-        Arc::new(Toggle { name, probe: Probe::Liveness, bound: Bound::Default, up: AtomicBool::new(true), reason: "the check is down", stuck: false })
+        Arc::new(Toggle { name, probe: Probe::Liveness, bound: Bound::Default, up: AtomicBool::new(true), reason: "the check is down", stuck: false, permanent: false })
     }
 
     pub fn down_with(name: &'static str, reason: &'static str) -> Arc<Toggle> {
-        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::Default, up: AtomicBool::new(false), reason, stuck: false })
+        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::Default, up: AtomicBool::new(false), reason, stuck: false, permanent: false })
+    }
+
+    /// A readiness check down with `reason` wrapped in `ulo::Permanent`.
+    pub fn down_permanently(name: &'static str, reason: &'static str) -> Arc<Toggle> {
+        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::Default, up: AtomicBool::new(false), reason, stuck: false, permanent: true })
     }
 
     /// A readiness check that never answers, under `bound`.
     pub fn stuck(name: &'static str, bound: Duration) -> Arc<Toggle> {
-        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::After(bound), up: AtomicBool::new(true), reason: "", stuck: true })
+        Arc::new(Toggle { name, probe: Probe::Readiness, bound: Bound::After(bound), up: AtomicBool::new(true), reason: "", stuck: true, permanent: false })
     }
 
     pub fn set(&self, up: bool) {
@@ -113,7 +120,13 @@ impl Check for Contributed {
             if self.0.stuck {
                 std::future::pending::<()>().await;
             }
-            if self.0.up.load(Ordering::SeqCst) { Health::Up } else { Health::down(Reason(self.0.reason)) }
+            if self.0.up.load(Ordering::SeqCst) {
+                Health::Up
+            } else if self.0.permanent {
+                Health::down(ulo::Permanent::new(Reason(self.0.reason)))
+            } else {
+                Health::down(Reason(self.0.reason))
+            }
         })
     }
 

@@ -306,6 +306,7 @@ impl<S> TestApp<S> {
     /// [`AppBuilder::timer`](crate::AppBuilder::timer) does, and it wins over the runtime's in
     /// either order: `.runtime(r).timer(t)` and `.timer(t).runtime(r)` both spawn on `r` and time
     /// with `t`, a real executor under a test's clock.
+    #[track_caller]
     pub fn timer(self, timer: impl Timer) -> TestApp<Settled> {
         TestApp { builder: self.builder.timer(timer), _s: PhantomData }
     }
@@ -314,6 +315,7 @@ impl<S> TestApp<S> {
     /// services read it as `Dep<dyn Runtime>`, and as `Dep<dyn Timer>`. Its clock is the app's only
     /// when no [`timer`](Self::timer) was given, so `.timer(t).runtime(r)` spawns on `r` and times
     /// with `t`.
+    #[track_caller]
     pub fn runtime(self, runtime: impl Runtime) -> TestApp<Settled> {
         TestApp { builder: self.builder.runtime(runtime), _s: PhantomData }
     }

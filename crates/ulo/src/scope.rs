@@ -97,7 +97,7 @@ impl Scope for Auto {
 /// [`WiringError::HooksOnPerExecution`](crate::WiringError::HooksOnPerExecution). Sealed through
 /// [`Scope`].
 #[diagnostic::on_unimplemented(
-    message = "lifecycle hooks are only allowed on singletons",
+    message = "lifecycle hooks are only allowed on singleton and `Auto` types",
     label = "`{Self}` scope cannot have hooks",
     note = "remove the scope argument from #[injectable] or #[controller], or move the hook to a singleton"
 )]

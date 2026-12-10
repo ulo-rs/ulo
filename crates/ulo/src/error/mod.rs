@@ -77,18 +77,27 @@ pub enum StartupError {
     /// `listen()` refused before binding anything: every failure a server's `prepare` reported,
     /// collected across every queued server, and an entry for each controller no queued server
     /// serves. Nothing binds while any entry stands, so a configuration error is always reported
-    /// before a port conflict.
+    /// before a port conflict. The `OnModuleDestroy` hooks then ran for every binding and module
+    /// `connect` and any `load` had initialized, as the shutdown's destroy step runs them, and what
+    /// they recorded is in [`ConfigureErrors::teardown`].
     Configure(ConfigureErrors),
-    /// A server's `bind` in `listen()` failed, such as a port already taken, or the app queued a
-    /// server and has no `Runtime`. The servers already bound are closed before `listen()` returns.
+    /// A server's `bind` in `listen()` failed or panicked, such as a port already taken, or the app
+    /// queued a server and has no `Runtime`. The servers already bound are closed, then the
+    /// `OnModuleDestroy` hooks run for every binding and module `connect` and any `load` had
+    /// initialized, before `listen()` returns.
     #[non_exhaustive]
     Bind {
         /// The failing server's transport marker type, such as `ulo_http::Http`. It is the one type
-        /// name the report prints, so it prints short.
+        /// name the headline prints, so it prints short.
         transport: TypeName,
-        /// The transport's error, redacted, or the core's [`RuntimeMissing`]:
-        /// `source.downcast_ref::<RuntimeMissing>()` tells the two apart.
+        /// The transport's error, redacted; the message of a `bind` that panicked, which
+        /// [`is_panic`] recognises; or the core's [`RuntimeMissing`], which
+        /// `source.downcast_ref::<RuntimeMissing>()` tells apart.
         source: Redacted,
+        /// Each failure the clean-up recorded, in the order it ran: a `ShutdownFailure::Close` for
+        /// each server already bound whose `close` failed, in bind order, then a
+        /// `ShutdownFailure::Hook` for each destroy hook that failed. Empty when none failed.
+        teardown: Vec<ShutdownFailure>,
     },
 }
 
@@ -100,8 +109,9 @@ impl fmt::Display for StartupError {
             StartupError::Wiring(e) => fmt::Display::fmt(e, f),
             StartupError::Connect { error, teardown } => write_connect(f, error, teardown),
             StartupError::Configure(e) => fmt::Display::fmt(e, f),
-            StartupError::Bind { transport, source, .. } => {
-                write!(f, "transport `{transport}` failed to bind: {source}")
+            StartupError::Bind { transport, source, teardown } => {
+                write!(f, "transport `{transport}` failed to bind: {source}")?;
+                write_teardown(f, LISTEN_TEARDOWN, teardown)
             }
         }
     }
@@ -151,16 +161,42 @@ impl From<ConfigureErrors> for StartupError {
 pub struct RuntimeMissing {
     /// The transport refused: from `listen()`, the first server queued; from `mounted`, its `T`.
     pub transport: TypeName,
+    /// From `listen()`, the transport of every other server queued, in the order queued, each
+    /// named once and `transport` not repeated; empty from `mounted`.
+    pub others: Vec<TypeName>,
 }
 
 const _: () = assert!(size_of::<RuntimeMissing>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
+impl RuntimeMissing {
+    /// The refusal of `transport` alone, as `mounted` answers it.
+    pub(crate) fn new(transport: TypeName) -> Self {
+        RuntimeMissing { transport, others: Vec::new() }
+    }
+
+    /// The refusal of `first` and of every transport in `queued`, each named once in the order
+    /// given.
+    pub(crate) fn of(first: TypeName, queued: impl IntoIterator<Item = TypeName>) -> Self {
+        let mut others: Vec<TypeName> = Vec::new();
+        for transport in queued {
+            if transport != first && !others.contains(&transport) {
+                others.push(transport);
+            }
+        }
+        RuntimeMissing { transport: first, others }
+    }
+}
+
 impl fmt::Display for RuntimeMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<TypeName> = std::iter::once(self.transport).chain(self.others.iter().copied()).collect();
+        let full = TypeName::colliding(names.iter().copied());
+        let written: Vec<String> = names.iter().map(|name| format!("`{}`", name.written(&full))).collect();
+        let (noun, verb) = if written.len() == 1 { ("transport", "is") } else { ("transports", "are") };
         write!(
             f,
-            "transport `{}` is bound on an app with no `Runtime`; set one with `.runtime(..)`, which supplies the app's clock when none was given",
-            self.transport
+            "{noun} {} {verb} bound on an app with no `Runtime`; set one with `.runtime(..)`, which supplies the app's clock when none was given",
+            written.join(", ")
         )
     }
 }
@@ -232,6 +268,16 @@ pub enum ConnectError {
         /// How the hook ended.
         reason: FailureReason,
     },
+    /// Under `TraceMode::On`, the root module's `dyn TraceSource` could not be read for a reason
+    /// other than its construction: two exports answer it, or it is bound per execution. A source
+    /// whose construction fails is `Construct`.
+    #[non_exhaustive]
+    TraceSource {
+        /// The module the lookup ran in, the root.
+        module: ModuleName,
+        /// What the lookup answered.
+        error: LookupError,
+    },
 }
 
 /// The connect failure, then each failure its teardown recorded: a `ShutdownFailure::Hook` of
@@ -239,12 +285,20 @@ pub enum ConnectError {
 /// under its own bound or `shutdown_timeout`, or `Skipped` once `shutdown_timeout` had expired.
 fn write_connect(f: &mut fmt::Formatter<'_>, error: &ConnectError, teardown: &[ShutdownFailure]) -> fmt::Result {
     fmt::Display::fmt(error, f)?;
+    write_teardown(f, "the destroy hooks run for what had started", teardown)
+}
+
+/// What a failed `bind`'s clean-up is called in its report.
+const LISTEN_TEARDOWN: &str = "closing the servers already bound and the destroy hooks run for what had started";
+
+/// `teardown` under a heading naming the clean-up that recorded it, `what`; nothing when empty.
+pub(crate) fn write_teardown(f: &mut fmt::Formatter<'_>, what: &str, teardown: &[ShutdownFailure]) -> fmt::Result {
     if teardown.is_empty() {
         return Ok(());
     }
     let count = teardown.len();
     let noun = if count == 1 { "failure" } else { "failures" };
-    write!(f, "\n  the destroy hooks run for what had started recorded {count} {noun}")?;
+    write!(f, "\n  {what} recorded {count} {noun}")?;
     let full = TypeName::colliding(teardown.iter().flat_map(ShutdownFailure::type_names));
     for failure in teardown {
         write!(f, "\n  × {}", failure.text(&full))?;
@@ -263,6 +317,7 @@ impl fmt::Display for ConnectError {
                 write!(f, "readiness check of `{key}` in {module} failed after {attempts} {noun}: {reason}")
             }
             ConnectError::Hook { hook, key, reason } => write!(f, "`{hook}` hook of `{key}` failed: {reason}"),
+            ConnectError::TraceSource { module, error } => write!(f, "the trace source in {module} could not be read: {error}"),
         }
     }
 }
@@ -400,7 +455,7 @@ impl fmt::Debug for ShutdownError {
 impl Error for ShutdownError {}
 
 /// One failure a shutdown recorded, in [`ShutdownError::failures`], or in the `teardown` of a
-/// failed connect.
+/// failed `connect` or `listen`.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ShutdownFailure {
@@ -906,7 +961,9 @@ pub enum LookupKind {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
 pub struct GuardRejected {
-    /// The refusing guard's full `type_name`, which `Display` prints as it is.
+    /// The refusing guard's full `type_name`. `Display` prints it with each path cut to its last
+    /// segment, as [`TypeName`] does, and `{:#}` prints it whole; a closure guard reads as the
+    /// item enclosing it, `main::{{closure}}`.
     pub guard: &'static str,
 }
 
@@ -920,7 +977,11 @@ impl GuardRejected {
 
 impl fmt::Display for GuardRejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "guard `{}` refused the call", self.guard)
+        if f.alternate() {
+            write!(f, "guard `{}` refused the call", self.guard)
+        } else {
+            write!(f, "guard `{}` refused the call", short_type_name(self.guard))
+        }
     }
 }
 
@@ -1015,12 +1076,15 @@ impl Error for EndStream {}
 /// `StartupError`, so `main` can tell a start that retrying cannot mend from one it might.
 ///
 /// An integration wraps its own error, `Err(Permanent::new(e).into())`, wherever it returns a
-/// `BoxError`. `Display` is the wrapped error's, so the report reads as the error itself; the
-/// marker adds no text. `source()` is the wrapped error, so a reporter that prints every link of
-/// the chain prints the text twice; the core's own reports skip the
-/// repeat.
+/// `BoxError`. `source()` is the wrapped error, so a search by type down the chain finds it as it
+/// would the bare error. `Display` writes `permanent failure` and none of the wrapped error's
+/// text, so a reporter printing every link of the chain prints that text once; formatted alone
+/// with `{}`, the marker shows the label only. The core's reports leave the label out and read as
+/// the wrapped error.
 ///
 /// ```
+/// use std::error::Error as _;
+///
 /// use ulo::{BoxError, Permanent};
 ///
 /// fn open(url: &str) -> Result<(), BoxError> {
@@ -1033,7 +1097,9 @@ impl Error for EndStream {}
 ///
 /// let error = open("mysql://db").unwrap_err();
 /// assert!(error.is::<Permanent>());
-/// assert_eq!(error.to_string(), "`mysql://db` is not a postgres URL");
+/// assert_eq!(error.to_string(), "permanent failure");
+/// let cause = error.source().expect("the marker's source is the wrapped error");
+/// assert_eq!(cause.to_string(), "`mysql://db` is not a postgres URL");
 /// ```
 #[non_exhaustive]
 pub struct Permanent(BoxError);
@@ -1053,15 +1119,15 @@ impl fmt::Debug for Permanent {
     }
 }
 
+/// The label alone: the wrapped error's text is its `source()`'s, and writing it here too would
+/// print it twice in a report that prints every link.
 impl fmt::Display for Permanent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+        f.write_str("permanent failure")
     }
 }
 
-/// The wrapped error, so a search by type down `source()` reaches it. A reporter printing every
-/// link prints its text twice, once as the marker's; the core's redaction skips a link whose text
-/// it already holds.
+/// The wrapped error, so a search by type down `source()` reaches it.
 impl Error for Permanent {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&*self.0)
@@ -1154,7 +1220,8 @@ impl Error for UndeclaredRead {}
 /// - `Connect`, `Configure` and `Bind` are permanent when a `Permanent` is found under them: in a
 ///   construction's or a hook's error, in the last attempt of a readiness check, in a server's
 ///   `prepare` failure or a transport's bind error, and down any error's `source()` chain, inside a
-///   [`Redacted`] too. `Bind` carrying the core's [`RuntimeMissing`] is permanent as well.
+///   [`Redacted`] too. `Bind` carrying the core's [`RuntimeMissing`] is permanent as well, and so
+///   is `Connect` holding [`ConnectError::TraceSource`], whose lookup the graph decides.
 ///   `Connect` is read through its `error` alone: a destroy hook's failure in its `teardown`
 ///   says nothing about whether the start can succeed.
 ///
@@ -1244,6 +1311,8 @@ fn connect_permanent(error: &ConnectError, depth: usize) -> bool {
         ConnectError::Construct { reason, .. }
         | ConnectError::Readiness { reason, .. }
         | ConnectError::Hook { reason, .. } => reason_permanent(reason, depth),
+        // The lookup's answer is fixed by the graph, as a wiring fault's is.
+        ConnectError::TraceSource { .. } => true,
     }
 }
 
@@ -1268,6 +1337,8 @@ fn reason_permanent(reason: &FailureReason, depth: usize) -> bool {
 ///   calling `load` meets a lazily loaded module's panic;
 /// - a [`PreparePanicked`] in an entry of `StartupError::Configure` or of the
 ///   [`ConfigureErrors`] it holds: how `listen()` reports a server's panicking `prepare`;
+/// - the panic's message in the `source` of `StartupError::Bind`, its `teardown` not read: how
+///   `listen()` reports a server's panicking `bind`;
 /// - a [`ShutdownError`] with a failure that holds one: a [`ServeEnd::Panicked`], how `serve()`
 ///   reports a transport that panicked, a hook or `close` whose reason is `Panicked`, or a serve
 ///   end, hook or `close` whose error holds a panic;
@@ -1407,6 +1478,7 @@ fn find_connect<E: Error + 'static>(error: &ConnectError, held: Held, depth: usi
         ConnectError::Construct { reason, .. }
         | ConnectError::Readiness { reason, .. }
         | ConnectError::Hook { reason, .. } => find_reason(reason, held, depth),
+        ConnectError::TraceSource { error, .. } => find_lookup(error, held, depth),
     }
 }
 
@@ -1442,7 +1514,8 @@ fn recognized(error: &(dyn Error + 'static), depth: usize) -> Option<bool> {
         return Some(match startup {
             StartupError::Connect { error, .. } => connect_panicked(error, depth),
             StartupError::Configure(errors) => configure_panicked(errors, depth),
-            StartupError::Wiring(_) | StartupError::Bind { .. } => false,
+            StartupError::Bind { source, .. } => redacted_panicked(source, depth + 1),
+            StartupError::Wiring(_) => false,
         });
     }
     if let Some(errors) = error.downcast_ref::<ConfigureErrors>() {
@@ -1489,6 +1562,7 @@ fn connect_panicked(error: &ConnectError, depth: usize) -> bool {
         ConnectError::Construct { reason, .. }
         | ConnectError::Readiness { reason, .. }
         | ConnectError::Hook { reason, .. } => reason_panicked(reason, depth),
+        ConnectError::TraceSource { error, .. } => lookup_panicked(error, depth),
     }
 }
 

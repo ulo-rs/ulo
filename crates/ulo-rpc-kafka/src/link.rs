@@ -2233,6 +2233,12 @@ mod tests {
 
     use super::*;
 
+    /// The text of the error a `Permanent` refusal wraps, which the startup report prints; the
+    /// marker's own `Display` is its label.
+    fn wrapped_text(refused: &BoxError) -> String {
+        refused.downcast_ref::<Permanent>().and_then(std::error::Error::source).map_or_else(|| refused.to_string(), ToString::to_string)
+    }
+
     /// A pattern is its topic's name, and Kafka's `Topic.validate` refuses a name of more
     /// than 249 characters, a character outside `[a-zA-Z0-9._-]`, and `.` and `..`. Each is
     /// refused by `subscribable`, every one named in one `Permanent` refusal that `listen` repeats,
@@ -2247,10 +2253,10 @@ mod tests {
         for pattern in &unusable {
             let refused = link.subscribable(&[Subscription::from(Pattern::from(pattern.as_str()))]).expect_err(pattern);
             assert!(refused.is::<Permanent>(), "a pattern Kafka names no topic is refused as retryable: {refused}");
-            assert!(refused.to_string().contains(&format!("pattern `{pattern}`")), "the refusal names the pattern: {refused}");
+            assert!(wrapped_text(&refused).contains(&format!("pattern `{pattern}`")), "the refusal names the pattern: {refused:?}");
         }
         let all: Vec<Subscription> = unusable.iter().map(|pattern| Subscription::from(Pattern::from(pattern.as_str()))).collect();
-        let refused = link.subscribable(&all).expect_err("seven unusable patterns were accepted").to_string();
+        let refused = wrapped_text(&link.subscribable(&all).expect_err("seven unusable patterns were accepted"));
         assert_eq!(refused.matches("pattern `").count(), unusable.len(), "every unusable pattern is named once: {refused}");
         assert!(refused.contains("is 250 bytes, past Kafka's 249-character limit"), "the long pattern's reason: {refused}");
     }
@@ -2261,7 +2267,7 @@ mod tests {
     fn the_refusal_names_the_character_kafka_names_do_not_hold() {
         let link = Kafka::brokers("127.0.0.1:9092");
         for (pattern, held) in [("orders/create", "/"), ("orders:create", ":"), ("caf\u{e9}", "\u{e9}"), ("a b", " ")] {
-            let refused = link.subscribable(&[Subscription::from(Pattern::from(pattern))]).expect_err(pattern).to_string();
+            let refused = wrapped_text(&link.subscribable(&[Subscription::from(Pattern::from(pattern))]).expect_err(pattern));
             assert!(refused.contains(&format!("pattern `{pattern}` holds `{held}`, which a Kafka topic's name cannot")), "{refused}");
         }
     }
@@ -2278,9 +2284,9 @@ mod tests {
             .subscribable(&[Subscription::from(Pattern::from("a.b")), Subscription::from(Pattern::from("a_b"))])
             .expect_err("`a.b` beside `a_b` was accepted");
         assert!(refused.is::<Permanent>(), "a collision is refused as retryable: {refused}");
-        assert!(refused.to_string().contains("patterns `a.b` and `a_b` collide as Kafka topics"), "{refused}");
+        assert!(wrapped_text(&refused).contains("patterns `a.b` and `a_b` collide as Kafka topics"), "{refused:?}");
         let control = link.subscribable(&[Subscription::from(Pattern::from("ulo_rpc.control"))]).expect_err("a pattern colliding with the control topic was accepted");
-        assert!(control.to_string().contains("pattern `ulo_rpc.control` collides with the link's control topic `ulo.rpc.control`"), "{control}");
+        assert!(wrapped_text(&control).contains("pattern `ulo_rpc.control` collides with the link's control topic `ulo.rpc.control`"), "{control:?}");
     }
 
     /// A `reply_topic` Kafka names no topic is refused where the client takes the link, by
