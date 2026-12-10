@@ -1,4 +1,6 @@
-//! Scenarios: deadlines.
+//! Scenarios: deadlines, from the caller's timeout to the server's `deadline-ms`: a zero timeout
+//! refused before any I/O, a deadline carried as what is left of it, and a call's timer armed for
+//! the end of its bound whatever blocked its first poll.
 
 use std::error::Error as _;
 use std::future::{Future, IntoFuture};
@@ -378,7 +380,7 @@ fn zero_refused<T: std::fmt::Debug>(refused: Result<T, RpcError>, what: &str) {
     );
 }
 
-/// F392: a call given `.timeout(Duration::ZERO)` fails when it is awaited, `BadRequest` with the
+/// A call given `.timeout(Duration::ZERO)` fails when it is awaited, `BadRequest` with the
 /// reason `zero_timeout` and a `ZeroTimeout` as its source, and its server sees no request: the
 /// server's own link records the marked opening frames it delivers, and after eight refused calls
 /// and a ninth with a ten-second timeout, answered, it has delivered the ninth alone. Every call
@@ -397,13 +399,13 @@ pub async fn zero_call_timeout_is_refused_before_the_server_sees_it<B: Broker>()
     fixture.stop().await;
 }
 
-/// F392: a stream given `.deadline(Duration::ZERO)` fails when it is awaited, `BadRequest` with
+/// A stream given `.deadline(Duration::ZERO)` fails when it is awaited, `BadRequest` with
 /// the reason `zero_timeout` and a `ZeroTimeout` as its source, and its server sees no request,
 /// as in [`zero_call_timeout_is_refused_before_the_server_sees_it`]: the ninth stream, given a
 /// ten-second deadline, is answered its two items on a link carrying streamed replies, and the
-/// server has delivered it alone. On UDP, which carries none, the ninth stream is refused
-/// `shape_unsupported` before any I/O, and a marked request after it is the one call the server
-/// delivers.
+/// server has delivered it alone. On a link whose `shapes` exclude streamed replies, the ninth
+/// stream is refused `shape_unsupported` before any I/O, and a marked request after it is the one
+/// call the server delivers.
 pub async fn zero_stream_deadline_is_refused_before_the_server_sees_it<B: Broker>() {
     let tap = Tap::default();
     let fixture = Fixture::<B>::start_over(Count::Default, |broker| Tapped { link: broker.link(), tap: tap.clone() }).await;
@@ -514,7 +516,7 @@ pub async fn cancelled_execution_s_call_is_refused_before_the_server_sees_it<B: 
 /// move a deadline.
 const DEADLINE_UNIT: Duration = Duration::from_millis(1);
 
-/// F410: a call's `deadline-ms` is what is left of its caller's deadline when its frame is handed
+/// A call's `deadline-ms` is what is left of its caller's deadline when its frame is handed
 /// to a connection already made, so the server's deadline is no later than the caller's, within
 /// one unit, past the time the frame takes to reach it. A request, a stream and a streamed
 /// request are made at once `.within` an execution, the first calls on a client whose link holds
@@ -594,7 +596,7 @@ pub async fn measured_once_connected<B: Broker>() {
     fixture.stop().await;
 }
 
-/// F410: a call whose connect outlasts its caller's deadline fails `Timeout` once the connect
+/// A call whose connect outlasts its caller's deadline fails `Timeout` once the connect
 /// returns, and its server sees nothing. For each shape the link carries, a request, a stream, a
 /// streamed request and an event, a client whose link holds its connect twice as long as the
 /// execution the call is made `.within` has left, a fifth of the broker's settle budget: once
@@ -605,8 +607,8 @@ pub async fn measured_once_connected<B: Broker>() {
 /// alone, no event handled.
 ///
 /// Only the blocking half is evidence that a frame is stamped and refused once the connection is
-/// in hand. The waiting half pins behaviour that predates that check: the call's timer ends a
-/// connect that waits at the deadline, so it passed against the client before the check existed.
+/// in hand. The waiting half passes against a client without that check too: the call's timer
+/// ends a connect that waits at the deadline.
 /// The block follows the connection rather than preceding it: a block ahead of a connect that still
 /// awaits ends in a poll that returns pending, and the call's timer, armed for what is left of the
 /// bound, answers at the next poll whether or not the check exists.
@@ -670,7 +672,7 @@ const BLOCKED_CALLS: usize = 16;
 /// seconds, past every bound the scenario sets: the client's `cancel` stops the handler.
 const UNANSWERED: &str = "10000";
 
-/// F411: a call's timer is armed for the end of the call's bound, whatever blocked the call's
+/// A call's timer is armed for the end of the call's bound, whatever blocked the call's
 /// first poll. Sixteen requests, each the first call of a fresh client whose link blocks its
 /// thread in the connect for half the call's timeout, two fifths of the broker's settle budget, to
 /// a handler that stalls. A [`Stamped`] link below the client writes the server a ten-second
@@ -1229,7 +1231,10 @@ impl<L: Link> Link for MutedCancel<L> {
 /// would not send, a deadline shorter than the client's own wait or one the server cannot read,
 /// reaches a server only from below the client. Public for a link crate's own tests of the same.
 pub struct Stamped<L> {
+    /// The link the frames are sent through once stamped.
     pub link: L,
+    /// The `deadline-ms` header value written on every frame, sent as given, so a malformed one
+    /// is sent malformed.
     pub value: &'static str,
 }
 
@@ -1362,7 +1367,7 @@ mod tests {
         assert!(!call(base, connect, vec![sleep(base, MS * 100, MS * 300, Some(MS * 200))]).timer_armed_in_time(TIMEOUT), "armed after the block");
     }
 
-    /// The call F682 logged, its outcome `Timeout` left to `armed_within`: its connect returned 20
+    /// A call one broker run logged, its outcome `Timeout` left to `armed_within`: its connect returned 20
     /// microseconds before the call's start plus its timeout, the refusal at the write answered it
     /// with no frame handed to the link, and its timer, armed for 19 microseconds past that sum,
     /// had not ended. Its deadline lies between the two sums, after the connect's return.

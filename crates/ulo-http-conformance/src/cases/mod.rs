@@ -1,5 +1,19 @@
-//! The scenario list of transports DESIGN §3.8, one module per group, each scenario generic over
-//! the [`Host`](crate::Host) under test and run in both modes.
+//! The scenarios, one public `async fn` each, grouped by what they check. Each is generic over the
+//! [`Host`](crate::Host) under test and takes the [`Mode`](crate::Mode) to run in.
+//!
+//! [`http_conformance_suite!`](crate::http_conformance_suite) stamps a `#[test]` per scenario and
+//! mode. A host crate calls one directly to run it alone while debugging, inside its harness's
+//! `block_on`:
+//!
+//! ```no_run
+//! use ulo_http_conformance::cases::routing;
+//! use ulo_http_conformance::{Harness, HyperHost, Mode, OnTokio};
+//!
+//! OnTokio::block_on(routing::hit::<HyperHost<OnTokio>>(Mode::Fallback));
+//! ```
+//!
+//! A scenario fails by panicking. Each starts the host, sends its requests, and stops the host
+//! before it returns.
 
 pub mod disconnect;
 pub mod drain;

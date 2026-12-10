@@ -1,6 +1,6 @@
-//! A hand-written `Construct` that reads a key its `dependencies` does not declare (section 0.1,
-//! 3.4): the first construction refuses it, in every build, as a `Permanent` failure naming the
-//! key and the reading type.
+//! A hand-written `Construct` that reads a key its `dependencies` does not declare: the first
+//! construction refuses it, in every build, as a `Permanent` failure naming the key and the reading
+//! type.
 //!
 //! The reads that are not construction reads, a `ModuleRef` or an execution used after the
 //! constructor returned, are never refused.

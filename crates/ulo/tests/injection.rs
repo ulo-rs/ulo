@@ -1,17 +1,12 @@
-//! Injection sites: the one rule fields, constructor parameters and factory parameters follow,
-//! the four things a site can read, optional sites, owned state beside dependencies, a
-//! constructor's failure, reading by type, and every holder of an instance holding the same
-//! object.
+//! Injection sites: the one rule fields, constructor parameters and factory parameters follow, the
+//! four things a site can read, optional sites, owned state beside dependencies, a constructor's
+//! failure, reading by type, and every holder of an instance holding the same object.
 //!
-//! Capabilities pinned (CAPABILITIES.md ids): 11 (one rule for field, constructor and factory
-//! sites), 12 (a site reads a service, a trait object, a collection or per-execution data), 13
-//! (optional dependencies), 14 (owned state set by the constructor), 15 (a constructor's `Err` is
-//! a startup error; its panic and timeout reasons belong to batch B4), 16 (a site is read by its
-//! type, not its spelling), 17 (every holder holds the same object; a hook's effect is seen by
-//! all; services need not be `Clone`).
-//!
-//! Capability 17 is listed under `scopes.rs` in the plan's row 17 and under batch B2 in section 5;
-//! it is built here, in B2's file set, so batch B3's `scopes.rs` does not need it.
+//! Pinned here: field, constructor and factory sites follow one rule; a site reads a service, a
+//! trait object, a collection or per-execution data; a dependency may be optional; a constructor
+//! sets owned state; a constructor's `Err` is a startup error (its panic and timeout are in
+//! `construct_errors.rs`); a site is read by its type, not its spelling; and every holder holds the
+//! same object, so a hook's effect is seen by all and services need not be `Clone`.
 
 #[macro_use]
 mod common;

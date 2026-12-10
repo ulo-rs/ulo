@@ -1,16 +1,16 @@
-//! Scenarios: lifecycle.
+//! What the host answers once the app has closed.
 
 use ulo::Signal;
 
 use crate::wire::{Exchange, PATIENCE, not_a_timeout, start, within};
 use crate::{Host, Mode};
 
-/// After `close`, the app answers nothing as if it were serving: the host has stopped with it,
-/// so a request finds no listener, or, where the host still answers, the 503 the closed handle
-/// gives, with `Connection: close` and `Routing::Unrouted`.
+/// After the app's `close`, a request is refused, by a closed listener or a reset, or answered by
+/// the 503 the closed handle gives, with `Connection: close` and, where the host reports it,
+/// `Routing::Unrouted`. A request that gets no answer within the client's patience fails.
 ///
-/// The 503 before `listen()` returns is not reached through [`Host`]: `start` returns once the
-/// app listens, and an adapter's `run` serves the host only after that.
+/// The 503 an app answers before `listen()` returns is not checked: [`Host::start`] returns once
+/// the app listens, and an adapter's `run` serves the host only after that.
 pub async fn unavailable<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let closed = within(host.timer(), PATIENCE, host.app.close(Signal::new("suite"))).await;

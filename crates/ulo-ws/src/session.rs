@@ -1,5 +1,5 @@
 //! Sessions: per-connection state, created before the connect guards run and kept until the last
-//! execution holding it ends, `on_disconnect`'s included (transports DESIGN §4.1).
+//! execution holding it ends, `on_disconnect`'s included.
 
 use std::any::Any;
 use std::fmt;
@@ -11,9 +11,9 @@ use ulo::{BoxFuture, Dependencies, Factory, FromContainer, Key, LookupError, Req
 
 use crate::connection::ConnId;
 
-/// The connection's session as an execution input, seeded into the connect phase, every message
-/// and `on_disconnect`, and declared by both `Ws` and `WsConnect` (X19). Code holding a
-/// `Connection` reads it through `Connection::session`; a handler takes [`Session<T>`].
+/// The connection's session, untyped, as an execution input seeded into the connect phase, every
+/// message and `on_disconnect`. Code holding a [`Connection`](crate::Connection) reads it through
+/// [`Connection::session`](crate::Connection::session); a handler takes [`Session<T>`].
 #[derive(Clone)]
 pub struct SessionHandle {
     pub(crate) conn: ConnId,
@@ -21,6 +21,7 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
+    /// The connection the session belongs to.
     pub fn conn_id(&self) -> ConnId {
         self.conn
     }
@@ -38,18 +39,51 @@ impl fmt::Debug for SessionHandle {
     }
 }
 
-/// The connection's session, typed: `session: Session<ChatSession>` in a handler, a hook or an
-/// execution-scoped service. It derefs to `T`; state that changes sits behind `T`'s own
-/// interior mutability. A `FromContainer` type whose `describe` declares the `SessionHandle`
-/// input, so it is read wherever the connection's inputs are seeded and refused by `wire()`
-/// anywhere else.
+/// The connection's session, typed: `session: Session<ChatSession>` in a handler, or a field of
+/// an execution-scoped service. It derefs to `T`; state that changes sits behind `T`'s own
+/// interior mutability, since every execution of the connection shares one `T`.
+///
+/// The gateway declares the session with `session = T` or `session_with = ..` on its attribute
+/// (see [`SessionFactory`]). It is built before the connect guards run, so they and
+/// [`OnConnect`](crate::OnConnect) read it too, and it lives until the last execution holding it
+/// ends, `on_disconnect`'s included. It reads the [`SessionHandle`] input, so it resolves wherever
+/// the connection's inputs are seeded and is refused by `wire()` anywhere else.
+///
+/// # Errors
+///
+/// Resolving it on a gateway with no session, or a session of another type, fails as
+/// `LookupError::NotFound` for an input, naming `Session<T>`.
+///
+/// ```
+/// use std::sync::atomic::{AtomicU32, Ordering};
+/// use ulo::{controller, handlers};
+/// use ulo_ws::Session;
+///
+/// #[derive(Default)]
+/// struct Seen {
+///     messages: AtomicU32,
+/// }
+///
+/// #[controller]
+/// struct Counter;
+///
+/// #[handlers]
+/// #[ulo_ws::gateway(path = "/count", session = Seen)]
+/// impl Counter {
+///     /// Answers how many messages this connection has sent, this one included.
+///     #[ulo_ws::message("tick")]
+///     fn tick(&self, seen: Session<Seen>) -> u32 {
+///         seen.messages.fetch_add(1, Ordering::Relaxed) + 1
+///     }
+/// }
+/// ```
 pub struct Session<T> {
     pub(crate) conn: ConnId,
     pub(crate) value: Arc<T>,
 }
 
 impl<T> Session<T> {
-    /// The connection the session belongs to, for `Rooms::except([..])`.
+    /// The connection the session belongs to, for [`Broadcast::except`](crate::Broadcast::except).
     pub fn conn_id(&self) -> ConnId {
         self.conn
     }
@@ -77,9 +111,9 @@ impl<T: Send + Sync + 'static> FromContainer for Session<T> {
         req.optional::<ulo::Dep<Session<T>>>();
     }
 
-    /// A gateway with no session, or a session of another type, answers the lookup of
-    /// `Session<T>` as an input never seeded: `NotFound` with `LookupKind::Input`, naming
-    /// `Session<T>`.
+    // A gateway with no session, or a session of another type, answers the lookup of
+    // `Session<T>` as an input never seeded: `NotFound` with `LookupKind::Input`, naming
+    // `Session<T>`.
     async fn from_container(r: &Resolver<'_>) -> Result<Self, LookupError> {
         let handle = r.dep::<SessionHandle>().await?;
         match handle.get::<T>() {
@@ -93,7 +127,12 @@ impl<T> AllowedIn<PerExecution> for Session<T> {}
 impl<T> AllowedIn<Transient> for Session<T> {}
 impl<T> AllowedIn<Auto> for Session<T> {}
 
-/// How a gateway builds a connection's session, before the connect guards run.
+/// How a gateway builds a connection's session, before the connect guards run:
+/// [`GatewayConfig::session`](crate::GatewayConfig::session) answers it.
+///
+/// The gateway attribute writes it from `session = T` ([`default_of`](Self::default_of)) or
+/// `session_with = |..| ..` ([`with`](Self::with)), and [`none`](Self::none) when neither is
+/// written. A factory that fails refuses the connection as `Internal`, logged at `error`.
 pub struct SessionFactory {
     pub(crate) kind: FactoryKind,
 }
@@ -130,7 +169,9 @@ impl SessionFactory {
     }
 
     /// A closure over container reads, resolved in the connection phase's execution:
-    /// `session_with = |head: Dep<UpgradeHead>| ChatSession::from_token(head.headers())`.
+    /// `session_with = |head: Dep<UpgradeHead>| ChatSession::from_token(head.headers())`. Each
+    /// parameter is a container read, which `wire()` checks as it checks a handler's. The
+    /// connect guards have not run when it does, so an extension a guard writes is not yet there.
     pub fn with<Args, F>(factory: F) -> Self
     where
         F: Factory<Args>,

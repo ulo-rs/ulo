@@ -1,13 +1,13 @@
-//! Scenarios: host values.
+//! A value the host passes to the app, read by a handler as `Host<HostValue>`.
 
 use crate::wire::{Exchange, is_reference, start};
 use crate::{HOST_VALUE_HEADER, Host, Mode};
 
-/// `Host<T>` present, and absent as a 500. On a host declaring `host_extensions`, the host's
-/// middleware writes the value into its own request store, which reaches the app; on one
-/// declaring `false`, the host's middleware writes it into the store the host keeps, and an
-/// `Embedded::forward` copy carries it across. The reference has no host to write it, so only the
-/// absent half runs against it.
+/// `Host<T>` present, and absent as a 500 whose body does not name the missing type. On a host
+/// declaring `host_extensions`, the host's middleware writes the value into its own request store,
+/// which reaches the app; on one declaring it absent, the host's middleware writes it into the store
+/// the host keeps, and an `Embedded::forward` copy carries it across. The reference has no host to
+/// write it, so only the absent half runs against it.
 pub async fn present_and_absent<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let through = if H::limits().host_extensions() { "the host's request extensions" } else { "an `Embedded::forward` copy" };

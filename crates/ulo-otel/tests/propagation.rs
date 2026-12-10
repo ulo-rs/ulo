@@ -1,12 +1,11 @@
-//! W3C Trace Context across the transports, end to end (integrations DESIGN §6.1 to §6.3, decisions
-//! 76 and 77; SWITCH_INVENTORY G24): a `traceparent` an HTTP, RPC or gRPC call carries becomes the
-//! execution's `Received` context, a call made `.within` that execution forwards its bytes
-//! unchanged, a context originated here writes a fresh `traceparent`, and a header the client
-//! writes itself is refused.
+//! W3C Trace Context across the transports, end to end: a `traceparent` an HTTP, RPC or gRPC call
+//! carries becomes the execution's `Received` context, a call made `.within` that execution
+//! forwards its bytes unchanged, a context originated here writes a fresh `traceparent`, and a
+//! header the client writes itself is refused.
 //!
 //! The home is `ulo-otel` because it is the one crate that reaches every transport and holds the
 //! real `TraceSource`; the pass-through tests bind none. HTTP calls go through `AppService` as a
-//! backend would, RPC frames through a scripted link, gRPC through a tonic channel on loopback port 0.
+//! backend would, RPC frames through a scripted link, gRPC through a tonic channel over loopback.
 //! Assertions are on the bytes of the headers and the `TraceOrigin`, never on message text. Every
 //! wait is under a real-clock deadline.
 

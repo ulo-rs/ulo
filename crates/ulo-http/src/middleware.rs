@@ -1,4 +1,4 @@
-//! Middleware: what a pre-dispatch entry runs (transports DESIGN §3.3).
+//! Middleware: what a pre-dispatch entry runs.
 //!
 //! `ulo_http::middleware::Next` holds the rest of the pre-dispatch chain; the core's
 //! `ulo::Next<'a, T>` holds the interceptor chain. A module importing both qualifies one or writes
@@ -48,6 +48,11 @@ use crate::response::Response;
 /// entry is scoped, the global ones when it is not. What they answer, or the error rendered when
 /// none claims it, goes back to the entries before this one as their `next.run`'s `Ok`.
 pub trait Middleware: Send + Sync + 'static {
+    /// Handles one request: answers it, or passes it on with `next.run(req)` and returns or
+    /// changes what comes back. `req.body` is unread: a middleware that reads it passes on a
+    /// request carrying a body rebuilt from what it read, or the handler's body extractor finds
+    /// what is left. No body limit applies to a middleware's read: `MaxBody` and `max_body` bind
+    /// the body extractors only.
     fn handle(&self, req: Request, next: Next<'_>) -> impl Future<Output = Result<Response, BoxError>> + Send;
 }
 

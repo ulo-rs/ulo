@@ -1,7 +1,7 @@
 //! SQLx built with `runtime-smol` beside `runtime-tokio`, as feature unification can build it in an
-//! application: where does a `PoolConnection` dropped on a thread with no tokio context return to
-//! its pool? SQLx tests `Handle::try_current()` at every spawn, so that thread has no tokio and the
-//! return task goes to smol's global executor.
+//! application, returns a `PoolConnection` dropped on a thread with no tokio context to its pool on
+//! smol's global executor. SQLx tests `Handle::try_current()` at every spawn, and that thread has no
+//! tokio context.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

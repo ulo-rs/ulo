@@ -1,5 +1,5 @@
 //! A server connection reading past a frame over its `max_frame` hands the executor a turn every
-//! `READS_PER_TURN` reads, as its frame loop does (F485). The frame's bytes past its leading ones
+//! `READS_PER_TURN` reads, as its frame loop does. The frame's bytes past its leading ones
 //! are read and dropped by a loop whose reads, on smol, answer at once while the bytes keep
 //! arriving, so the yield in `Reading::turn` is the loop's only wait.
 //!

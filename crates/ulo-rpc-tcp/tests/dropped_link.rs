@@ -1,5 +1,5 @@
 //! A server's link dropped without `close`, as it is when its app drops before the close step,
-//! stops accepting (F428): its address refuses a connection and can be bound again, and a
+//! stops accepting: its address refuses a connection and can be bound again, and a
 //! connection it accepted before the drop reads its end. The accept loop holds the listener, and a
 //! task's handle detaches on drop, so only a handle that aborts reaches it.
 

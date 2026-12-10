@@ -1,17 +1,16 @@
-//! Modules as units of visibility and identity: what leaves a module, global modules,
-//! configured modules and the diamond, keyed instances, runtime-built modules and re-exports.
+//! Modules as units of visibility and identity: what leaves a module, global modules, configured
+//! modules and the diamond, keyed instances, runtime-built modules and re-exports.
 //!
-//! Capabilities pinned (CAPABILITIES.md ids): 29 (a module's bindings, and an export as the only
-//! way out), 30 (a global module's exports reach every module), 31 (one module type with two
-//! configurations is two modules, the same configuration imported twice is one), 32 (keyed
-//! instances of one module, each injected by its key, and one configured or keyed instance reached
-//! by its configuration through `module_of`), 33 (a module built at runtime by a function), 34 (a
-//! module re-exports what one of its imports exports).
+//! Pinned here: an export is the only way a module's binding leaves it; a global module's exports
+//! reach every module; one module type with two configurations is two modules, and the same
+//! configuration imported twice is one; keyed instances of one module are each injected by their
+//! key, and one configured or keyed instance is reached by its configuration through `module_of`; a
+//! function can build a module at run time; and a module re-exports what one of its imports
+//! exports.
 //!
-//! Capability 29 also names controllers among a module's declarations. A controller is a
-//! transport's fixture and belongs to the enhancer batch; this file declares providers, imports
-//! and exports. The refusals of imports, exports and re-exports (`ImportCycle`, `ExportNotBound`,
-//! `ReexportNotVisible`, `ReexportAmbiguous`) are pinned in `wiring_modules.rs`.
+//! This file declares providers, imports and exports. Controllers are in `enhancer_roles.rs` and
+//! `wiring_controllers.rs`. The refusals of imports, exports and re-exports (`ImportCycle`,
+//! `ExportNotBound`, `ReexportNotVisible`, `ReexportAmbiguous`) are pinned in `wiring_modules.rs`.
 
 #[macro_use]
 mod common;

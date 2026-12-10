@@ -1,4 +1,4 @@
-//! `WsModule`: what a WebSocket application imports once (transports DESIGN §4.1).
+//! `WsModule`: what a WebSocket application imports once.
 
 use std::sync::Arc;
 
@@ -17,10 +17,15 @@ use crate::origin::Origins;
 use crate::rooms::{Hub, Rooms};
 use crate::table::GatewayDefaults;
 
-/// Imported once per application: registers the gateway hand-off in the HTTP `Upgrades`
-/// metadata, binds [`Rooms`](crate::Rooms) and the broadcast adapter, and carries the defaults
-/// for the gateways on the HTTP server's port that a standalone server, `ulo_ws_hyper::Server`,
-/// carries for those on its own port.
+/// The module a WebSocket application imports once: it serves the gateways on the HTTP server's
+/// port, binds [`Rooms`] and the broadcast adapter, and carries the defaults for
+/// those gateways.
+///
+/// It registers the gateway hand-off in the HTTP `Upgrades` metadata, which the HTTP server, or a
+/// web framework embedding the app that declares `upgrades`, hands each upgrade request on a
+/// gateway path to. Its builder methods are the defaults a gateway's attribute leaves unset, as
+/// [`GatewayDefaults`] are for a standalone server, `ulo_ws_hyper::Server`.
+/// The module is global: `Dep<Rooms>` and `Dep<dyn BroadcastAdapter>` resolve in every module.
 ///
 /// ```
 /// # use ulo::module;
@@ -57,8 +62,9 @@ impl WsModule {
         WsModule { adapter: Arc::new(InMemory::new()), defaults: GatewayDefaults::default() }
     }
 
-    /// The broadcast adapter in place of the in-memory one, as configuration: a second module
-    /// binding `dyn BroadcastAdapter` would be `DuplicateBinding` at `wire()`.
+    /// The broadcast adapter in place of the in-memory one: `ulo_ws_redis::Redis` to carry
+    /// broadcasts across processes. It is configuration here because a second module binding
+    /// `dyn BroadcastAdapter` would be `DuplicateBinding` at `wire()`.
     pub fn broadcast(mut self, adapter: impl BroadcastAdapter) -> Self {
         self.adapter = Arc::new(adapter);
         self
@@ -79,7 +85,7 @@ impl WsModule {
     }
 
     /// Messages in flight per connection, over which the connection stops reading: 64 at
-    /// `Count::Default`, none at `Count::Unlimited`.
+    /// `Count::Default`, none at `Count::Unlimited`. `Count::Max(0)` is refused in `prepare`.
     /// Answers to different messages, a stream's items among them, may interleave, each carrying
     /// its message's `id`; only unary answers (one frame, a `complete` or an error) under a bound
     /// of one come back in the order their messages arrived.
@@ -97,20 +103,24 @@ impl WsModule {
         self
     }
 
-    /// Queued outbound messages per connection, over which the gateway's `overflow` applies.
+    /// Queued outbound messages per connection, over which the gateway's `overflow` applies:
+    /// 1,024 at `Count::Default`, none at `Count::Unlimited`. `Count::Max(0)` is refused in
+    /// `prepare`.
     pub fn max_outbound(mut self, messages: Count) -> Self {
         self.defaults.max_outbound = messages;
         self
     }
 
     /// The keep-alive Ping's period: 30 seconds at `Bound::Default`; `Bound::Unbounded` sends none.
+    /// `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn ping_interval(mut self, interval: Bound) -> Self {
         self.defaults.ping_interval = interval;
         self
     }
 
-    /// How long a Pong may take before the connection ends as `Lost`: 30 seconds at
-    /// `Bound::Default`.
+    /// How long a Pong may take before the connection ends as `Lost`, and how long the client's
+    /// Close may take after the server's: 30 seconds at `Bound::Default`, no limit at
+    /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.defaults.pong_timeout = timeout;
         self

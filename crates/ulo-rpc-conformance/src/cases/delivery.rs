@@ -1,4 +1,4 @@
-//! Scenarios: delivery.
+//! Scenarios: events and requests across two server instances on one pattern.
 
 use ulo_rpc::{DeliveryMode, Link};
 
@@ -97,11 +97,11 @@ pub async fn every_instance<B: Broker>() {
 
 /// Two server instances answering requests on one pattern.
 ///
-/// A link declaring `single_delivery` runs each request's handler on one instance; one
-/// declaring it `false` runs it on both, the client answering the first reply. Under `Addressed`
-/// the caller names the first instance's address, and the second, bound at an address of its own,
-/// runs none: each request runs once, which a link declaring `single_delivery: false` there would
-/// count twice.
+/// A link holding `single_delivery` runs each request's handler on one instance; one declared
+/// without it runs it on both, the client taking the first reply. Under `Addressed` the caller
+/// names the first instance's address, and the second, bound at an address of its own, runs none:
+/// each request runs once, which a link declared without `single_delivery` there would count
+/// twice.
 pub async fn requests_across_two_instances<B: Broker>() {
     let broker = B::start().await;
     let capabilities = broker.link().capabilities();

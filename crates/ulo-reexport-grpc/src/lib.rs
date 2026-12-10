@@ -7,6 +7,9 @@
 //! The manifest lists nothing else, which this pins: with `ulo-transport` beside `ulo-grpc` the
 //! derives would reach `ulo_transport` and the re-export would go unchecked.
 //!
+//! The check is a crate of its own, never published, because no test inside `ulo-grpc` or
+//! `ulo-codegen-tests` can make it: both depend on `ulo-transport`.
+//!
 //! ```compile_fail,E0463
 //! extern crate ulo_transport;
 //! ```

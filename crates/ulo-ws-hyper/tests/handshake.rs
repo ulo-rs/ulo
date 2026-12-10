@@ -284,11 +284,10 @@ async fn a_handshake_refusal_counts_against_no_connection_limit() {
     app.stop().await;
 }
 
-/// F635: a standalone server answers its own refusals with its own `challenge` and
-/// `shed_retry_after`, `Bearer` and one second unset: a 401 whose error names no challenge
-/// carries the server's, and the 503 over `max_connections` its `Retry-After`. Planted breaks:
-/// the table reading the HTTP server's defaults on its own port; `ServerOn::challenge` writing
-/// nowhere.
+/// A standalone server answers its own refusals with its own `challenge` and `shed_retry_after`,
+/// `Bearer` and one second unset: a 401 whose error names no challenge carries the server's, and
+/// the 503 over `max_connections` its `Retry-After`. Planted breaks: the table reading the HTTP
+/// server's defaults on its own port; `ServerOn::challenge` writing nowhere.
 #[tokio::test]
 async fn a_standalone_server_answers_with_its_own_challenge_and_retry_after() {
     let unset = start().await;

@@ -1,4 +1,5 @@
-//! Handler parameters built from the call (transports DESIGN §2.2).
+//! Handler parameters built from the call: [`FromCall`], its failure [`ExtractError`], and the
+//! notes a parameter leaves for its transport.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -19,7 +20,44 @@ use crate::error::{Classify, ErrorKind, INTERNAL_MESSAGE, from_lookup};
 /// call, and both appear in diagnostics. A transport implements `FromCall` for its own
 /// extractors; a `FromContainer` type (`Dep`, `Many`, `Ext`, `ModuleRef`, `ExecutionRef`, a user
 /// type) is accepted bare on every transport, the handler attribute reading it through the
-/// container.
+/// container. A handler attribute calls [`from_call`](Self::from_call) once per parameter per
+/// call, after the guards have admitted it.
+///
+/// An extractor written for a transport `T` reads what `T::Cx` exposes:
+///
+/// ```
+/// use std::collections::HashMap;
+/// use ulo::Transport;
+/// use ulo_transport::{ExtractError, FromCall};
+///
+/// // A transport whose calls carry string headers.
+/// struct Demo;
+/// #[derive(Clone)]
+/// struct DemoCx { headers: HashMap<String, String> }
+/// impl Transport for Demo {
+///     const KEY: &'static str = "demo";
+///     type Cx = DemoCx;
+///     type Reply = String;
+/// }
+///
+/// /// The `tenant` header.
+/// struct Tenant(String);
+///
+/// impl FromCall<Demo> for Tenant {
+///     async fn from_call(cx: &DemoCx) -> Result<Self, ExtractError> {
+///         cx.headers.get("tenant").cloned().map(Tenant).ok_or(ExtractError::missing("tenant"))
+///     }
+/// }
+///
+/// let cx = DemoCx { headers: HashMap::from([("tenant".to_owned(), "acme".to_owned())]) };
+/// let Tenant(name) = futures_executor::block_on(Tenant::from_call(&cx)).unwrap();
+/// assert_eq!(name, "acme");
+///
+/// // `Option<P>` reads a missing value as `None`.
+/// let bare = DemoCx { headers: HashMap::new() };
+/// let absent = futures_executor::block_on(<Option<Tenant> as FromCall<Demo>>::from_call(&bare)).unwrap();
+/// assert!(absent.is_none());
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be built from a `{T}` call",
     note = "a transport implements `FromCall` for its own extractors; `FromContainer` types (`Dep`, `Ext`, ...) are accepted on every transport"
@@ -29,7 +67,8 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
     /// attribute asserts it for every pair of parameters at compile time, naming both.
     const CONSUMES_BODY: bool = false;
 
-    /// What it reads from the container, if anything, for the wiring pass.
+    /// What it reads from the container, if anything, recorded for the wiring pass, which checks
+    /// every read is bound before the application starts. Nothing by default.
     fn dependencies(_d: &mut Dependencies) {}
 
     /// What it tells its transport when its handler mounts: HTTP's `Path<T>` notes the check of
@@ -41,13 +80,18 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
     /// wraps.
     fn notes(_notes: &mut ParamNotes) {}
 
-    /// Reads the parameter from the call. A failure is an [`ExtractError`]: every variant but
-    /// `Dependency` classifies as `BadRequest`, `Unprocessable`, `Internal` or `Unavailable`, and
-    /// none names `Unauthorized`, `Forbidden` or `NotFound`. `Dependency` takes the kind of the
-    /// lookup error it holds, so a parameter that must fail with one of those reads a
-    /// `FromContainer` type whose constructor returns a `CallError` of that kind: bare as the
-    /// handler's parameter, or read inside `from_call` through the call's execution and declared
-    /// in `dependencies`, its lookup error returned as `ExtractError::Dependency`.
+    /// Reads the parameter from the call.
+    ///
+    /// # Errors
+    ///
+    /// An [`ExtractError`], which reaches the error handlers as a `CallError` of its kind. Every
+    /// variant but `Dependency` classifies as `BadRequest`, `Unprocessable`, `Internal`,
+    /// `Unavailable` or `Cancelled`, and none as `Unauthorized`, `Forbidden` or `NotFound`.
+    /// `Dependency` takes the kind of the lookup error it holds, so a parameter that must fail with
+    /// one of those reads a `FromContainer` type whose constructor returns a `CallError` of that
+    /// kind: bare as the handler's parameter, or read inside `from_call` through the call's
+    /// execution and declared in `dependencies`, its lookup error returned as
+    /// `ExtractError::Dependency`.
     fn from_call(cx: &T::Cx) -> impl Future<Output = Result<Self, ExtractError>> + Send;
 }
 
@@ -92,6 +136,17 @@ pub struct ParamNotes {
 }
 
 impl ParamNotes {
+    /// Adds `note`, after every note added before it.
+    ///
+    /// ```
+    /// use ulo_transport::ParamNotes;
+    ///
+    /// struct BinaryPayload;
+    /// let mut notes = ParamNotes::default();
+    /// notes.note(BinaryPayload);
+    /// notes.note("ignored by a reader of `BinaryPayload`");
+    /// assert_eq!(notes.of::<BinaryPayload>().count(), 1);
+    /// ```
     pub fn note<N: Any + Send + Sync>(&mut self, note: N) {
         self.notes.push(Box::new(note));
     }
@@ -111,6 +166,10 @@ impl fmt::Debug for ParamNotes {
 /// A `FromContainer` type as a `FromCall` parameter, read through the call's execution with the
 /// controller's module visibility. A handler attribute accepts the type bare and reads it this
 /// way; the wrapper is for code generic over `FromCall`.
+///
+/// A failed read is [`ExtractError::Dependency`] naming the type. An `Ext<T>` that nothing wrote
+/// earlier in the execution answers `Internal`, a 500 over HTTP, and is logged at `warn` the first time for each handler
+/// and parameter type, at `debug` after.
 pub struct Injected<S>(pub S);
 
 impl<T, S> FromCall<T> for Injected<S>
@@ -190,13 +249,31 @@ fn unwritten_extension(exec: &ExecutionRef, param: &'static str, extension: KeyN
 /// rendering; HTTP answers 413 for `TooLarge` and 415 for `UnsupportedMediaType`.
 ///
 /// `Debug` prints each `source` as `Display` does, its `Redacted` text. A failure of the
-/// framework's own decoders prints no value the caller sent under either (core DESIGN decision 74).
+/// framework's own decoders prints no value the caller sent under either.
+///
+/// Every variant is `#[non_exhaustive]`: an extractor outside this crate builds one through the
+/// constructor of the same name in snake case, and a pattern names the fields it reads beside
+/// `..`:
+///
+/// ```
+/// use ulo_transport::{Classify, ErrorKind, ExtractError};
+///
+/// let error = ExtractError::too_large("body", 1024);
+/// assert!(matches!(error, ExtractError::TooLarge { limit: 1024, .. }));
+/// assert_eq!(error.param(), "body");
+/// assert_eq!(error.classify(), ErrorKind::BadRequest);
+/// assert_eq!(error.to_string(), "`body` is larger than 1024 bytes");
+/// ```
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ExtractError {
     /// A required header, query field or path segment.
     #[non_exhaustive]
-    Missing { param: &'static str },
+    Missing {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+    },
     /// Could not decode: the syntax is wrong, or the input ended early. The framework's decoders
     /// build `source` through [`DecodeFailure`](crate::DecodeFailure) or a [`Misfit`](crate::Misfit):
     /// it prints where the input broke, or the path, the kind of value found and what the type
@@ -204,41 +281,92 @@ pub enum ExtractError {
     /// input, for `Redacted::downcast_ref` alone. An extractor of its own builds `source` through
     /// `AppHandle::redact`, or `AppHandle::redact_as` under a text it writes.
     #[non_exhaustive]
-    Malformed { param: &'static str, source: Redacted },
+    Malformed {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// Where the input broke, redacted; the decoder's own error is behind it.
+        source: Redacted,
+    },
     /// Decoded, and does not fit the type: a JSON body missing a field or holding a value of the
     /// wrong type, a form lacking a field. A body that parses as JSON and is refused for what it
     /// holds is this whatever category the decoder files it under: a number past `f64`, nesting
     /// past 128. `source`, built as `Malformed`'s is, names what did not fit by its path, the kind
     /// of value found and what was expected: `` `age`: invalid type: string, expected u32 ``.
     #[non_exhaustive]
-    Mismatched { param: &'static str, source: Redacted },
+    Mismatched {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// What did not fit, by path, redacted as `Malformed`'s is.
+        source: Redacted,
+    },
+    /// The body's media type is not the one the extractor reads: `expected` names it. HTTP
+    /// answers 415.
     #[non_exhaustive]
-    UnsupportedMediaType { param: &'static str, expected: &'static str },
+    UnsupportedMediaType {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The media type the extractor reads.
+        expected: &'static str,
+    },
     /// Larger than `limit` bytes, the transport's bound on one body or one item: an HTTP body, a
     /// gRPC message, an RPC streamed request's item over `max_queued_bytes` on its own.
     #[non_exhaustive]
-    TooLarge { param: &'static str, limit: u64 },
-    /// Validation rules failed.
+    TooLarge {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The bound, in bytes.
+        limit: u64,
+    },
+    /// Validation rules failed: one [`FieldViolation`] per failing rule. [`Valid`](crate::Valid)
+    /// builds it, `param` the wrapped extractor's type name without its path.
     #[non_exhaustive]
-    Invalid { param: &'static str, violations: Vec<FieldViolation> },
+    Invalid {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// One entry per failing rule.
+        violations: Vec<FieldViolation>,
+    },
     /// A `FromContainer` parameter's read failed: `param` is the type's name, `source` the
     /// lookup error, which classifies as `CallError::from_boxed` maps it, so an execution-scoped
     /// constructor's "tenant not found" is a 404 here too. Recognised by `from_boxed`, and
     /// converted by `CallError::from`, a handler's own `?` included, it keeps the constructor's
     /// challenge and every transport's code as well.
     #[non_exhaustive]
-    Dependency { param: &'static str, source: LookupError },
+    Dependency {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The container's lookup error.
+        source: LookupError,
+    },
     /// A value the server hosting the application was to supply, absent: a deployment fault
     /// rather than a bad request, so it classifies as `Internal` with its message withheld.
     /// `type_name` is the value's type.
     #[non_exhaustive]
-    HostMissing { param: &'static str, type_name: &'static str },
+    HostMissing {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The absent value's type.
+        type_name: &'static str,
+    },
     /// The body was taken before the extractor ran, by a guard or an interceptor calling the
     /// transport's `take_body`: a fault in the server, not in the request, so it classifies as
     /// `Internal` with its message withheld, and `Option<P>` does not read it as an absent body.
     /// `extractor` is the extractor's type.
     #[non_exhaustive]
-    BodyTaken { param: &'static str, extractor: &'static str },
+    BodyTaken {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The extractor's type.
+        extractor: &'static str,
+    },
     /// A streamed body's items arrived faster than its reader took them: `limit` waited unread,
     /// the transport's bound, and the next one ended the call. The stream yields this as its last
     /// item, the items left unread dropped, so a reader does not take a request cut short for a
@@ -246,20 +374,36 @@ pub enum ExtractError {
     /// server answers the call `unavailable` with the reason `overflow` whatever the handler
     /// returns.
     #[non_exhaustive]
-    Overflowed { param: &'static str, limit: u64 },
+    Overflowed {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// How many items the transport lets wait unread.
+        limit: u64,
+    },
     /// A streamed body's items arrived faster than its reader took them, and the next one would
     /// have taken the bytes waiting unread past `limit`, the transport's byte bound. It ends the
     /// stream and classifies as `Overflowed` does. An item past the bound on its own is
     /// `TooLarge`, which no read makes room for.
     #[non_exhaustive]
-    OverflowedBytes { param: &'static str, limit: u64 },
+    OverflowedBytes {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// How many bytes the transport lets wait unread.
+        limit: u64,
+    },
     /// A streamed body still being read when the server ended its call, before the caller's last
     /// item: a handler answered and left the body to a task of its own, or the call's deadline or
     /// the drain ended it. The stream yields the items that had arrived, then this as its last
     /// item, so that task does not take the part it read for the whole. It classifies as
     /// `Unavailable`. A caller that left first ends the stream with `Cancelled` instead.
     #[non_exhaustive]
-    CallEnded { param: &'static str },
+    CallEnded {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+    },
     /// The caller went away while `param` was read: it reset the stream, closed the connection or
     /// cancelled the call before the last byte arrived, or, for an RPC streamed request read on a
     /// task of its own, sent `cancel` or was lost by its link. Not a fault in what it sent, so it
@@ -267,7 +411,13 @@ pub enum ExtractError {
     /// unavailability reads. `source` is the transport's read error, or on RPC how the caller
     /// left, redacted as `Malformed`'s is.
     #[non_exhaustive]
-    Cancelled { param: &'static str, source: Redacted },
+    Cancelled {
+        /// What failed: the path segment, query field or header name, `"body"`, or the type's
+        /// name. [`param`](Self::param) reads it off any variant.
+        param: &'static str,
+        /// The transport's read error, or on RPC how the caller left, redacted.
+        source: Redacted,
+    },
 }
 
 const _: () = assert!(size_of::<ExtractError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -275,57 +425,70 @@ const _: () = assert!(size_of::<ExtractError>() < 128, "clippy's `result_large_e
 /// One constructor per variant, each variant being `#[non_exhaustive]`: an extractor outside this
 /// crate builds its failure here, and a pattern names the fields it reads beside `..`.
 impl ExtractError {
+    /// [`Missing`](Self::Missing).
     pub fn missing(param: &'static str) -> Self {
         ExtractError::Missing { param }
     }
 
-    /// `source` from `AppHandle::redact`, as every outside error the extractor stores, or from
-    /// `AppHandle::redact_as` under a text of the extractor's own; a decode failure's comes from
+    /// [`Malformed`](Self::Malformed). `source` comes from `AppHandle::redact`, as every outside
+    /// error the extractor stores, or from `AppHandle::redact_as` under a text of the extractor's
+    /// own; a decode failure's comes from
     /// [`DecodeFailure::into_extract`](crate::DecodeFailure::into_extract).
     pub fn malformed(param: &'static str, source: Redacted) -> Self {
         ExtractError::Malformed { param, source }
     }
 
+    /// [`Mismatched`](Self::Mismatched), its `source` built as `malformed`'s is.
     pub fn mismatched(param: &'static str, source: Redacted) -> Self {
         ExtractError::Mismatched { param, source }
     }
 
+    /// [`UnsupportedMediaType`](Self::UnsupportedMediaType).
     pub fn unsupported_media_type(param: &'static str, expected: &'static str) -> Self {
         ExtractError::UnsupportedMediaType { param, expected }
     }
 
+    /// [`TooLarge`](Self::TooLarge).
     pub fn too_large(param: &'static str, limit: u64) -> Self {
         ExtractError::TooLarge { param, limit }
     }
 
+    /// [`Invalid`](Self::Invalid).
     pub fn invalid(param: &'static str, violations: Vec<FieldViolation>) -> Self {
         ExtractError::Invalid { param, violations }
     }
 
+    /// [`Dependency`](Self::Dependency).
     pub fn dependency(param: &'static str, source: LookupError) -> Self {
         ExtractError::Dependency { param, source }
     }
 
+    /// [`HostMissing`](Self::HostMissing).
     pub fn host_missing(param: &'static str, type_name: &'static str) -> Self {
         ExtractError::HostMissing { param, type_name }
     }
 
+    /// [`BodyTaken`](Self::BodyTaken).
     pub fn body_taken(param: &'static str, extractor: &'static str) -> Self {
         ExtractError::BodyTaken { param, extractor }
     }
 
+    /// [`Overflowed`](Self::Overflowed).
     pub fn overflowed(param: &'static str, limit: u64) -> Self {
         ExtractError::Overflowed { param, limit }
     }
 
+    /// [`OverflowedBytes`](Self::OverflowedBytes).
     pub fn overflowed_bytes(param: &'static str, limit: u64) -> Self {
         ExtractError::OverflowedBytes { param, limit }
     }
 
+    /// [`CallEnded`](Self::CallEnded).
     pub fn call_ended(param: &'static str) -> Self {
         ExtractError::CallEnded { param }
     }
 
+    /// [`Cancelled`](Self::Cancelled), its `source` built as `malformed`'s is.
     pub fn cancelled(param: &'static str, source: Redacted) -> Self {
         ExtractError::Cancelled { param, source }
     }
@@ -350,6 +513,8 @@ impl ExtractError {
         }
     }
 
+    /// The name of what failed, whatever the variant: the path segment, query field, header,
+    /// `"body"`, or the container type's name.
     pub fn param(&self) -> &'static str {
         match self {
             ExtractError::Missing { param }
@@ -408,9 +573,10 @@ impl Error for ExtractError {
     }
 }
 
-/// `BadRequest`; `Unprocessable` for `Invalid`, with its violations as a `FieldViolations` detail,
-/// and for `Mismatched`, content that decoded and does not fit, which RFC 9110 §15.5.21 gives 422
-/// on HTTP; a `Dependency` takes the kind, message and details its lookup error maps to, so a
+/// `BadRequest`, for `Missing`, `Malformed`, `UnsupportedMediaType` and `TooLarge`;
+/// `Unprocessable` for `Invalid`, with its violations as a `FieldViolations` detail, and for
+/// `Mismatched`, content that decoded and does not fit, which RFC 9110 §15.5.21 gives 422 on
+/// HTTP; a `Dependency` takes the kind, message and details its lookup error maps to, so a
 /// lookup failure's text, which names keys, is withheld as `CallError::from_boxed` withholds it.
 /// `HostMissing` and `BodyTaken` are `Internal` with the message withheld: the fault is the
 /// deployment's or the server's own, and the text names a type. `Overflowed` and `OverflowedBytes`

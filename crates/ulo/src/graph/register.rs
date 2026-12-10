@@ -1,5 +1,7 @@
 //! The registration walk: calls `Module::register` once per identity, follows imports in the
-//! order written, and computes collection order (§3.2, §10.1 step 1).
+//! order written, and computes collection order. It records what step 1 reports and cannot see
+//! once the registry is frozen: self-imports, a second registration whose settings differ, and
+//! test replacements.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -226,7 +228,7 @@ impl<'a> Walk<'a> {
 
     /// Registers `replacement` where `original` was imported. The original's `register` runs
     /// once, into a node that is then dropped, only to learn what it exported: the replacement
-    /// must export a superset (§11).
+    /// must export a superset, or freezing reports `ReplacementMissingExports`.
     fn replace(&mut self, original: &dyn Module, identity: ModuleIdentity, replacement: &'a Replacement, site: Site) -> Import {
         let import = self.enter(replacement.replacement.identity(), &*replacement.replacement, site);
         if let Import::New(node) = import
@@ -257,8 +259,9 @@ impl<'a> Walk<'a> {
             return found;
         }
 
-        // The identity is claimed before `register` runs, so an import closing a cycle, a module
-        // importing itself among them, meets the node already claimed instead of registering again.
+        // The identity is claimed before the imports are followed, so an import closing a cycle,
+        // a module importing itself among them, meets the node already claimed instead of
+        // registering again.
         let index = self.registry.nodes.len();
         let mut node = ModuleNode::new(identity.clone());
         node.settings = module.settings();

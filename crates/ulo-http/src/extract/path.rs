@@ -11,7 +11,41 @@ use crate::extract::de::{Source, from_pairs};
 use crate::transport::Http;
 
 /// The matched route's path parameters as `T`: a struct by field name (serde renames included), a
-/// tuple by position, a scalar or newtype from the one parameter.
+/// tuple by position, a scalar or newtype from the one parameter. Reads no body, so it sits
+/// anywhere in the signature beside a body extractor; it runs where its parameter sits, after
+/// every guard.
+///
+/// Each value is percent-decoded but for `%2F`, which stays as sent, so a value from one segment
+/// holds no `/`; a `{*rest}` value spans segments and holds the `/` between them. Bytes that do not
+/// decode as UTF-8 become U+FFFD rather than failing.
+///
+/// ```
+/// # use ulo::{controller, handlers};
+/// use serde::Deserialize;
+/// use ulo_http::Path;
+/// # #[controller]
+/// # struct Posts;
+///
+/// #[derive(Deserialize)]
+/// struct PostId {
+///     user: u64,
+///     post: u64,
+/// }
+///
+/// #[handlers]
+/// impl Posts {
+///     #[ulo_http::get("/users/{user}/posts/{post}")]
+///     fn by_name(&self, Path(id): Path<PostId>) -> String {
+///         format!("{}/{}", id.user, id.post)
+///     }
+///
+///     #[ulo_http::get("/archive/{year}/{*rest}")]
+///     fn by_position(&self, Path((year, rest)): Path<(u16, String)>) -> String {
+///         format!("{year}: {rest}")
+///     }
+/// }
+/// # fn main() {}
+/// ```
 ///
 /// Checked against its route when the server prepares: `T`'s `Deserialize` impl runs against a
 /// deserializer that records what it asks for, so a field the route does not name, a tuple of the
@@ -21,12 +55,14 @@ use crate::transport::Http;
 ///
 /// A value that does not parse as its field's type is `ExtractError::Malformed` (400) naming the
 /// struct field, or `"path"` for a tuple or a scalar. The path is the request's target rather than
-/// its content, so the 422 a body that does not fit its type answers does not apply.
+/// its content, so the 422 a body that does not fit its type answers does not apply. A request
+/// that matched no route, read from an error handler's context, is `Missing` naming `"path"`, so
+/// `Option<Path<T>>` is `None` there.
 ///
 /// A value joined to a filesystem root is kept under it as far as the router's refusals reach: a
-/// value from one segment holds no `/`, and no value holds a `\` or a `.` or `..` segment
-/// (transports DESIGN §3.2). A Windows `Path::join` still replaces its root when the value carries a drive prefix,
-/// `C:x`, which the router does not refuse, `a:b` being an ordinary value. An application joining
+/// value from one segment holds no `/`, and no value holds a `\` or a `.` or `..` segment. A
+/// Windows `Path::join` still replaces its root when the value carries a drive prefix, `C:x`,
+/// which the router does not refuse, `a:b` being an ordinary value. An application joining
 /// a value checks it first, and one line refuses prefixes, roots and dot segments alike:
 ///
 /// ```

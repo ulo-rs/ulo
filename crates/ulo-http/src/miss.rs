@@ -1,4 +1,4 @@
-//! A routing miss, as the global error handlers receive it (transports DESIGN §3.2, §3.3), and a
+//! A routing miss, as the global error handlers receive it, and a
 //! handler's refusal of an `Accept` it cannot answer: a `CallError` whose source is one of these.
 
 use std::error::Error;

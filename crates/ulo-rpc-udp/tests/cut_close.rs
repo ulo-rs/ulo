@@ -1,8 +1,8 @@
 //! A server's `close` cut after its first poll, its link then dropped, still answers each call it
-//! held `err` of kind `unavailable` with the shutdown phrase (transports DESIGN §5.2, "A cut
-//! `close`"). The core gives a cut `close` that one poll, and a call's own task may render the
-//! drain's `unavailable` only once the link has dropped and its writer has ended, so the link
-//! answers the calls itself, and a call's own answer after that poll is refused.
+//! held `err` of kind `unavailable` with the shutdown phrase. The core gives a cut `close` that one
+//! poll, and a call's own task may render the drain's `unavailable` only once the link has dropped
+//! and its writer has ended, so the link answers the calls itself, and a call's own answer after
+//! that poll is refused.
 
 use std::collections::BTreeSet;
 use std::pin::pin;

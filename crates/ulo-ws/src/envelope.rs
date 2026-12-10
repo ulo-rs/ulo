@@ -1,11 +1,12 @@
-//! The message envelope, defined here since no specification covers one (transports DESIGN §4.2):
+//! The message envelope, defined here since no specification covers one:
 //!
 //! ```text
 //! → {"event":"chat.send","id":7,"data":{...}}
 //! ← {"id":7,"data":{...}}                                  single answer
 //! ← {"id":7,"data":{...}} ... {"id":7,"complete":true}     streamed answer
 //! ← {"id":7,"error":{"kind":"forbidden","message":"...","details":[...]}}
-//! → {"event":"cancel","id":7}                              fires ClientCancelled
+//! → {"event":"cancel","id":7}                              cancels message 7
+//! ← {"event":"notice","data":{...}}                        broadcast
 //! ```
 //!
 //! `cancel` is a reserved event name; `complete`, `error` and `data` are server-side keys. A
@@ -26,29 +27,54 @@ use ulo_transport::{CallError, DecodeFailure, Details, ExtractError, FieldViolat
 use crate::codec::Codec;
 use crate::transport::{Reply, Ws, WsCx};
 
-/// One data message's content: a text frame or a binary frame. In a handler's reply it is the
-/// envelope's `data`, encoded by the gateway's codec; through `Connection::send` it is written as
-/// one message as it stands, which is how a hand-written gateway speaks its own protocol.
+/// One data message's content: a text frame or a binary frame.
+///
+/// Returned from a handler, or in [`Reply::One`], it is the envelope's `data`
+/// as it stands: JSON text on a JSON gateway, MessagePack bytes on a MessagePack one, and a frame
+/// of the other kind fails the answer as `Internal` when it is written. Through
+/// [`Connection::send`](crate::Connection::send) it is written as one message with no envelope,
+/// which is how a hand-written [`Gateway`](crate::Gateway) speaks its own protocol; its
+/// [`on_message`](crate::Gateway::on_message) receives each data message as a `Frame`.
+///
+/// `Debug` prints the kind and the length, never the content.
+///
+/// ```
+/// use ulo_ws::Frame;
+///
+/// let frame = Frame::json(&serde_json::json!({ "type": "pong" })).expect("a JSON object");
+/// assert_eq!(frame.as_text(), Some(r#"{"type":"pong"}"#));
+/// assert_eq!(Frame::binary(vec![1, 2]).as_bytes(), [1, 2]);
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub enum Frame {
+    /// A text frame: UTF-8.
     Text(String),
+    /// A binary frame.
     Binary(Bytes),
 }
 
 impl Frame {
+    /// A text frame carrying `text`.
     pub fn text(text: impl Into<String>) -> Frame {
         Frame::Text(text.into())
     }
 
+    /// A binary frame carrying `bytes`.
     pub fn binary(bytes: impl Into<Bytes>) -> Frame {
         Frame::Binary(bytes.into())
     }
 
-    /// `value` as JSON text.
+    /// `value` as JSON text in a text frame.
+    ///
+    /// # Errors
+    ///
+    /// `serde_json`'s error when `value` does not serialize, a map whose keys are not strings
+    /// among them.
     pub fn json<T: serde::Serialize + ?Sized>(value: &T) -> Result<Frame, serde_json::Error> {
         serde_json::to_string(value).map(Frame::Text)
     }
 
+    /// The text of a text frame; `None` for a binary one.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Frame::Text(text) => Some(text),
@@ -56,6 +82,7 @@ impl Frame {
         }
     }
 
+    /// The frame's payload: a text frame's UTF-8 bytes or a binary frame's bytes.
     pub fn as_bytes(&self) -> &[u8] {
         match self {
             Frame::Text(text) => text.as_bytes(),
@@ -91,10 +118,12 @@ impl IntoReply<Ws> for Frame {
 }
 
 /// A message's `id`: any JSON scalar, kept as the client wrote it so the answer echoes it byte
-/// for byte, and compared by equality.
+/// for byte, and compared by that text. A `cancel` names the message it cancels by an equal id.
+/// An `id` of `null` is no id, and an object or an array is refused as `bad_request`.
 ///
 /// On a MessagePack gateway the id is kept as the JSON text of the scalar it decoded to, and
-/// written back as that scalar: equal by value, not by bytes.
+/// written back as that scalar: equal by value, not by bytes. Read it from
+/// [`WsCx::id`](crate::WsCx::id).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageId(pub(crate) String);
 
@@ -111,17 +140,46 @@ impl fmt::Display for MessageId {
     }
 }
 
-/// The message's `data`, decoded by the gateway's codec. A message without a `data` key fails as
-/// `ExtractError::Missing { param: "data" }`. On JSON the `data` has already parsed as JSON with
-/// the envelope, so one that does not decode as `T` does not fit it and fails as `Mismatched`,
+/// The message's `data` as `T`, a handler parameter: `msg: Payload<ChatMessage>`.
+///
+/// Decoded by the gateway's codec when the handler runs. A message without a `data` key fails as
+/// [`ExtractError::Missing`] naming `data`. On JSON the `data` has already parsed as JSON with the
+/// envelope, so one that does not decode as `T` does not fit it and fails as `Mismatched`,
 /// classified `Unprocessable`; on MessagePack the decode and the parse are one step, and a failure
 /// is `Malformed`. Either failure's message is built from its structure, the path, the kind of
-/// value found and what `T` expected, and never quotes the `data` (`ulo_transport::Misfit`). It
-/// consumes the payload, so a handler takes one.
+/// value found and what `T` expected, and never quotes the `data`. It consumes the payload, so a
+/// handler takes one; [`Valid<Payload<T>>`](crate::Valid) checks `T` after it decodes.
+///
+/// ```
+/// use ulo::{controller, handlers};
+/// use ulo_ws::Payload;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Join {
+///     room: String,
+/// }
+///
+/// #[controller]
+/// struct Lobby;
+///
+/// #[handlers]
+/// #[ulo_ws::gateway(path = "/lobby")]
+/// impl Lobby {
+///     /// `{"event":"join","id":1,"data":{"room":"a"}}` answers `{"id":1,"data":"a"}`.
+///     #[ulo_ws::message("join")]
+///     async fn join(&self, msg: Payload<Join>) -> String {
+///         msg.0.room
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug)]
-pub struct Payload<T>(pub T);
+pub struct Payload<T>(
+    /// The decoded `data`.
+    pub T,
+);
 
 impl<T> Payload<T> {
+    /// The decoded `data`.
     pub fn into_inner(self) -> T {
         self.0
     }

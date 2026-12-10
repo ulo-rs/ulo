@@ -1,7 +1,7 @@
-//! Describing a decode failure without the input (transports DESIGN §2.2, core DESIGN decision
-//! 74). A decoder's own message quotes the value it refused (`invalid type: string "..."`), so
-//! the message an extraction error carries is built from structure alone: where the value sits,
-//! what kind of value was found, and what the type expected.
+//! Describing a decode failure without the input. A decoder's own message quotes the value it
+//! refused (`invalid type: string "..."`), so the message an extraction error carries is built
+//! from structure alone: where the value sits, what kind of value was found, and what the type
+//! expected.
 //!
 //! A codec decodes straight into the type. Only when that fails is the input parsed again into a
 //! [`ParsedValue`] and the type deserialized from it through ulo's own deserializer, whose error
@@ -31,6 +31,17 @@ use crate::extract::ExtractError;
 /// `duplicate_field` the type's own field name. `custom` keeps none of its text, which a type's
 /// own `Deserialize` writes and may format its input into, and reads `invalid value`. `Display`
 /// and `Debug` print the same text.
+///
+/// ```
+/// use ulo_transport::ParsedValue;
+///
+/// #[derive(serde::Deserialize)]
+/// struct User { age: u32 }
+///
+/// let parsed: ParsedValue = serde_json::from_str(r#"{"age": "hunter2"}"#).unwrap();
+/// let misfit = parsed.misfit::<User>().expect("a string is not a `u32`");
+/// assert_eq!(misfit.to_string(), "`age`: invalid type: string, expected u32");
+/// ```
 pub struct Misfit {
     /// Innermost first, as the failure travels outward.
     path: Vec<Segment>,
@@ -198,6 +209,10 @@ impl de::Error for Misfit {
 /// does not decode from it: `serde_json::from_slice::<ParsedValue>(bytes)`, then
 /// [`misfit::<T>()`](Self::misfit). A map keeps its entries in the order written, so what is
 /// reported does not depend on how a map type of the codec orders its keys.
+///
+/// Nothing here bounds the input. An extractor with a codec of its own parses into this only
+/// inputs up to [`DESCRIBED_UP_TO`](Self::DESCRIBED_UP_TO) bytes, the bound [`decode_json`]
+/// applies.
 pub struct ParsedValue {
     root: Node,
     /// The source deserializer's, which a type such as `IpAddr` reads differently by.
@@ -703,12 +718,15 @@ pub struct DecodeFailure {
 }
 
 impl DecodeFailure {
-    /// Input that parses in the codec's syntax and does not fit the type: `Mismatched`.
+    /// Input that parses in the codec's syntax and does not fit the type: `Mismatched`. `raw` is
+    /// the decoder's own error and `message` the text the caller reads, which must not quote the
+    /// input.
     pub fn mismatched(raw: BoxError, message: String) -> Self {
         DecodeFailure { raw, mismatch: true, message }
     }
 
     /// Input that does not parse, or a codec whose decode and parse are one step: `Malformed`.
+    /// `raw` and `message` as for [`mismatched`](Self::mismatched).
     pub fn malformed(raw: BoxError, message: String) -> Self {
         DecodeFailure { raw, mismatch: false, message }
     }
@@ -763,6 +781,27 @@ impl Error for DecodeFailure {}
 /// that the [`ParsedValue`] cannot describe, the number past `f64` and the nesting among it, is
 /// reported as bytes that are not JSON are: by what broke, where serde_json names it in a phrase of
 /// its own, and by line and column.
+///
+/// An extractor turns the failure into its [`ExtractError`] with
+/// [`DecodeFailure::into_extract`], which needs the app to redact with.
+///
+/// ```
+/// use ulo_transport::decode_json;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Login { user: String, pin: u32 }
+///
+/// let login: Login = decode_json(br#"{"user": "ada", "pin": 1234}"#).unwrap();
+/// assert_eq!((login.user.as_str(), login.pin), ("ada", 1234));
+///
+/// let refused = decode_json::<Login>(br#"{"user": "ada", "pin": "hunter2"}"#).err().unwrap();
+/// assert!(refused.is_mismatch());
+/// assert_eq!(refused.message(), "`pin`: invalid type: string, expected u32");
+///
+/// let broken = decode_json::<Login>(br#"{"user": "ada""#).err().unwrap();
+/// assert!(!broken.is_mismatch());
+/// assert_eq!(broken.message(), "EOF while parsing an object at line 1 column 14");
+/// ```
 pub fn decode_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeFailure> {
     let raw = match serde_json::from_slice::<T>(bytes) {
         Ok(value) => return Ok(value),

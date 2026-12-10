@@ -25,7 +25,21 @@ impl HostPort {
     /// the one a trailing dot ends, `.`, `..`, `a..b` or `.a`, which no lookup answers. A label
     /// over 63 bytes, a name over 253 and an underscore are left to the resolver, since
     /// `/etc/hosts` can hold such names. An IP address and port is a socket address, which
-    /// `Endpoint::parse` reads; this one does not tell the two apart.
+    /// [`Endpoint::parse`](crate::Endpoint::parse) reads; this one does not tell the two apart.
+    ///
+    /// ```
+    /// use ulo_net::HostPort;
+    ///
+    /// let host = HostPort::parse("billing.internal.:7000")?;
+    /// assert_eq!((host.host(), host.port()), ("billing.internal.", 7000));
+    /// assert!(HostPort::parse("billing").is_err(), "no port");
+    /// assert!(HostPort::parse("a..b:7000").is_err(), "an empty label");
+    /// # Ok::<(), ulo_net::EndpointError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EndpointError`] for each refusal above.
     pub fn parse(text: &str) -> Result<HostPort, EndpointError> {
         let refused = || EndpointError::address_or_host(text);
         let (host, port) = text.rsplit_once(':').ok_or_else(refused)?;
@@ -43,10 +57,12 @@ impl HostPort {
         Ok(HostPort { host: host.to_owned(), port })
     }
 
+    /// The name as written, a trailing dot kept.
     pub fn host(&self) -> &str {
         &self.host
     }
 
+    /// The port, 0 included.
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -56,6 +72,11 @@ impl HostPort {
     /// for any program on the host, and it runs as `runtime`'s blocking work
     /// ([`Spawn::spawn_blocking`](ulo::Spawn::spawn_blocking)), so no thread polling a task waits
     /// on it. Each call looks the name up again: nothing is cached.
+    ///
+    /// # Errors
+    ///
+    /// [`ResolveError`], whose [`cause`](ResolveError::cause) says whether the resolver failed,
+    /// answered no address, was never run because the runtime had shut down, or panicked.
     pub async fn resolve(&self, runtime: &dyn Runtime) -> Result<Vec<SocketAddr>, ResolveError> {
         Lookup::system().resolve(self, runtime).await
     }
@@ -69,7 +90,15 @@ impl fmt::Display for HostPort {
 
 /// How a host name becomes addresses: [`Lookup::system`], `ToSocketAddrs`, or a function a test
 /// plants to answer addresses of its choosing, call by call. Either runs as the runtime's blocking
-/// work.
+/// work. `Default` is [`Lookup::system`].
+///
+/// ```
+/// use std::net::SocketAddr;
+/// use ulo_net::{HostPort, Lookup};
+///
+/// let lookup = Lookup::from_fn(|host: &HostPort| Ok(vec![SocketAddr::from(([10, 0, 0, 7], host.port()))]));
+/// # let _ = lookup;
+/// ```
 #[derive(Clone)]
 pub struct Lookup(Option<Arc<LookupFn>>);
 
@@ -86,7 +115,15 @@ impl Lookup {
         Lookup(Some(Arc::new(lookup)))
     }
 
-    /// The addresses this lookup answers for `host`, run as `runtime`'s blocking work.
+    /// The addresses this lookup answers for `host`, run as `runtime`'s blocking work
+    /// ([`ulo::spawn_blocking_with`]). Dropping the future detaches the lookup, which still runs to
+    /// its end on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// [`ResolveError`]: [`ResolveCause::Lookup`] when the lookup fails, [`ResolveCause::NoAddress`]
+    /// when it answers an empty list, [`ResolveCause::Refused`] when the runtime has shut down,
+    /// [`ResolveCause::Panicked`] when the lookup panics.
     pub async fn resolve(&self, host: &HostPort, runtime: &dyn Runtime) -> Result<Vec<SocketAddr>, ResolveError> {
         let (lookup, asked) = (self.0.clone(), host.clone());
         let answered = spawn_blocking_with(runtime, move || match lookup {
@@ -117,7 +154,8 @@ impl fmt::Debug for Lookup {
     }
 }
 
-/// A host name that resolved to no address, and why.
+/// A host name that resolved to no address, and why. `Display` escapes control and format
+/// characters in the name.
 #[derive(Debug)]
 pub struct ResolveError {
     host: HostPort,
@@ -142,10 +180,12 @@ pub enum ResolveCause {
 }
 
 impl ResolveError {
+    /// The name and port that resolved to nothing.
     pub fn host(&self) -> &HostPort {
         &self.host
     }
 
+    /// Why it resolved to nothing.
     pub fn cause(&self) -> &ResolveCause {
         &self.cause
     }

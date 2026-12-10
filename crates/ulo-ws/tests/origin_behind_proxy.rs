@@ -1,8 +1,8 @@
-//! The same-origin `Origin` check behind a reverse proxy, on the HTTP server's port (transports
-//! DESIGN §4.1): the proxy rewrites `Host` to the backend's address and reports the public host,
-//! which the check compares only under `behind_proxy`, only from a trusted peer, and only from the
-//! header the setting names. The test client connects from 127.0.0.1, so `127.0.0.1/32` makes it
-//! the trusted proxy and `10.0.0.0/8` leaves it untrusted.
+//! The same-origin `Origin` check behind a reverse proxy, on the HTTP server's port: the proxy
+//! rewrites `Host` to the backend's address and reports the public host, which the check compares
+//! only under `behind_proxy`, only from a trusted peer, and only from the header the setting names.
+//! The test client connects from 127.0.0.1, so `127.0.0.1/32` makes it the trusted proxy and
+//! `10.0.0.0/8` leaves it untrusted.
 
 mod support;
 

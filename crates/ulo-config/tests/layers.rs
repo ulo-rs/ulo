@@ -1,5 +1,5 @@
-//! Source layering, origin tracking and the aggregated report (integrations DESIGN §2.1, §2.2,
-//! capabilities 1 to 3, decision 73; SWITCH_INVENTORY G16).
+//! Source layering, origin tracking and the aggregated report: later layers override earlier ones,
+//! every value keeps where it came from, and the problems are reported together.
 //!
 //! What a layer supplied is read back through the typed section, and where a value came from is
 //! read from the `Origin` a problem carries, so every origin assertion is on the variant and its
@@ -60,8 +60,8 @@ fn values() -> Values {
     Values::new().set("a", "values")
 }
 
-/// The design's order, defaults then file then `.env` then environment then values, is the order
-/// the sources were added in; each key reads from the last layer that supplies it.
+/// The order the sources are added in, here defaults, file, `.env`, environment, then values,
+/// decides: each key reads from the last layer that supplies it.
 #[test]
 fn a_later_source_overrides_every_earlier_one() {
     let dir = Dir::new();

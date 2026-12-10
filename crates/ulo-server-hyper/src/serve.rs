@@ -17,7 +17,8 @@ use ulo_transport::sync::Watch;
 use crate::listener::{Incoming, Io, Listener, ReadCount};
 use crate::rt::RuntimeExecutor;
 
-/// What the accept loop needs beyond its listeners and runtime.
+/// What the accept loop needs beyond its listeners and runtime. `Default` is no handshake timeout
+/// and a fresh [`ReadCount`].
 #[derive(Clone, Debug, Default)]
 pub struct ServeConfig {
     /// How long a connection's handshake, TLS's where the listener has it, may take before the
@@ -32,6 +33,7 @@ pub struct ServeConfig {
 
 /// One accepted connection, handed to the consumer's closure on its own task.
 pub struct Accepted<L: Listener> {
+    /// The connection's I/O after its handshake, for hyper's connection builders.
     pub io: Io<L::Io>,
     /// The peer and local addresses and what the TLS handshake settled. `version` is HTTP/2 when
     /// ALPN settled `h2` and HTTP/1.1 otherwise; a consumer building a request's `ConnInfo` sets
@@ -41,7 +43,7 @@ pub struct Accepted<L: Listener> {
     pub draining: Draining,
 }
 
-/// The drain's signal as one connection sees it.
+/// The drain's signal as one connection sees it. Cheap to clone; every clone sees the same drain.
 #[derive(Clone)]
 pub struct Draining {
     signals: Arc<Signals>,
@@ -53,6 +55,7 @@ impl Draining {
         self.signals.draining.wait_for(|draining| *draining).await;
     }
 
+    /// Whether the drain has started, without waiting.
     pub fn is_draining(&self) -> bool {
         self.signals.draining.read(|draining| *draining)
     }
@@ -94,8 +97,12 @@ pub struct Serve<L> {
 impl<L: Listener> Serve<L> {
     /// Adopts `listeners` through `L`, each accepting TLS under `tls`, the configuration a server's
     /// `Tls::load` built, when the server has TLS. Connections, accept loops and timeouts run on
-    /// `runtime`, the app's (`Mounted::runtime()`). Fails when `L` cannot adopt a listener; call it
-    /// from a server's `bind`.
+    /// `runtime`, the app's (`Mounted::runtime()`). Call it from a server's `bind`.
+    ///
+    /// # Errors
+    ///
+    /// The first `io::Error` [`Listener::adopt`] answers; the listeners not yet adopted, and those
+    /// adopted before it, are dropped and so closed.
     pub fn new(
         listeners: Vec<BoundListener>,
         tls: Option<Arc<ServerConfig>>,
@@ -123,6 +130,14 @@ impl<L: Listener> Serve<L> {
     /// once every connection has ended. Each accepted connection is handed to `connection` after
     /// its handshake, which the drain abandons. A second call, or one after `drain` or `close`,
     /// returns at once.
+    ///
+    /// Dropping the future marks the run finished, so a waiting `drain` or `close` returns; the
+    /// accept loops it spawned are aborted, and each aborts its connection tasks. That `drain` or
+    /// `close` can return before the aborted tasks have ended.
+    ///
+    /// # Errors
+    ///
+    /// An accept loop that panicked. A failed accept is not an error: the loop logs it and retries.
     pub async fn run<F, Fut>(&self, connection: F) -> Result<(), BoxError>
     where
         F: Fn(Accepted<L>) -> Fut + Send + Sync + 'static,
@@ -321,8 +336,9 @@ async fn accept_loop<L, F, Fut>(
 
 /// A connection the peer abandoned between its arrival and the accept is skipped at once. Any
 /// other error, running out of file descriptors above all, would fail again immediately, so the
-/// loop waits [`ACCEPT_BACKOFF`] first, as hyper's own accept loop did. A runtime that refuses the
-/// wait, having shut down, answers `Err`, and the loop ends as the drain ends it.
+/// loop waits [`ACCEPT_BACKOFF`] first; retrying at once spins a thread for as long as the
+/// condition lasts. A runtime that refuses the wait, having shut down, answers `Err`, and the loop
+/// ends as the drain ends it.
 async fn backoff(error: io::Error, timer: &dyn Runtime) -> Result<(), Refused> {
     if matches!(
         error.kind(),
@@ -334,8 +350,8 @@ async fn backoff(error: io::Error, timer: &dyn Runtime) -> Result<(), Refused> {
     timer.try_sleep(ACCEPT_BACKOFF).await
 }
 
-/// How long the accept loop waits after an accept fails for a reason other than the peer's.
-/// The value is the current one, not a stability promise.
+/// How long the accept loop waits after an accept fails for a reason other than the peer's: one
+/// second. The value is the current one, not a stability promise.
 pub const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 
 /// How a connection's handshake ended.

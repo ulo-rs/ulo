@@ -1,6 +1,6 @@
-//! A server's link outlives neither its closed app nor `serve`: the TCP link, served through an
-//! app and closed, drops once `serve` has returned (F425), and bound through an app dropped
-//! unserved, drops with the app's value (F426), its address then refusing connections (F428).
+//! A server's link outlives neither its closed app nor `serve`: the TCP link, served through an app
+//! and closed, drops once `serve` has returned, and bound through an app dropped unserved, drops
+//! with the app's value, its address then refusing connections.
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};

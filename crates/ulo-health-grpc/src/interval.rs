@@ -7,10 +7,14 @@ use ulo::{Bound, Runtime};
 use ulo_grpc::{GrpcHealth, ServingStatus};
 use ulo_health::Readiness;
 
-/// `Bound::Default`'s interval (integrations DESIGN §3.4, decision 13).
+/// `Bound::Default`'s interval.
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The bridge's interval was `Bound::After(Duration::ZERO)`, which would evaluate continuously.
+/// The error `wire()` reports for [`HealthGrpc::interval`](crate::HealthGrpc::interval) set to
+/// `Bound::After(Duration::ZERO)`, which would evaluate readiness without pause: the `error` of a
+/// `WiringError::ValueFailed` in `StartupError::Wiring`, reached by
+/// `downcast_ref::<ZeroInterval>()`.
+/// `Display` names `Bound::Unbounded` as the setting for writes at lifecycle transitions alone.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ZeroInterval;
@@ -54,9 +58,9 @@ async fn overall(readiness: &Readiness) -> ServingStatus {
 /// after it. Every write goes through `GrpcHealth`'s stored copy, which reaches the reporter only
 /// on a change, so an unchanged tick sends a `Watch` subscriber nothing. The bridge's
 /// before-shutdown hook aborts the task before it writes `NOT_SERVING`, which leaves that write
-/// the last; the task's own end at `Stopping` covers a hook the shutdown cap skipped, and with no interval, where
-/// there is no task to end, the server's write at the drain does. A runtime that refuses the
-/// interval's wait, having shut down, ends the task there.
+/// the last; the task's own end at `Stopping` covers a hook the shutdown cap skipped, and with no
+/// interval, where there is no task to end, the server's write at the drain does. A runtime that
+/// refuses the interval's wait, having shut down, ends the task there.
 pub(crate) async fn reevaluate(
     runtime: Arc<dyn Runtime>,
     readiness: Readiness,

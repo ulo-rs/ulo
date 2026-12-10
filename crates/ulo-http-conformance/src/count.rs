@@ -29,14 +29,15 @@ impl ReadCount {
         self.0.load(Ordering::Acquire)
     }
 
-    /// `stream`, counted here at its first read that yields bytes.
+    /// `stream`, counted here at its first read that yields bytes. Needs the `tokio` feature: the
+    /// wrapper reads through tokio's I/O traits.
     #[cfg(feature = "tokio")]
     pub fn wrap<S>(&self, stream: S) -> Counted<S> {
         Counted { stream, unread: Some(self.clone()) }
     }
 }
 
-/// A stream [`ReadCount::wrap`] counts, otherwise the stream it wraps.
+/// A stream [`ReadCount::wrap`] counts; reads and writes pass through to the stream it wraps.
 #[cfg(feature = "tokio")]
 pub struct Counted<S> {
     stream: S,

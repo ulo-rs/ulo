@@ -1,7 +1,6 @@
-//! A WebSocket message's `data` that does not decode names what did not fit and never the value
-//! the caller sent (core DESIGN decision 74), on the JSON and MessagePack codecs: the error
-//! envelope's message, `Display`, `Debug` and `{:#?}` of the `ExtractError` and `Debug` of the
-//! `CallError` holding it.
+//! A WebSocket message's `data` that does not decode names what did not fit and never the value the
+//! caller sent, on the JSON and MessagePack codecs: the error envelope's message, `Display`,
+//! `Debug` and `{:#?}` of the `ExtractError` and `Debug` of the `CallError` holding it.
 
 mod support;
 

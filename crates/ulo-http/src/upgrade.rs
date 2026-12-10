@@ -1,4 +1,4 @@
-//! The WebSocket upgrade hand-off point (transports DESIGN §3.5).
+//! The WebSocket upgrade hand-off point.
 //!
 //! When a request carrying `Upgrade` matches a path an [`UpgradeHandler`] takes, the router hands
 //! the request over before route matching's 404, 405 or 501; the handler answers the handshake and
@@ -19,7 +19,7 @@ use crate::response::Response;
 /// A transport that takes upgrade requests on the HTTP server's port.
 ///
 /// An upgraded connection has left the backend, so the backend's drain and close never reach it;
-/// the handler holds those connections and carries the server's lifecycle for them (X21).
+/// the handler holds those connections and carries the server's lifecycle for them.
 /// `Server<B>` and `Embedded<A>` call [`prepare`](Self::prepare) inside their own `prepare`,
 /// [`bound`](Self::bound) once bound, `Server<B>` calling [`listening`](Self::listening)
 /// immediately before it, and [`drain`](Self::drain) and [`close`](Self::close)
@@ -96,6 +96,9 @@ pub struct Upgrades {
 }
 
 impl Upgrades {
+    /// Adds `handler`. Every server the module's app binds calls it through the
+    /// [`UpgradeHandler`] lifecycle and hands it the upgrade requests on its
+    /// [`paths`](UpgradeHandler::paths).
     pub fn register(&mut self, handler: impl UpgradeHandler) -> &mut Self {
         self.handlers.push(Arc::new(handler));
         self

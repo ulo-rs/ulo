@@ -17,7 +17,12 @@ const MAX_LOCK_NAME: usize = 64;
 
 const LOCK_PREFIX: &str = "ulo-db.migrate.";
 
-/// The MySQL store; the client is `sqlx::MySqlPool`.
+/// The MySQL store; the client is `sqlx::MySqlPool`, configured by [`MySqlOptions`].
+///
+/// `create` parses the URL and builds a lazy pool, so it makes no connection; the first ping is
+/// `select 1`. The migration lock is `GET_LOCK` on a name built from the selected database, so a
+/// URL naming no database fails `.migrate(..)` as `Permanent`. Like Postgres it needs
+/// `max_connections` of at least 2.
 pub struct MySql;
 
 impl Store for MySql {

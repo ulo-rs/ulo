@@ -34,7 +34,7 @@ ulo new <name> [--transport <transport>] [--db <module>-<backend>]
 
 | Transport | Serves | Health |
 | --- | --- | --- |
-| `http` | HTTP/1.1 and HTTP/2 on hyper | `/health/live`, `/health/ready`, `/health/started` |
+| `http` | HTTP/1.1 on hyper | `/health/live`, `/health/ready`, `/health/started` |
 | `ws` | WebSocket gateway on the HTTP server's port | the same HTTP probes |
 | `grpc` | gRPC from `proto/greeter.proto` | `grpc.health.v1` |
 | `rpc-tcp`, `rpc-udp` | RPC over TCP or UDP | none |
@@ -107,8 +107,8 @@ ulo generate controller user_profile
 Run it from any directory inside the project: it writes into the `src` directory of the nearest
 enclosing directory that holds a `Cargo.toml` beside one. A kind that needs a crate prints the
 `Cargo.toml` line for it unless the manifest already declares that crate. A generated file carries a
-test; the `provider` and `resolver` tests use `tokio`'s test macro, which a
-`ulo new` project already depends on.
+test; the `provider` and `resolver` tests and the `--transport rpc` controller's test use
+`tokio`'s test macro, which a `ulo new` project already depends on.
 
 ## Run with rebuild
 

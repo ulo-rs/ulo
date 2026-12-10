@@ -1,5 +1,5 @@
-//! The frame grammar, defined here since no specification governs one (transports DESIGN §5.2).
-//! `t` carries the kind's name:
+//! The frame grammar every RPC link speaks; no external specification defines it. A frame is a
+//! map keyed by one-letter names, and `t` carries the kind's name:
 //!
 //! ```text
 //! req     {t:"req",id,p,h,d}      one request, unary or server-streaming
@@ -31,33 +31,113 @@ use ulo_transport::{Details, ErrorKind};
 
 use crate::transport::CallHeaders;
 
-/// One frame of the grammar, or the link's own [`InTooLarge`](Frame::InTooLarge).
+/// One frame of the grammar, or the link's own [`InTooLarge`](Frame::InTooLarge): what a
+/// [`Link`](crate::Link) carries between client and server, encoded by its [`Codec`](crate::Codec).
+///
+/// Only a link implementation handles frames; an application never does. Each variant but
+/// `Goaway` is `#[non_exhaustive]`, so code outside this crate builds one with its constructor
+/// ([`Frame::req`], [`Frame::res`], ...) and matches it with `..`; `Frame::Goaway` is written as
+/// it stands.
+///
+/// In every variant, `id` is the call's correlation id, `pattern` the `p` the call names, `headers`
+/// the call's `h` and `data` its payload `d`.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
+    /// `req`: a request carrying one payload, unary or server-streaming.
     #[non_exhaustive]
-    Req { id: u64, pattern: String, headers: CallHeaders, data: Data },
+    Req {
+        /// The call's correlation id.
+        id: u64,
+        /// The pattern the request names.
+        pattern: String,
+        /// The call's headers.
+        headers: CallHeaders,
+        /// The request payload.
+        data: Data,
+    },
+    /// `evt`: an event, answered by nothing.
     #[non_exhaustive]
-    Evt { pattern: String, headers: CallHeaders, data: Data },
+    Evt {
+        /// The pattern the event names.
+        pattern: String,
+        /// The event's headers.
+        headers: CallHeaders,
+        /// The event payload.
+        data: Data,
+    },
+    /// `res`: the one reply to call `id`, which ends it.
     #[non_exhaustive]
-    Res { id: u64, data: Data },
+    Res {
+        /// The call's correlation id.
+        id: u64,
+        /// The reply payload; empty for a handler that answered nothing.
+        data: Data,
+    },
+    /// `err`: call `id` failed, which ends it.
     #[non_exhaustive]
-    Err { id: u64, error: ErrorBody },
+    Err {
+        /// The call's correlation id.
+        id: u64,
+        /// The error's kind, message and details.
+        error: ErrorBody,
+    },
+    /// `item`: one item of call `id`'s streamed reply.
     #[non_exhaustive]
-    Item { id: u64, data: Data },
+    Item {
+        /// The call's correlation id.
+        id: u64,
+        /// The item's payload.
+        data: Data,
+    },
+    /// `end`: call `id`'s streamed reply ended cleanly.
     #[non_exhaustive]
-    End { id: u64 },
+    End {
+        /// The call's correlation id.
+        id: u64,
+    },
+    /// `open`: starts a streamed request, whose items follow as `in` frames.
     #[non_exhaustive]
-    Open { id: u64, pattern: String, headers: CallHeaders },
+    Open {
+        /// The call's correlation id.
+        id: u64,
+        /// The pattern the call names.
+        pattern: String,
+        /// The call's headers.
+        headers: CallHeaders,
+    },
+    /// `in`: one item of call `id`'s streamed request.
     #[non_exhaustive]
-    In { id: u64, data: Data },
+    In {
+        /// The call's correlation id.
+        id: u64,
+        /// The item's payload.
+        data: Data,
+    },
+    /// `in_end`: call `id`'s streamed request ended.
     #[non_exhaustive]
-    InEnd { id: u64 },
+    InEnd {
+        /// The call's correlation id.
+        id: u64,
+    },
+    /// `cancel`: the caller of call `id` gave up. The server cancels the call's execution
+    /// `ClientCancelled`, or `Disconnected` when a link delivers it with no reply path.
     #[non_exhaustive]
-    Cancel { id: u64 },
-    /// Reserved: no link sends it, and every link honours the grammar that names it.
+    Cancel {
+        /// The call's correlation id.
+        id: u64,
+    },
+    /// `credit`: flow control, reserved. No link sends it, and every link's decoder accepts it;
+    /// the server drops it.
     #[non_exhaustive]
-    Credit { id: u64, n: u64 },
+    Credit {
+        /// The call's correlation id.
+        id: u64,
+        /// The items granted.
+        n: u64,
+    },
+    /// `goaway`: the server is draining and takes no new call on this connection. The client
+    /// lets the calls in flight finish and sends the next call over a new connection.
     Goaway,
     /// An `in` of call `id`, `size` bytes, that the link refused under its frame bound of
     /// `limit`, delivered in the item's place: the server ends the call's request with
@@ -66,56 +146,76 @@ pub enum Frame {
     /// `cancel` is the caller leaving, so a link refusing an item delivers this, never a
     /// `cancel`. Never on the wire: a codec refuses to encode it.
     #[non_exhaustive]
-    InTooLarge { id: u64, size: u64, limit: u64 },
+    InTooLarge {
+        /// The call's correlation id.
+        id: u64,
+        /// The refused item's size in bytes.
+        size: u64,
+        /// The link's frame bound in bytes.
+        limit: u64,
+    },
 }
 
 impl Frame {
+    /// A [`Req`](Frame::Req) frame.
     pub fn req(id: u64, pattern: impl Into<String>, headers: CallHeaders, data: Data) -> Self {
         Frame::Req { id, pattern: pattern.into(), headers, data }
     }
 
+    /// An [`Evt`](Frame::Evt) frame.
     pub fn evt(pattern: impl Into<String>, headers: CallHeaders, data: Data) -> Self {
         Frame::Evt { pattern: pattern.into(), headers, data }
     }
 
+    /// A [`Res`](Frame::Res) frame.
     pub fn res(id: u64, data: Data) -> Self {
         Frame::Res { id, data }
     }
 
+    /// An [`Err`](Frame::Err) frame.
     pub fn err(id: u64, error: ErrorBody) -> Self {
         Frame::Err { id, error }
     }
 
+    /// An [`Item`](Frame::Item) frame.
     pub fn item(id: u64, data: Data) -> Self {
         Frame::Item { id, data }
     }
 
+    /// An [`End`](Frame::End) frame.
     pub fn end(id: u64) -> Self {
         Frame::End { id }
     }
 
+    /// An [`Open`](Frame::Open) frame.
     pub fn open(id: u64, pattern: impl Into<String>, headers: CallHeaders) -> Self {
         Frame::Open { id, pattern: pattern.into(), headers }
     }
 
-    /// The `in` frame: one item of a client stream.
+    /// An [`In`](Frame::In) frame: one item of a streamed request. Named `input` because `in` is a
+    /// keyword.
     #[doc(alias = "in")]
     pub fn input(id: u64, data: Data) -> Self {
         Frame::In { id, data }
     }
 
+    /// An [`InEnd`](Frame::InEnd) frame.
     pub fn in_end(id: u64) -> Self {
         Frame::InEnd { id }
     }
 
+    /// A [`Cancel`](Frame::Cancel) frame.
     pub fn cancel(id: u64) -> Self {
         Frame::Cancel { id }
     }
 
+    /// A [`Credit`](Frame::Credit) frame.
     pub fn credit(id: u64, n: u64) -> Self {
         Frame::Credit { id, n }
     }
 
+    /// An [`InTooLarge`](Frame::InTooLarge) signal, which a link's server side delivers in place
+    /// of an `in` it refused for its size.
     pub fn in_too_large(id: u64, size: u64, limit: u64) -> Self {
         Frame::InTooLarge { id, size, limit }
     }
@@ -159,9 +259,12 @@ impl Frame {
     }
 }
 
-/// A frame's payload, `d`, encoded by the link's codec: JSON text on a JSON link, a CBOR item on a
-/// CBOR link. On a broker's request lane it is the message body as it stands, which is what lets
-/// a broker's own tools reach a handler.
+/// A frame's payload, `d`, already encoded by the link's codec: JSON text on a JSON link, one CBOR
+/// item on a CBOR link. Empty means the frame carries no `d`, which decodes as `null`.
+///
+/// On a broker's request lane it is the message body as it stands, so a message published with
+/// the broker's own tools reaches a handler. Its `Debug` output shows the length, not the bytes.
+/// [`Codec::encode`](crate::Codec::encode) builds one from a value.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Data(pub(crate) Bytes);
 
@@ -171,18 +274,22 @@ impl Data {
         Data(bytes.into())
     }
 
+    /// The encoded bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
+    /// The encoded bytes, without copying.
     pub fn into_bytes(self) -> Bytes {
         self.0
     }
 
+    /// The length of the encoded bytes.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the payload is absent.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -194,30 +301,43 @@ impl fmt::Debug for Data {
     }
 }
 
-/// An `err` frame's `e`: the kind as its wire name (`"bad_request"`), the public message, and the
-/// details (transports DESIGN §2.4).
+/// An `err` frame's `e`: the error a server answered a call with, as it travels.
+///
+/// The wire writes the kind by its wire name (`"bad_request"`) and the details as `Details`
+/// serializes them. A kind name the reader does not know reads back as [`ErrorKind::Internal`],
+/// and a detail whose `type` it does not know as a [`Detail::Json`](crate::Detail::Json) holding
+/// the entry whole.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrorBody {
+    /// The error's kind.
     pub kind: ErrorKind,
+    /// The message the caller reads.
     pub message: String,
+    /// The structured details, such as an `ErrorInfo` reason or a `RetryAfter`.
     pub details: Details,
 }
 
 impl ErrorBody {
+    /// An error body from its three parts.
     pub fn new(kind: ErrorKind, message: impl Into<String>, details: Details) -> Self {
         ErrorBody { kind, message: message.into(), details }
     }
 }
 
-/// What a handler's payload is, recorded on its handler value: `Payload<Bytes>`, `Bytes` and
-/// `Inbound<Bytes>` parameters note `Binary` for the request, a return type of `Bytes` (bare, in a
-/// `Result`, or as the items of a stream) declares it for the reply, and anything else is `Serde`.
-/// `prepare` refuses a handler with a `Binary` request or reply on a link whose capabilities
-/// report `binary: false`.
+/// Whether a handler's payload is a `Serialize` value or raw bytes, as
+/// [`RpcHandler::payload`](crate::RpcHandler::payload) and
+/// [`RpcHandler::reply_payload`](crate::RpcHandler::reply_payload) record it.
+///
+/// The attributes set it from the signature: `Payload<Bytes>`, `Bytes` and `Inbound<Bytes>`
+/// parameters mark the request `Binary`, and a return type of `Bytes`, bare, in a `Result` or as
+/// a stream's items, marks the reply `Binary`. The server refuses a handler with a `Binary` request
+/// or reply at startup on a link whose capabilities report `binary: false`, a JSON link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PayloadKind {
+    /// A value encoded by the link's codec, JSON or CBOR.
     #[default]
     Serde,
+    /// Raw bytes, which only a CBOR link carries.
     Binary,
 }

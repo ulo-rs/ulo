@@ -3,14 +3,14 @@
 //! binding whose handlers see what the module sees; the three role strings of
 //! `ClosureScopeViolation`.
 //!
-//! Capabilities pinned: 25 (an enhancer for one transport is not one for another: the role keys
-//! `AnyGuard`, `AnyInterceptor` and `AnyErrorHandler` are per transport), 28 (a binding under a
-//! role key registers the role, a key no handler reads and no `enhancer` marks does not), 29 (the
-//! controller half: a module declares controllers, their handlers resolve with that module's
-//! visibility, and an export is the only way a controller binding leaves), 26 (the closure scope
-//! refusal, `interceptor` and `error handler` roles), 44.
+//! Pinned here: an enhancer for one transport is not one for another, since the role keys
+//! `AnyGuard`, `AnyInterceptor` and `AnyErrorHandler` are per transport; a binding under a role key
+//! registers the role, and a key no handler reads and no `enhancer` marks does not; a module
+//! declares controllers, their handlers resolve with that module's visibility, and an export is the
+//! only way a controller binding leaves; and the closure scope refusal for the `interceptor` and
+//! `error handler` roles.
 //!
-//! The pipeline's order, laziness and error rows are in `enhancers.rs`.
+//! The pipeline's order, laziness and errors are in `enhancers.rs`.
 
 #[macro_use]
 mod common;

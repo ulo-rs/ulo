@@ -1,14 +1,14 @@
 //! Which of `Dep<dyn Timer>` and `Dep<dyn Runtime>` an app binds for each way its builder sets a
 //! clock, the refusal of a test's override of either, `listen()`'s refusal of an app that binds a
-//! transport with no runtime, and when an app lets go of a server holding its handle: at the
-//! close step (F425), at the app's drop when it never reaches that step (F426), and, when the app
-//! drops while a handle's `close` holds its claim, taken at the call, at that close's close step,
-//! or as it drops if it is abandoned or dropped unpolled first; a `close` called after such a drop
-//! answers `ShutdownFailure::Dropped`. Such a drop moves the phase to `Closed` and resolves
-//! `draining()` for a loop holding a handle. A transport whose `serve` ends while the app runs
-//! starts the shutdown, and `serve` answers `ShutdownFailure::Serve` naming it: the first bound
-//! when two end on one poll, and none when the end follows a `close`. The binding with
-//! `.runtime(..)` alone is the conformance suite's `the_app_binds_the_runtime_as_one_object`.
+//! transport with no runtime, and when an app lets go of a server holding its handle: at the close
+//! step, at the app's drop when it never reaches that step, and, when the app drops while a
+//! handle's `close` holds its claim, taken at the call, at that close's close step, or as it drops
+//! if it is abandoned or dropped unpolled first; a `close` called after such a drop answers
+//! `ShutdownFailure::Dropped`. Such a drop moves the phase to `Closed` and resolves `draining()`
+//! for a loop holding a handle. A transport whose `serve` ends while the app runs starts the
+//! shutdown, and `serve` answers `ShutdownFailure::Serve` naming it: the first bound when two end
+//! on one poll, and none when the end follows a `close`. The binding with `.runtime(..)` alone is
+//! the conformance suite's `the_app_binds_the_runtime_as_one_object`.
 
 use std::future::{Future, poll_fn};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -469,9 +469,9 @@ impl Module for Flagged {
     }
 }
 
-/// F425: the app holds its servers and a server holding the app's handle holds the app, so
-/// neither dropped. A closed app lets go of its servers: the server drops once `serve` has
-/// returned, a handle still held, and the app's singletons once the last handle drops.
+/// The app holds its servers and a server holding the app's handle holds the app, a cycle that a
+/// closed app breaks by letting go of its servers: the server drops once `serve` has returned, a
+/// handle still held, and the app's singletons once the last handle drops.
 #[tokio::test]
 async fn a_closed_app_drops_a_server_holding_its_handle() {
     let (server, singleton) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -660,8 +660,9 @@ fn refuses(addr: SocketAddr) -> bool {
     dial(addr).is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
-/// What F426's three paths share once the app's value is gone: the server has dropped, its
-/// listener with it, without its `close` having run; the singletons drop with the last handle.
+/// What the three ways of dropping an unclosed app share once the app's value is gone: the server
+/// has dropped, its listener with it, without its `close` having run; the singletons drop with the
+/// last handle.
 fn assert_released(seen: &Seen, singleton: &AtomicBool, handle: AppHandle, path: &str) {
     assert_eq!(seen.drops(), 1, "the server outlived {path}");
     assert!(refuses(seen.addr()), "the server's address did not refuse a connection after {path}");
@@ -671,7 +672,7 @@ fn assert_released(seen: &Seen, singleton: &AtomicBool, handle: AppHandle, path:
     assert!(singleton.load(Ordering::SeqCst), "the app's singletons outlived its last handle after {path}");
 }
 
-/// F426: an app bound and dropped without `serve` or `close` lets go of its server as it drops.
+/// An app bound and dropped without `serve` or `close` lets go of its server as it drops.
 #[tokio::test]
 async fn a_bound_app_dropped_unserved_drops_its_server() {
     let Watched { app, seen, singleton, .. } = listening(false).await;
@@ -680,8 +681,8 @@ async fn a_bound_app_dropped_unserved_drops_its_server() {
     assert_released(&seen, &singleton, handle, "the app dropped unserved");
 }
 
-/// F426: an app whose `serve` future is dropped before any trigger, here by a timeout, lets go of
-/// its server as the future drops the app.
+/// An app whose `serve` future is dropped before any trigger, here by a timeout, lets go of its
+/// server as the future drops the app.
 #[tokio::test]
 async fn an_app_whose_serve_is_dropped_drops_its_server() {
     let Watched { app, seen, singleton, runs } = listening(false).await;
@@ -692,7 +693,7 @@ async fn an_app_whose_serve_is_dropped_drops_its_server() {
     assert_released(&seen, &singleton, handle, "`serve`'s dropped future");
 }
 
-/// F426: a shutdown whose runner, `serve` here, is dropped inside a before-shutdown hook that never
+/// A shutdown whose runner, `serve` here, is dropped inside a before-shutdown hook that never
 /// returns, and never resumed, lets go of the server as the runner drops the app.
 #[tokio::test]
 async fn an_app_whose_shutdown_is_abandoned_drops_its_server() {

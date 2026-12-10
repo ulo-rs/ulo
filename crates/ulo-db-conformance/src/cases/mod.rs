@@ -1,19 +1,29 @@
-//! The scenarios of integrations DESIGN §4.9, one function per scenario, each generic over the
-//! [`Host`] and each naming the planted break it is shown failing against.
+//! The scenarios, one public `async fn` per scenario, each generic over the [`Host`] and each
+//! documenting what it asserts and the planted break it is shown failing against.
 //!
 //! Every scenario builds its apps here: a root module importing what the scenario names, on the
 //! harness's runtime. No app binds a transport; an app stops at `Connected`, which reads as
 //! `Running` to the health module, and closes through `App::close`, whose shutdown runs the same
 //! sequence a served app's does, the drain included.
 
+/// Scenarios: the store's close, after the drain and for good.
 pub mod close;
+/// Scenarios: the connect bound, refused credentials and the retry loop around a connecting
+/// `create`.
 pub mod connect;
+/// Scenarios: the store's health check through an outage.
 pub mod health;
+/// Scenarios: two keyed instances of one store.
 pub mod keyed;
+/// Scenarios: a lazy start.
 pub mod lazy;
+/// Scenarios: migrations, on request and across replicas.
 pub mod migrate;
+/// Scenarios: a runtime no store supports.
 pub mod runtime;
+/// Scenarios: a connect on a one-thread runtime.
 pub mod stall;
+/// Scenarios: options refused at `wire`.
 pub mod wire;
 
 use std::error::Error;

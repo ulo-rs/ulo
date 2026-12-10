@@ -1,22 +1,40 @@
+#![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
 //!
 //! ## What the scenarios assert
 //!
-//! The suite is the embedding conformance suite of transports DESIGN §3.8: one scenario list run
-//! against the hyper backend, the reference [`Host`], and against every embedding adapter in both
-//! modes, nested and fallback, stamped per host by [`http_conformance_suite!`].
+//! One scenario list, stamped per host by [`http_conformance_suite!`] in both [`Mode`]s, nested
+//! and fallback. [`HyperHost`], the hyper backend, is the reference every other [`Host`] is
+//! compared with.
 //!
-//! The suite asserts byte-identical responses wherever a scenario depends on no declared limit:
-//! status, the headers the app writes and the body, compared against the reference host in the
-//! same mode, on the same runtime. `Routing` is asserted apart, through the header
-//! [`ROUTING_HEADER`] a host's test middleware writes. The limits are checked in both directions:
-//! a host that passes a scenario it declares unsupported fails, and one declaring `forward_miss`
-//! that answers a `Forwardable` 404 itself fails the same way.
+//! The scenarios of [`cases::routing`], [`cases::extraction::failures`], [`cases::errors`],
+//! [`cases::pre_dispatch`] and [`cases::sse::error_event`] send each request to the host and to
+//! the reference in the same mode on the same runtime, and require the two responses to be equal
+//! in status, body and the headers the app writes (`content-type`, `allow`, `cache-control`,
+//! `retry-after`, `www-authenticate`, the three `access-control-allow-*` headers and `vary`).
+//! Headers a host adds, such as `date` and `server`, and the body's framing are not compared. The
+//! other scenarios read the raw exchange and assert it directly. `Routing` is asserted apart,
+//! through the header [`ROUTING_HEADER`] a host's test middleware writes.
+//!
+//! A host is held to what its [`EmbedLimits`] declare, both ways: a host declaring `upgrades`
+//! absent that then switches protocols fails `upgrade_echoes_a_frame`, as one declaring it that
+//! does not switch. The declarations read this way are `upgrades`, `pending_close`,
+//! `pending_reset`, `disconnect`, `drain_pending`, `drain_abandoned` and `drain_http2`.
+//! `host_extensions` is read only to name, in a failure message, which way the host passed
+//! [`HostValue`]. No scenario reads `peer_addr`, `forward_miss`, `tls_info`, `strips_prefix` or
+//! `request_body`.
 //!
 //! No scenario passes on silence. A request the client's own timeout ends fails the scenario,
 //! since it is neither an answer nor a refusal, and so does a wait for a close or a frame that
-//! does not arrive in time. A scenario that cannot apply to a host is declared not applicable in
-//! [`http_conformance_suite!`] and reported as ignored; run on that host, it fails.
+//! does not arrive in time.
+//!
+//! A scenario that cannot apply to a host is declared not applicable in
+//! [`http_conformance_suite!`] and reported as ignored. Run with `--ignored`, these fail on a host
+//! they cannot apply to: `routing_extension` on the reference, `missing_host_refused` on any host
+//! but the reference, `drain_http1` on a host whose [`Host::connections_read`] answers `None`, and
+//! `drain_http2`, `drain_goaway` and `reset_before_head` on a host that serves no HTTP/2 without
+//! TLS. Any other declared scenario passes or fails on what the host does, so one declared for a
+//! single mode's sake can pass in the other.
 //!
 //! ## Runtimes
 //!
@@ -68,10 +86,12 @@ pub use smol_harness::OnSmol;
 #[cfg(feature = "tokio")]
 pub use tokio_harness::OnTokio;
 
-/// Where the host mounts the app.
+/// Where the host mounts the app. [`http_conformance_suite!`] runs every scenario once in each,
+/// and passes the mode to [`Host::start`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// Under [`PREFIX`], the host answering everything else.
+    /// Under [`PREFIX`], the host answering everything else. The scenarios send every request
+    /// under the prefix, except to the reference host, which serves the app at its root.
     Nested,
     /// As the host's fallback, answering whatever the host did not match.
     Fallback,
@@ -82,16 +102,22 @@ pub enum Mode {
 /// half of it covers a `Released` host dropping a response at its next write.
 const DRAIN: Duration = Duration::from_secs(4);
 
-/// The prefix a nested host mounts the app under.
+/// The prefix a host mounts the app under in [`Mode::Nested`], `/api`, passed to the adapter's
+/// `.nested_at(PREFIX)`.
 pub const PREFIX: &str = "/api";
 
 /// The response header a host's test middleware writes from the `Routing` in the app's response,
-/// as [`routing_label`] spells it, since the client sees no response extensions.
+/// `x-ulo-routing`, as [`routing_label`] spells it. The suite's client reads responses off the
+/// wire and sees no response extensions, so the header carries the value to it.
 pub const ROUTING_HEADER: &str = "x-ulo-routing";
 
-/// The runtime a host's scenarios run on, as the suite drives it: the app's runtime, the executor
-/// each scenario is run to its end on, the listener the reference host accepts on, and a client
-/// connection to a host.
+/// The runtime half of a host: the app's runtime, the executor each scenario is run to its end on,
+/// the listener the reference host accepts on, and a client connection to a host.
+///
+/// A host names one as [`Host::Harness`]. `OnTokio` (feature `tokio`) and `OnSmol` (feature
+/// `smol`) are the two the crate ships; a host on another runtime implements this trait. The
+/// stamped test calls [`block_on`](Harness::block_on) once per scenario, and the scenario calls
+/// [`runtime`](Harness::runtime) and [`connect`](Harness::connect) inside it.
 pub trait Harness: Send + Sync + 'static {
     /// The app's runtime, on which the host's connections and the scenario's own waits and tasks
     /// run.
@@ -114,41 +140,105 @@ pub trait Harness: Send + Sync + 'static {
     /// runtime spawns while `fut` waits. Each scenario calls it once.
     fn block_on<F: Future>(fut: F) -> F::Output;
 
-    /// Opens a TCP connection to `addr`.
+    /// Opens a TCP connection to `addr`. Every request a scenario sends, and the reference host's
+    /// too, goes over a stream this opens.
     fn connect(addr: SocketAddr) -> impl Future<Output = io::Result<Self::Stream>> + Send;
 }
 
-/// One host the suite runs against: the hyper backend, or an embedding adapter's host framework.
+/// One host the suite runs against: the hyper backend, or a web framework an embedding adapter
+/// hosts the app in. A host crate implements it in `tests/conformance.rs` and passes the type to
+/// [`http_conformance_suite!`].
 ///
-/// What `start` sets up, beyond serving the app:
+/// Each scenario builds the suite's app with [`app_for`]`(H::limits(), ..)`, hands it to
+/// [`start`](Host::start), sends its requests to [`base_url`](Host::base_url), and calls
+/// [`stop`](Host::stop) at its end. What `start` sets up, beyond serving the app:
 ///
-/// - nested, the app mounted under [`PREFIX`] with `.nested_at(PREFIX)`; as the fallback, mounted
-///   as the host's fallback with no `.nested_at`;
+/// - in [`Mode::Nested`], the app mounted under [`PREFIX`] with `.nested_at(PREFIX)`; in
+///   [`Mode::Fallback`], mounted as the host's fallback with no `.nested_at`;
 /// - a [`HostValue`] from the [`HOST_VALUE_HEADER`] request header, where the request carries it:
 ///   on a host declaring `host_extensions`, written into the host's own request store by a
-///   host middleware; on one declaring `false`, copied by `Embedded::forward::<HostValue>(..)`;
+///   host middleware; on one declaring it absent, copied by `Embedded::forward::<HostValue>(..)`;
 /// - on every response carrying a `Routing`, the header [`ROUTING_HEADER`] holding
 ///   [`routing_label`] of it, written by a host middleware, or on rocket by
 ///   `rocket_fairing::RoutingFairing`;
 /// - the host served through the adapter's `run`, so the app owns the shutdown.
+///
+/// A scenario that panics fails the test; `start` and the others report a setup failure through
+/// [`startup_failed!`], which writes it to a file before it panics.
+///
+/// ```ignore
+/// # // reason: needs a host framework and its adapter, which this crate does not depend on
+/// use ulo::App;
+/// use ulo::app::Connected;
+/// use ulo_http::embed::{Embed, EmbedLimits};
+/// use ulo_http_conformance::{Host, Mode, OnTokio, PREFIX, ReadCount, report, startup_failed};
+///
+/// struct MyHost {
+///     base_url: String,
+///     read_count: ReadCount,
+///     stop: tokio::sync::oneshot::Sender<()>,
+///     serving: tokio::task::JoinHandle<()>,
+/// }
+///
+/// impl Host for MyHost {
+///     type Harness = OnTokio;
+///
+///     async fn start(app: App<Connected>, mode: Mode) -> Self {
+///         let server = match mode {
+///             Mode::Nested => my_adapter::Embedded::new().nested_at(PREFIX),
+///             Mode::Fallback => my_adapter::Embedded::new(),
+///         };
+///         let handle = server.handle();
+///         let app = app.bind(server).listen().await.unwrap_or_else(|error| startup_failed!("{}", report(&error)));
+///         // Bind a listener on port 0, serve the framework on it through the adapter's `run`
+///         // with `read_count.wrap(stream)` around each accepted stream, and stop on `stop`.
+///         # todo!()
+///     }
+///
+///     fn base_url(&self) -> String {
+///         self.base_url.clone()
+///     }
+///
+///     fn limits() -> EmbedLimits {
+///         <my_adapter::MyFramework as Embed>::limits()
+///     }
+///
+///     fn connections_read(&self) -> Option<usize> {
+///         Some(self.read_count.get())
+///     }
+///
+///     async fn stop(self) {
+///         let _ = self.stop.send(());
+///         let _ = self.serving.await;
+///     }
+/// }
+///
+/// ulo_http_conformance::http_conformance_suite!(MyHost; not_applicable {
+///     missing_host_refused: "the host owns its wire policy, a request without `Host` among it",
+/// });
+/// ```
 pub trait Host: Sized + Send + Sync + 'static {
     /// The runtime the host's scenarios run on; the reference host it is compared with runs on the
     /// same one.
     type Harness: Harness;
 
     /// Binds the suite's app, connected and not yet bound, into this host in `mode`, runs
-    /// `listen()`, and starts serving it.
+    /// `listen()`, and starts serving it on a port the OS chooses. Returns once the host accepts
+    /// connections.
     fn start(app: App<Connected>, mode: Mode) -> impl Future<Output = Self> + Send;
 
-    /// The URL the host serves on, without a trailing slash: `http://127.0.0.1:41823`.
+    /// The URL the host serves on, without a trailing slash: `http://127.0.0.1:41823`. The
+    /// authority must parse as a socket address, since the harness connects to it.
     fn base_url(&self) -> String;
 
-    /// What the host declares, which decides the scenarios it runs and the refusals it must show.
+    /// What the host declares, which decides the app the scenarios build, through [`app_for`],
+    /// and the behaviour they hold the host to. A host passes its adapter's `Embed::limits()`.
     fn limits() -> EmbedLimits;
 
     /// How many connections the host's server has accepted and read from so far, each counted at
-    /// its first read, or `None` from a server that cannot count them. An embedding host wraps
-    /// what its listener accepts with `ReadCount::wrap`, behind the `tokio` feature.
+    /// its first read, or `None` from a server that cannot count them. An embedding host on tokio
+    /// wraps what its listener accepts with `ReadCount::wrap` (feature `tokio`) and answers
+    /// [`ReadCount::get`].
     ///
     /// `drain_http1` reads it to know the host has begun reading a connection carrying half a
     /// request before the drain begins: a host closing its listener at the drain resets a
@@ -157,18 +247,29 @@ pub trait Host: Sized + Send + Sync + 'static {
     /// declares it not applicable, with the reason its server cannot count.
     fn connections_read(&self) -> Option<usize>;
 
-    /// Shuts the app and the host down.
+    /// Shuts the app and the host down, and returns once both have stopped.
     fn stop(self) -> impl Future<Output = ()> + Send;
 }
 
-/// The application every scenario runs: its controller, error handler, upgrade handler and
-/// pre-dispatch entries, wired against `runtime`, as a host that can do everything takes it.
+/// The suite's application as a host that can do everything takes it, on `runtime`:
+/// [`app_for`]`(EmbedLimits::NONE, runtime)`.
+///
+/// # Panics
+///
+/// Through [`startup_failed!`], when the app does not wire or connect.
 pub async fn app(runtime: impl Runtime) -> App<Connected> {
     app_for(EmbedLimits::NONE, runtime).await
 }
 
-/// The suite's application as a host declaring `limits` takes it, on `runtime`: without the
-/// upgrade handler where the host is declared without `upgrades`, which `prepare` would otherwise refuse.
+/// The application every scenario runs, as a host declaring `limits` takes it, on `runtime`,
+/// connected and not yet bound: one controller, a global error handler, a CORS pre-dispatch entry
+/// admitting [`ORIGIN`], a scoped entry over `/guarded/*`, and an upgrade handler at `/echo`. The
+/// upgrade handler is left out where `limits` declares `upgrades` absent, since `prepare` refuses
+/// one on such a host. The app's drain window is four seconds.
+///
+/// # Panics
+///
+/// Through [`startup_failed!`], when the app does not wire or connect.
 pub async fn app_for(limits: EmbedLimits, runtime: impl Runtime) -> App<Connected> {
     App::builder(app::SuiteModule { limits })
         .runtime(runtime)
@@ -181,7 +282,8 @@ pub async fn app_for(limits: EmbedLimits, runtime: impl Runtime) -> App<Connecte
 }
 
 /// How [`ROUTING_HEADER`] spells a `Routing`: `matched <route>`, `options <route>`, `not-found`,
-/// `method-not-allowed`, `method-not-implemented` or `unrouted`.
+/// `method-not-allowed`, `method-not-implemented` or `unrouted`, and `other` for a variant added
+/// after these. A host's test middleware writes the header's value with it.
 pub fn routing_label(routing: &Routing) -> String {
     match routing {
         Routing::Matched { route, .. } => format!("matched {route}"),
@@ -197,9 +299,21 @@ pub fn routing_label(routing: &Routing) -> String {
 /// Stamps every scenario in both modes as a `#[test]` for the host type `$host`, each running its
 /// scenario through the host's [`Harness::block_on`].
 ///
+/// Written once, at module level, in a host crate's `tests/conformance.rs`:
+///
+/// - `http_conformance_suite!(MyHost)`, or
+/// - `http_conformance_suite!(MyHost; not_applicable { scenario: "reason", .. })`.
+///
+/// `$host` is a type implementing [`Host`], named as the invoking module names it. Each scenario
+/// becomes a test `nested::<scenario>` and a test `fallback::<scenario>`, run in [`Mode::Nested`]
+/// and [`Mode::Fallback`]. The macro also defines a `static`, a local `macro_rules!` and the
+/// modules `nested`, `fallback` and two named `__ulo_http_conformance_*`, so it is written once per
+/// module and the module holds no items of those names. The scenarios a test binary runs at once
+/// are bounded by `ULO_CONFORMANCE_PARALLEL`, read through [`Slots`].
+///
 /// A scenario that cannot apply to a host is declared with its reason, and stamped
-/// `#[ignore = "<reason>"]`, so the test report counts it as ignored rather than passed and prints
-/// the reason beside it:
+/// `#[ignore = "<reason>"]` in both modes, so the test report counts it as ignored rather than
+/// passed and prints the reason beside it. The reason is a string literal:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the adapter crate's own tests/conformance.rs
@@ -218,9 +332,12 @@ pub fn routing_label(routing: &Routing) -> String {
 /// });
 /// ```
 ///
-/// A scenario run on a host it does not apply to fails rather than passing, so a host leaving out
-/// a declaration it needs fails too; `cargo test -- --ignored` runs the declared ones, which then
-/// fail the same way.
+/// A declaration covers both modes; a scenario that cannot apply in one mode alone is declared for
+/// both. `cargo test -- --ignored` runs the declared scenarios. `routing_extension` on the
+/// reference, `missing_host_refused` on any other host, `drain_http1` on a host whose
+/// [`Host::connections_read`] answers `None`, and `drain_http2`, `drain_goaway` and
+/// `reset_before_head` on a host serving no HTTP/2 without TLS fail there; any other scenario
+/// passes or fails on what the host does.
 #[macro_export]
 macro_rules! http_conformance_suite {
     ($host:ty $(,)?) => {

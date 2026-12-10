@@ -1,7 +1,7 @@
 //! The listener's read budget (`SmolStream`'s `READS_PER_TURN`) is what keeps a connection loop
-//! that awaits nothing else from holding the executor's thread while a peer's bytes keep arriving
-//! (transports DESIGN §3.7). Two cases pin it on a one-thread executor beside a ticker: the yield
-//! itself, and the wakeup that brings the connection back from it.
+//! that awaits nothing else from holding the executor's thread while a peer's bytes keep arriving.
+//! Two cases pin it on a one-thread executor beside a ticker: the yield itself, and the wakeup that
+//! brings the connection back from it.
 
 use std::net::TcpStream;
 use std::sync::Arc;

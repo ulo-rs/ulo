@@ -9,7 +9,35 @@ use crate::extract::de::{Source, from_pairs, parse_form};
 use crate::transport::Http;
 
 /// The query string as `T`, decoded as `application/x-www-form-urlencoded`. A missing query is an
-/// empty one, so a `T` whose fields are all optional or defaulted always extracts.
+/// empty one, so a `T` whose fields are all optional or defaulted always extracts. Reads no body,
+/// so it sits anywhere in the signature beside a body extractor; it runs where its parameter sits,
+/// after every guard, and reads the target as the pre-dispatch stage left it.
+///
+/// ```
+/// # use ulo::{controller, handlers};
+/// use serde::Deserialize;
+/// use ulo_http::Query;
+/// # #[controller]
+/// # struct Search;
+///
+/// #[derive(Deserialize)]
+/// struct Page {
+///     #[serde(default)]
+///     offset: u32,
+///     #[serde(default)]
+///     tag: Vec<String>,
+/// }
+///
+/// #[handlers]
+/// impl Search {
+///     // `/search?tag=a&tag=b` reads as `tag: ["a", "b"]`, `offset: 0`.
+///     #[ulo_http::get("/search")]
+///     fn search(&self, Query(page): Query<Page>) -> String {
+///         format!("{} {}", page.offset, page.tag.join(","))
+///     }
+/// }
+/// # fn main() {}
+/// ```
 ///
 /// A required field the query lacks is `ExtractError::Missing` naming it, so `Option<Query<T>>` is
 /// `None` then; a value that does not parse is `Malformed` naming it. Both are 400: the query is

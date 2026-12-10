@@ -1,6 +1,6 @@
-//! A transport fixture for the enhancer pipeline tests (`CORE_TEST_PLAN.md` B5): two transports
-//! whose context carries the call's execution and a [`Log`], the enhancers every test composes,
-//! and the helpers that dispatch one call through a mounted handler.
+//! A transport fixture for the enhancer pipeline tests: two transports whose context carries the
+//! call's execution and a [`Log`], the enhancers every test composes, and the helpers that dispatch
+//! one call through a mounted handler.
 //!
 //! Nothing here is HTTP. A call is `dispatch` over the handlers `AppHandle::mounted` hands out, on
 //! a connected app with a runtime, exactly as `scopes.rs` calls a controller.

@@ -41,7 +41,7 @@ pub struct Server<B: Backend> {
     pub(crate) prepared: Option<Prepared>,
     pub(crate) bound: Vec<BoundAddr>,
     /// Every registered upgrade handler, once each, set by `prepare`: an upgraded connection has
-    /// left the backend, so `drain` and `close` reach it through its handler (X21).
+    /// left the backend, so `drain` and `close` reach it through its handler.
     pub(crate) upgrades: Vec<Arc<dyn UpgradeHandler>>,
 }
 
@@ -62,6 +62,8 @@ impl<B: Backend + Default> Server<B> {
 }
 
 impl<B: Backend> Server<B> {
+    /// A server on `endpoint` over a backend value built by the caller, for a backend with
+    /// settings of its own or without a `Default`.
     pub fn with_backend(endpoint: impl Into<EndpointSpec>, backend: B) -> Self {
         Server {
             endpoints: vec![endpoint.into()],
@@ -108,6 +110,8 @@ impl<B: Backend> Server<B> {
         self
     }
 
+    /// `Retry-After` on a load-shedding refusal and on a request refused during the drain; one
+    /// second unset. Written in whole seconds, a fraction rounded up.
     pub fn shed_retry_after(mut self, after: Duration) -> Self {
         self.config.shed_retry_after = after;
         self
@@ -364,13 +368,13 @@ fn check_zero_counts(config: &HttpConfig, failures: &mut Failures) {
 }
 
 /// What both HTTP servers build in `prepare` from the app, [`Server`] over a backend and
-/// `embed::Embedded` over a host (R20): the pre-dispatch stage, the route table, the upgrade paths
+/// `embed::Embedded` over a host: the pre-dispatch stage, the route table, the upgrade paths
 /// and the admission, as one [`AppService`]. Its failures go to `failures`; the service is `None`
 /// when the stage or the route table failed.
 ///
 /// `mount` is the embedding's normalized prefix and `forward` its `Miss::Forward`; a backend
 /// passes `""` and `false`. Every registered upgrade handler's `prepare` runs here, its failure
-/// joining the others (X21). Each handler joins `upgrades`, the caller's own list, before its
+/// joining the others. Each handler joins `upgrades`, the caller's own list, before its
 /// `prepare` runs, so a panic there or later in this function still leaves the caller's drop
 /// owing it a `release`.
 ///

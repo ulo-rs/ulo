@@ -1,9 +1,9 @@
-//! The core's own bounds on a clock that refuses them, its runtime shut down (section 3.9): a
-//! hook's, a construction's, a readiness check's, the shutdown cap and a transport's `close`
-//! bound. A refused bound ends its item as an expired one does and is reported as the refusal,
-//! `Errored` holding a `Permanent` `RuntimeShutDown`, under the identity the item's failure
-//! names. The ties: an answer ready in the poll after the refusal keeps it, and a refusal that
-//! arrives once the clock reads the bound as passed reports the expiry.
+//! The core's own bounds on a clock that refuses them, its runtime shut down: a hook's, a
+//! construction's, a readiness check's, the shutdown cap and a transport's `close` bound. A refused
+//! bound ends its item as an expired one does and is reported as the refusal, `Errored` holding a
+//! `Permanent` `RuntimeShutDown`, under the identity the item's failure names. The ties: an answer
+//! ready in the poll after the refusal keeps it, and a refusal that arrives once the clock reads
+//! the bound as passed reports the expiry.
 //!
 //! Clocks are `ScriptedTimer`s: a refused length answers `Err(Refused)` at once, and every other
 //! sleep stays pending, so nothing here waits on time. [`Late`] refuses a length only once it is

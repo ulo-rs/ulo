@@ -1,5 +1,5 @@
-//! Parameter analysis: a handler's receiver and its parameters, each read from the call by type
-//! (transports DESIGN §2.2, §2.3).
+//! Parameter analysis: a handler's receiver and its parameters, each read from the call by
+//! type.
 //!
 //! No parameter is classified by its spelling. Every parameter type goes through
 //! `ulo_transport::__private::Param<T, M>`, implemented once for every `FromCall<T>` type and once
@@ -32,6 +32,7 @@ pub struct Param {
     /// The binding's identifier, unraw'd, as a wiring report names the parameter; `None` for a
     /// destructuring pattern, which the report names by `index`.
     pub ident: Option<String>,
+    /// The parameter's type as written.
     pub ty: Type,
     /// The parameter's type, where an assertion about it points.
     pub span: Span,
@@ -43,9 +44,13 @@ pub struct Param {
 
 /// A handler's signature as the transport attribute reads it.
 pub struct HandlerSig {
+    /// The method's name as written, `r#` included.
     pub ident: Ident,
+    /// How the method takes its controller.
     pub receiver: Receiver,
+    /// The parameters after the receiver, in order.
     pub params: Vec<Param>,
+    /// The method is an `async fn`, so the generated call awaits it.
     pub is_async: bool,
     /// The handler declares a type or const parameter. Its opaque return types keep their
     /// captures, and [`crate::emit::MountFn::emit`] refuses it: the generated call names each

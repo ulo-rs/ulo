@@ -1,5 +1,5 @@
-//! W3C Trace Context on a WebSocket connection (integrations §6.2, I9): extracted from the
-//! handshake's headers into the connect phase's execution. The connection keeps the connect
+//! W3C Trace Context on a WebSocket connection: extracted from the handshake's headers into the
+//! connect phase's execution. The connection keeps the connect
 //! execution's context and opens each later execution, a message's, a hand-written gateway's and
 //! the terminal `on_disconnect`, with it as the inbound context, through
 //! `Connection::exec_options`. The framework has no WebSocket client, so nothing is injected here.
@@ -18,7 +18,7 @@ const TRACESTATE: &str = "tracestate";
 
 /// The context the handshake's `traceparent` and `tracestate` fields carry, every field under
 /// each name, through `TraceContext::extract`; `None` when there is none to continue, which never
-/// refuses the upgrade (H4).
+/// refuses the upgrade.
 ///
 /// A `traceparent` field that is not visible ASCII is off the grammar, so the connection carries
 /// no context. A `tracestate` field that is not visible ASCII discards the whole list, as any

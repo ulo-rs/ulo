@@ -1,8 +1,7 @@
-//! Section 11 at wiring (step 2, tests): the refusals a `TestApp` reports before anything is
-//! built. A stale override, an override matching several bindings or modules, a change of a
-//! key's kind, an override of the timer or the runtime, and the three `replace_module` faults.
-//!
-//! Capabilities pinned: 48 (the refusal half; the working overrides are in `testing.rs`), 44.
+//! The refusals a `TestApp` reports from `wire()`, before anything is built: a stale override, an
+//! override matching several bindings or modules, a change of a key's kind, an override of the
+//! timer or the runtime, and the three `replace_module` faults. The working overrides are in
+//! `testing.rs`.
 
 #[macro_use]
 mod common;

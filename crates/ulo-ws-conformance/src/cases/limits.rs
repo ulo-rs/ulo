@@ -12,6 +12,8 @@ use crate::Host;
 /// write between two of them, so the one place overflows on any executor.
 const BURST: u32 = 1_000;
 
+/// On a gateway with `max_connections = 1`, a second connection is upgraded and then closed with
+/// 1013 and `unavailable: too many connections`, and the first keeps answering.
 pub async fn max_connections<H: Host>() {
     let app = Served::<H>::start().await;
     let mut first = app.connect("/small", &[]).await;
@@ -47,6 +49,9 @@ pub async fn max_inflight<H: Host>() {
     app.stop().await;
 }
 
+/// On a gateway with `max_outbound = 1`, a handler sending 1000 frames without yielding overflows
+/// the outbound queue: the connection is closed with 1008 and `slow consumer` before every frame is
+/// written, and departs as `ServerClose` with 1008.
 pub async fn max_outbound<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/outbound", &[]).await;
@@ -60,6 +65,9 @@ pub async fn max_outbound<H: Host>() {
     app.stop().await;
 }
 
+/// On the same gateway, a stream answer of 50 items waits for room in the queue rather than
+/// closing the connection: every item and the `complete` frame arrive, and the connection answers
+/// the next message.
 pub async fn max_outbound_stream<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/outbound", &[]).await;

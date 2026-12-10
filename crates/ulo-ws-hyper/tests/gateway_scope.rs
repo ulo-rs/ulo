@@ -1,10 +1,9 @@
-//! A gateway takes part in the container like any controller (capability 24): one whose
-//! dependencies are all singletons is built once with the graph, one reading an extension a
-//! message guard wrote is built per message, and a hand-written `Gateway` is resolved once per
-//! connection, in the connection phase's execution, and kept while the connection lasts (transports
-//! DESIGN §4.1). An attributed gateway implementing no `OnConnect` is not built in the connection
-//! phase at all: one reading an extension only a message guard writes connects, and one built per
-//! execution is built for its messages alone (F468).
+//! A gateway takes part in the container like any controller: one whose dependencies are all
+//! singletons is built once with the graph, one reading an extension a message guard wrote is built
+//! per message, and a hand-written `Gateway` is resolved once per connection, in the connection
+//! phase's execution, and kept while the connection lasts. An attributed gateway implementing no
+//! `OnConnect` is not built in the connection phase at all: one reading an extension only a message
+//! guard writes connects, and one built per execution is built for its messages alone.
 //!
 //! Every constructor numbers its instance from a counter the test holds, so "built once" is the
 //! counter's value and the id each reply carries, not an inference from behaviour.

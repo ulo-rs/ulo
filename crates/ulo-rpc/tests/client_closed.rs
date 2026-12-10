@@ -1,7 +1,7 @@
-//! Q35-12: a closed client stays closed. After `RpcClient::close`, or `RpcClientModule`'s destroy
-//! hook, every call on the client and its clones fails `Unavailable` with "client closed" and
-//! connects nothing; a call already past its connect is answered as before. The link here counts
-//! its connects and closes and answers only what the test feeds it.
+//! A closed client stays closed. After `RpcClient::close`, or `RpcClientModule`'s destroy hook,
+//! every call on the client and its clones fails `Unavailable` with "client closed" and connects
+//! nothing; a call already past its connect is still answered. The link here counts its connects
+//! and closes and answers only what the test feeds it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -108,9 +108,9 @@ async fn closing_twice_keeps_the_client_closed() {
     assert_eq!(link.connects.load(Ordering::SeqCst), 0);
 }
 
-/// A call already sent when the client closes is answered by its reply as before: the flag refuses
-/// a call at its connect, and this link's close ends nothing. Planted break: `close` ending the
-/// held connection, which fails the call waiting on it.
+/// A call already sent when the client closes is answered by its reply: the flag refuses a call at
+/// its connect, and this link's close ends nothing. Planted break: `close` ending the held
+/// connection, which fails the call waiting on it.
 #[tokio::test]
 async fn a_call_in_flight_at_close_is_answered() {
     let link = Counted::default();

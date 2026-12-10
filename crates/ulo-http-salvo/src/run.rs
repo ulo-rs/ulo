@@ -25,6 +25,13 @@ use crate::Handle;
 /// `Closing` was built from `handle`, the server's was built from another embedding's handle, and
 /// `run` closes the app and answers `Err` without serving. A second `Closing` built from `handle`
 /// and kept outside the server holds the stop until it is dropped.
+///
+/// # Errors
+///
+/// Without serving, after closing the app, when no `Closing` was built from `handle`, when
+/// `handle` already has a host future, or when its embedding is closed or dropped. Otherwise what
+/// `app.serve(signal)` answers: a shutdown that recorded failures, a host server that ended
+/// before the shutdown began among them.
 pub async fn run<A>(
     app: App<Bound>,
     handle: &Handle,

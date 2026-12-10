@@ -1,3 +1,6 @@
+//! The two WebSocket transports, their contexts and replies, and the execution inputs a
+//! connection seeds.
+
 use std::any::TypeId;
 use std::fmt;
 use std::net::SocketAddr;
@@ -19,11 +22,12 @@ use crate::gateway::ConnectRefused;
 use crate::session::SessionHandle;
 
 /// The WebSocket message transport, key `"ws"`: one execution per message a gateway's
-/// `#[message]` handler answers. `#[guards(ws = ..)]` scopes an entry to its handlers.
+/// `#[message]` handler answers, its context [`WsCx`] and its answer [`Reply`].
 ///
-/// Its inputs, [`ConnectionInfo`], [`UpgradeHead`] and [`SessionHandle`], are declared by `Ws`
-/// and by [`WsConnect`], each naming the other (X19), so a service reading them serves both
-/// phases.
+/// `Guard<Ws>`, `Interceptor<Ws>` and error handlers attach to message handlers as on any
+/// transport; `#[guards(ws = ..)]` scopes an entry to them. Its inputs, [`ConnectionInfo`],
+/// [`UpgradeHead`] and [`SessionHandle`], are seeded by `Ws` and by [`WsConnect`] alike, so an
+/// execution-scoped service reading them serves both phases.
 pub struct Ws;
 
 impl Transport for Ws {
@@ -44,10 +48,12 @@ impl Transport for Ws {
 }
 
 /// The connection phase, key `"ws_connect"`: one execution per connection, after the 101 (or
-/// before it under `refuse = handshake`), running the gateway's connect guards through `dispatch`
-/// and then `OnConnect`. `ulo-ws` mounts the one connect handler per gateway itself; no method
-/// carries the key, so `#[guards(ws_connect = ..)]` on an impl fails X1's key assertion and
-/// `connect_guards(..)` on the gateway attribute is the spelling.
+/// before it under `refuse = handshake`), running the gateway's connect guards and then
+/// [`OnConnect`](crate::OnConnect). Its context is [`ConnectCx`] and its answer [`ConnectReply`].
+///
+/// `ulo-ws` mounts the one connect handler per gateway itself, and no method carries the key, so
+/// `#[guards(ws_connect = ..)]` on an impl is a compile error; `connect_guards(..)` on the gateway
+/// attribute is the spelling.
 pub struct WsConnect;
 
 impl Transport for WsConnect {
@@ -75,7 +81,8 @@ impl Transport for WsConnect {
 }
 
 /// One message's context: `Clone + Send + Sync`, every clone the same message. The execution, the
-/// connection, the event and the message's `id`, and the app's `Timer`.
+/// connection, the event and the message's `id`, and the app's `Timer`. A `#[message]` handler
+/// takes it as a parameter, `cx: WsCx`, and a `Guard<Ws>` or `Interceptor<Ws>` receives it.
 #[derive(Clone)]
 pub struct WsCx {
     pub(crate) inner: Arc<CxInner>,
@@ -91,10 +98,12 @@ pub(crate) struct CxInner {
 }
 
 impl WsCx {
+    /// The message's execution: `cx.exec().get::<T>()` resolves a provider in it.
     pub fn exec(&self) -> &ExecutionRef {
         &self.inner.exec
     }
 
+    /// The execution's extensions, where a guard or interceptor leaves what it learned.
     pub fn extensions(&self) -> &Extensions {
         self.inner.exec.extensions()
     }
@@ -119,6 +128,7 @@ impl WsCx {
         self.inner.id.as_ref()
     }
 
+    /// The app the connection belongs to.
     pub fn app(&self) -> &AppHandle {
         self.inner.conn.app()
     }
@@ -130,6 +140,11 @@ impl WsCx {
 
     /// `value` as the message's answer, encoded by the gateway's codec, as a handler returning a
     /// `Serialize` value is answered; `()` answers nothing, as `Reply::None` does.
+    ///
+    /// # Errors
+    ///
+    /// The codec's refusal of `value`: a map with keys JSON cannot carry, or a `Serialize` impl
+    /// that fails.
     pub fn reply<T: Serialize + ?Sized + 'static>(&self, value: &T) -> Result<Reply, IntoReplyError> {
         if TypeId::of::<T>() == TypeId::of::<()>() {
             return Ok(Reply::None);
@@ -188,18 +203,22 @@ pub(crate) struct ConnectInner {
 }
 
 impl ConnectCx {
+    /// The connection phase's execution.
     pub fn exec(&self) -> &ExecutionRef {
         &self.inner.exec
     }
 
+    /// The execution's extensions, where a connect guard leaves what it learned.
     pub fn extensions(&self) -> &Extensions {
         self.inner.exec.extensions()
     }
 
+    /// The extension `T` a connect guard wrote, as `Ext<T>` reads it.
     pub fn ext<T: Send + Sync + 'static>(&self) -> Result<Ext<T>, LookupError> {
         self.inner.exec.resolver().ext::<T>()
     }
 
+    /// The connection being admitted: [`OnConnect`](crate::OnConnect) joins rooms through it.
     pub fn conn(&self) -> &Connection {
         &self.inner.conn
     }
@@ -209,10 +228,12 @@ impl ConnectCx {
         self.inner.conn.head()
     }
 
+    /// The app the connection belongs to.
     pub fn app(&self) -> &AppHandle {
         self.inner.conn.app()
     }
 
+    /// The app's `Timer`.
     pub fn timer(&self) -> &Arc<dyn Timer> {
         self.inner.conn.timer()
     }
@@ -225,15 +246,23 @@ impl AsRef<ExecutionRef> for ConnectCx {
 }
 
 /// What a message handler answers, and what an interceptor's `next.run()` returns: nothing, one
-/// frame, or a stream of frames (transports DESIGN §4.1). A single answer is written
-/// `{"id","data"}`, each streamed item likewise and the end `{"id","complete":true}`; an `Err` item
-/// runs `dispatch_late` and is written `{"id","error":{..}}`, which ends the stream. The
-/// dispatcher tracks a stream for its end once it writes it as the message's reply: a stream an
-/// interceptor discards reports nothing to `on_stream_end`, and the one written reports
-/// `Completed` at its `complete`, `CutOff` otherwise.
+/// frame, or a stream of frames.
+///
+/// Each frame is the envelope's `data`, already encoded by the gateway's codec:
+/// [`WsCx::reply`] and [`WsCx::reply_stream`] build them. A message with an `id` is answered
+/// `{"id","data"}` for a single frame and `{"id","complete":true}` for none. A stream's items are
+/// each written `{"id","data"}` as the client reads them and the end `{"id","complete":true}`; an
+/// `Err` item runs the handler's error handlers and is written `{"id","error":{..}}`, which ends
+/// the stream. A `cancel` for the message, the connection ending, or the drain's end stops a
+/// stream. A stream an interceptor discards reports nothing to `on_stream_end`; the one written
+/// reports `Completed` at its `complete`, `CutOff` otherwise.
 pub enum Reply {
+    /// No answer: `{"id","complete":true}` for a message with an `id`, nothing without one.
     None,
+    /// One frame, the envelope's `data`; nothing is written for a message without an `id`.
     One(Frame),
+    /// A stream of frames, each the envelope's `data`; an `Err` item ends it with the `error`
+    /// envelope.
     Many(BoxStream<'static, Result<Frame, BoxError>>),
 }
 
@@ -255,14 +284,17 @@ impl fmt::Debug for Reply {
     }
 }
 
-/// What the connection phase answers: admitted, or refused with a close code (after the 101) or
-/// the HTTP status HTTP answers the refusal's error with (before it, under `refuse = handshake`).
+/// What the connection phase answers, and what a connect-phase interceptor's `next.run()`
+/// returns: admitted, or refused with a close code (after the 101) or the HTTP status HTTP answers
+/// the refusal's error with (before it, under `refuse = handshake`).
+///
 /// A guard's refusal and an error reach the error handlers first; unclaimed, the kind picks the
-/// close code, or the code the error names through [`WithCloseCode`](crate::WithCloseCode)
-/// (transports DESIGN §4.2).
+/// close code, or the code the error names through [`WithCloseCode`](crate::WithCloseCode).
 #[derive(Debug)]
 pub enum ConnectReply {
+    /// The connection is admitted and its messages are read.
     Admitted,
+    /// The connection is refused as the [`ConnectRefused`] states.
     Refused(ConnectRefused),
 }
 
@@ -345,6 +377,7 @@ impl fmt::Debug for UpgradeHead {
 }
 
 impl UpgradeHead {
+    /// The handshake's request target, its path and query.
     pub fn uri(&self) -> &Uri {
         &self.parts.uri
     }
@@ -354,10 +387,16 @@ impl UpgradeHead {
     /// empty one, a name written more than once filling a `Vec` field and refused into any other.
     /// A required field the query lacks is `ExtractError::Missing` naming it, a value that does
     /// not parse `Malformed` naming it, its source redacted through the app.
+    ///
+    /// # Errors
+    ///
+    /// [`ExtractError::Missing`] for a required field the query lacks, and
+    /// [`ExtractError::Malformed`] for a value that does not decode.
     pub fn query<T: DeserializeOwned>(&self) -> Result<T, ExtractError> {
         ulo_http::__private::query(self.parts.uri.query(), &self.app)
     }
 
+    /// The handshake's headers, as the client sent them.
     pub fn headers(&self) -> &HeaderMap {
         &self.parts.headers
     }

@@ -1,7 +1,6 @@
-//! Redaction (§9.3, §10.2). Every error the core did not create itself, from user code,
-//! integrations or transports, passes through [`redact`] before it is stored in any core error
-//! type, and what is stored is a [`Redacted`]. The scope is the error's origin, not a list of
-//! variants.
+//! Redaction. Every error the core did not create itself, from user code, integrations or
+//! transports, passes through [`redact`] before it is stored in any core error type, and what is
+//! stored is a [`Redacted`]. The scope is the error's origin, not a list of variants.
 //!
 //! The function replaces every `Secret<_>` registered with the graph and, as a backstop, strips
 //! the userinfo from anything shaped like a URL. On the `try_value` path the registry has
@@ -18,15 +17,19 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
 
 use crate::timer::BoxError;
 
-/// An error from outside the core, after the redaction function. Formatting writes the redacted
-/// text and never the original; `source()` is `None`, so a reporter walking the chain stops at
-/// the text too. The original is reached through [`downcast_ref`](Self::downcast_ref) and
+/// An error from outside the core, as every core error stores one: the original, and a text with
+/// every [`Secret`] the graph registered replaced by `[redacted]` and the userinfo of anything
+/// shaped like a URL stripped. The text is the error's message followed by each message down its
+/// `source()` chain, a link whose message the text already holds skipped, a panic's message for
+/// a caught panic, or a text the core wrote for it.
+/// Formatting writes that text and never the original; `source()` is `None`, so a reporter walking
+/// the chain stops at the text too. The original is reached through [`downcast_ref`](Self::downcast_ref) and
 /// [`original`](Self::original) alone, which is what lets an error handler map a constructor's
 /// domain error to a status.
 ///
 /// The failure of an execution-scoped build is cached for its execution, and every reader of it
-/// receives a `Redacted` sharing one original (§3.8); both methods reach that original from each
-/// of them.
+/// receives a `Redacted` sharing one original; both methods reach that original from each of
+/// them.
 pub struct Redacted {
     parts: Box<Parts>,
 }
@@ -117,15 +120,16 @@ impl Error for Redacted {
     }
 }
 
-/// A value the redaction function replaces wherever it appears in an error this graph reports, and
-/// in the message and details of an error a transport sends to a caller
-/// ([`AppHandle::redact_text`](crate::AppHandle::redact_text)), once registered: by `m.secret(&self.url)`, by `#[module]` for each field of a configured module
-/// whose type is a `Secret<_>` or an `Option`, `Vec`, `BTreeMap` or `HashMap` of one, or by
-/// binding it with `m.value(..)`. A `Secret<_>` inside another type a `#[module]` field holds is
-/// not reached, and needs `m.secret(..)`.
+/// A credential that never prints: `Debug` and `Display` write `[redacted]` in place of the value.
 ///
-/// `m.value(..)` registers a `Secret<String>` or a `Secret<&'static str>`. Any other `Secret<T>`
-/// needs `m.secret(&s)` beside it, or its text stays visible in reports.
+/// Once registered with the graph, its text is also replaced by `[redacted]` wherever it appears
+/// in an error the graph reports, and in the message and details of an error a transport sends
+/// to a caller ([`AppHandle::redact_text`](crate::AppHandle::redact_text)). It is registered by
+/// `m.secret(&self.url)`, by `#[module]` for each field of a configured module whose type is a
+/// `Secret<_>` or an `Option`, `Vec`, `BTreeMap` or `HashMap` of one, or by binding a
+/// `Secret<String>` or a `Secret<&'static str>` with `m.value(..)`. A `Secret<_>` inside another
+/// type a `#[module]` field holds is not reached, nor is any other `Secret<T>` bound by value; each
+/// needs `m.secret(..)`, or its text stays visible in reports.
 ///
 /// A secret shorter than four characters stays registered, and no message is matched against it:
 /// a text that short is contained in most messages, and replacing it would mangle them without
@@ -133,7 +137,9 @@ impl Error for Redacted {
 ///
 /// `Debug` and `Display` never print the value, wherever the secret appears, including inside a
 /// type that derives `Debug`. Equality and hashing are the value's, so a configured module holding
-/// one keeps identity by value.
+/// one keeps identity by value. With the `serde` feature, `Secret<T>` implements `Deserialize`,
+/// read as `T` from a deserializer that supports newtype structs (serde's `IntoDeserializer` value
+/// deserializers do not); it implements no `Serialize`.
 ///
 /// ```
 /// use ulo::Secret;
@@ -159,14 +165,18 @@ pub struct Secret<T> {
 }
 
 impl<T> Secret<T> {
+    /// Wraps `value`. Nothing is registered: see the type's documentation for how a secret
+    /// reaches the graph.
     pub fn new(value: T) -> Self {
         Secret { value }
     }
 
+    /// The value, for the code that uses the credential. What prints it prints the secret.
     pub fn expose(&self) -> &T {
         &self.value
     }
 
+    /// The value, unwrapped.
     pub fn into_inner(self) -> T {
         self.value
     }
@@ -232,7 +242,7 @@ pub(crate) fn collecting<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
 
 #[cfg(feature = "serde")]
 mod serde_impl {
-    //! `Secret<T>: Deserialize` and the capture that feeds the collector (integrations §2.3).
+    //! `Secret<T>: Deserialize` and the capture that feeds the collector `collect_secrets` opens.
     //!
     //! The capture wraps the deserializer `T` reads from and records the text of every scalar it
     //! visits, so a `Secret<T>` is collected whatever `T` is, `Display` or not, and whatever
@@ -250,8 +260,10 @@ mod serde_impl {
     use super::{COLLECTOR, Secret};
 
     /// Read as a newtype named `"Secret"`, so `ulo-config`'s deserializer recognises it by that
-    /// name and records it with its path and origin; any other deserializer reads the inner value
-    /// as if the wrapper were absent. While `ulo-config`'s collection is open on the thread, the
+    /// name and records it with its path and origin. Another deserializer that answers
+    /// `deserialize_newtype_struct` with `visit_newtype_struct` reads the inner value as if the
+    /// wrapper were absent; one that forwards it to `deserialize_any`, as serde's own
+    /// `IntoDeserializer` value deserializers do, fails with `expected a secret value`. While `ulo-config`'s collection is open on the thread, the
     /// value's text is also recorded there, which is what registers a secret under
     /// `#[serde(flatten)]` and `#[serde(untagged)]`, where serde buffers the field and the name
     /// never reaches the deserializer.
@@ -720,7 +732,7 @@ pub(crate) fn strip_userinfo(text: &str) -> String {
 }
 
 /// `url` as a module setting reports it: its scheme, host, port and path, never its userinfo,
-/// query or fragment (DESIGN §8.3). `redis://:key@cache:6379/2?protocol=resp3` is
+/// query or fragment. `redis://:key@cache:6379/2?protocol=resp3` is
 /// `redis://cache:6379/2`, and `redis+unix:///run/redis.sock?pass=key` is
 /// `redis+unix:///run/redis.sock`.
 ///
@@ -1197,8 +1209,9 @@ mod tests {
         assert!(leaked.is_empty(), "{} reports printed part of a credential, the first {:?}", leaked.len(), leaked.first());
     }
 
-    /// The list rule as it stood before an element holding no `@` became `[unreadable]` ahead of
-    /// any later `@`: kept so the exhaustive test shows it fails on that rule.
+    /// The list rule without the clause that makes an element holding no `@` `[unreadable]` ahead
+    /// of any later `@`: an oracle check, so the exhaustive test shows it catches the shapes that
+    /// clause covers.
     fn list_before_the_credentials_rule(list: &str) -> String {
         let elements: Vec<&str> = list.split(',').map(str::trim).collect();
         let mut url = 0;
@@ -1245,9 +1258,10 @@ mod tests {
         })
     }
 
-    /// The list rule before an element after any `?` or `#` became `[unreadable]`: only the
-    /// elements of the URL the cut sits in were, so a `//` or a scheme ended its reach. Kept so the
-    /// enumeration shows it fails on that rule.
+    /// The list rule without the clause that makes every element after a `?` or `#`
+    /// `[unreadable]`: only the elements of the URL the cut sits in are, so a `//` or a scheme ends
+    /// its reach. An oracle check, so the enumeration shows it catches the shapes that clause
+    /// covers.
     fn list_before_the_cut_rule(list: &str) -> String {
         let elements: Vec<&str> = list.split(',').map(str::trim).collect();
         let mut url = 0;
@@ -1377,8 +1391,8 @@ mod tests {
         assert!(leaked.is_empty(), "{} reports printed the marker, the first {:?}", leaked.len(), &leaked[..leaked.len().min(5)]);
     }
 
-    /// The same enumeration against the list rule before the credentials rule: it prints the
-    /// marker for the shapes the ruling closes, so the oracle is strong enough to see them.
+    /// The same enumeration against the list rule without the credentials clause: it prints the
+    /// marker for the shapes that clause closes, so the oracle is strong enough to see them.
     #[test]
     fn the_previous_list_rule_prints_the_marker_the_enumeration_looks_for() {
         for text in ["K:1,//x@broker1:9092", "K:1,nats://x@broker1:9092", "xK,//@h:1"] {
@@ -1390,9 +1404,9 @@ mod tests {
         assert!(leaked > 0);
     }
 
-    /// The same enumeration against the list rule before the cut clause: a query or fragment
+    /// The same enumeration against the list rule without the cut clause: a query or fragment
     /// holding `,//` or `,scheme://` prints its tail as the next URL, so the oracle sees it, and
-    /// the current rule does not print it.
+    /// the full rule does not print it.
     #[test]
     fn the_list_rule_before_the_cut_clause_prints_a_query_tail() {
         for text in ["nats://h:4222?token=K,//K:1", "nats://h:4222#K,nats://K:1", "h:4222?t=K,//K:1"] {

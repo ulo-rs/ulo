@@ -1,6 +1,8 @@
 //! Spawning without a runtime of the core's own: [`Spawn`], which with [`Timer`] makes a
 //! [`Runtime`], the [`TaskHandle`] every runtime answers, and the [`RuntimeTask`] a runtime
-//! adapter implements to build one.
+//! adapter implements to build one. Code that spawns starts from [`spawn_with`] or
+//! [`Spawn::spawn`] on the app's `Dep<dyn Runtime>`; a runtime adapter crate
+//! (`ulo-runtime-tokio`, `ulo-runtime-smol`) implements [`Spawn`] and [`RuntimeTask`].
 //!
 //! A handle means the same on every runtime: dropping it detaches the task, `abort` stops it, and
 //! awaiting it answers a [`TaskEnd`]. A panic is caught inside the task by the core's own wrapper,
@@ -21,6 +23,11 @@ use crate::redact::{Redacted, Redactor, SecretRegistry, redact_panic};
 use crate::timer::{BoxFuture, Refused, Timer};
 
 /// Starts tasks on a runtime's executor. With [`Timer`] it makes a [`Runtime`].
+///
+/// A runtime adapter implements it; application code calls it through the app's
+/// `Dep<dyn Runtime>`, or through [`spawn_with`] and [`spawn_blocking_with`] for a task whose
+/// value it wants back. A spawned task is not an execution: the drain does not wait for it, and
+/// an execution's work that must finish within the call is awaited by its holder.
 pub trait Spawn: Send + Sync + 'static {
     /// Starts `fut` as a task of its own. The task runs whether the handle is kept or not:
     /// dropping the handle detaches it. An implementation builds the handle with
@@ -60,12 +67,16 @@ pub trait Spawn: Send + Sync + 'static {
     }
 }
 
-/// The app's clock and executor in one value, set with `AppBuilder::runtime`. Services read it as
-/// `Dep<dyn Runtime>`, and `Dep<dyn Timer>` resolves to the same object; given an
-/// `AppBuilder::timer`, in either order, `Dep<dyn Runtime>` spawns on the runtime and times with
-/// that timer. Either way the object is the app's wrapper around the runtime given, which redacts a
-/// spawned task's
-/// panic with the app's secrets. Implemented for anything that implements both halves.
+/// The app's clock and executor in one value, set with
+/// [`AppBuilder::runtime`](crate::AppBuilder::runtime). Services read it as `Dep<dyn Runtime>`,
+/// and `Dep<dyn Timer>` resolves to the same object; given an
+/// [`AppBuilder::timer`](crate::AppBuilder::timer), in either order, `Dep<dyn Runtime>` spawns on
+/// the runtime and times with that timer. Either way the object is the app's wrapper around the
+/// runtime given, which redacts a spawned task's panic with the app's secrets.
+///
+/// Implemented for anything that implements both halves; there is nothing to implement on its
+/// own. `listen()` refuses to bind a transport on an app without one, as `StartupError::Bind`
+/// carrying `RuntimeMissing`.
 pub trait Runtime: Timer + Spawn {}
 
 impl<R: Timer + Spawn + ?Sized> Runtime for R {}
@@ -143,14 +154,17 @@ pub enum TaskEnd {
 }
 
 impl TaskEnd {
+    /// Whether the future returned.
     pub fn is_finished(&self) -> bool {
         matches!(self, TaskEnd::Finished)
     }
 
+    /// Whether the future was dropped before it returned.
     pub fn is_aborted(&self) -> bool {
         matches!(self, TaskEnd::Aborted)
     }
 
+    /// Whether the future panicked.
     pub fn is_panicked(&self) -> bool {
         matches!(self, TaskEnd::Panicked(_))
     }
@@ -187,9 +201,49 @@ impl TaskEnd {
 /// polled on another thread, so an `abort` meeting the rule above keeps the future
 /// `Task::cancel` answers, polls it once at once, since `cancel` is an `async fn` that cancels on
 /// its first poll, and `poll_ended` polls it to its end.
+///
+/// The tokio form, built inside `Spawn::spawn`:
+///
+/// ```
+/// use std::future::Future;
+/// use std::pin::Pin;
+/// use std::task::{Context, Poll};
+/// use ulo::{BoxFuture, RuntimeTask, TaskHandle};
+///
+/// /// `None` once it has answered: a `JoinHandle` polled after its end panics.
+/// struct Task(Option<tokio::task::JoinHandle<()>>);
+///
+/// impl RuntimeTask for Task {
+///     fn abort(&mut self) {
+///         if let Some(join) = &self.0 {
+///             join.abort();
+///         }
+///     }
+///
+///     fn poll_ended(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+///         let Some(join) = self.0.as_mut() else { return Poll::Ready(()) };
+///         let ended = Pin::new(join).poll(cx).map(|_| ());
+///         if ended.is_ready() {
+///             self.0 = None;
+///         }
+///         ended
+///     }
+///
+///     // Dropping a `JoinHandle` detaches its task.
+///     fn detach(self: Box<Self>) {}
+/// }
+///
+/// fn spawn(handle: &tokio::runtime::Handle, fut: BoxFuture<'static, ()>) -> TaskHandle {
+///     TaskHandle::launch(fut, |wrapped| Task(Some(handle.spawn(wrapped))))
+/// }
+/// ```
 pub trait RuntimeTask: Send + 'static {
+    /// Asks the task to stop; see the rules above.
     fn abort(&mut self);
+    /// `Ready` once the task's future, or blocking closure, will never run again and has been
+    /// dropped.
     fn poll_ended(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+    /// Lets the task run on with nothing waiting for it; called once, from `TaskHandle`'s drop.
     fn detach(self: Box<Self>);
 }
 
@@ -403,6 +457,21 @@ impl Drop for TaskHandle {
 /// in a slot the handle reads once the task has ended, so no channel is involved; `abort` and
 /// drop mean what they mean on [`TaskHandle`]. Polling after the value was taken answers
 /// `Err(TaskEnd::Finished)`.
+///
+/// `runtime` is any [`Spawn`], a `Dep<dyn Runtime>` dereferenced included. On a runtime that has
+/// shut down the task never runs and the handle answers `Err(TaskEnd::Aborted)`.
+///
+/// ```
+/// use ulo::spawn_with;
+/// use ulo_runtime_tokio::Tokio;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// let runtime = Tokio::current();
+/// let answer = spawn_with(&runtime, async { 6 * 7 }).await;
+/// assert_eq!(answer.ok(), Some(42));
+/// # }
+/// ```
 pub fn spawn_with<T, F, R>(runtime: &R, fut: F) -> ValueHandle<T>
 where
     T: Send + 'static,

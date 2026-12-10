@@ -1,8 +1,7 @@
-//! An RPC call's execution ends when its task drops it, once the reply is written (DESIGN §3.8): a
-//! streamed reply keeps its execution and its lookups until its last item, and an
-//! execution-scoped service holding its own `ExecutionRef` drops as the reply finishes, so the
-//! drain has nothing to wait for. The drain window is longer than any wait here, so a close that
-//! waited it out fails the test.
+//! An RPC call's execution ends when its task drops it, once the reply is written: a streamed reply
+//! keeps its execution and its lookups until its last item, and an execution-scoped service holding
+//! its own `ExecutionRef` drops as the reply finishes, so the drain has nothing to wait for. The
+//! drain window is longer than any wait here, so a close that waited it out fails the test.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

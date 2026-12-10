@@ -1,5 +1,5 @@
-//! Kinds to canonical codes, `grpc-status-details-bin`, and the HTTP-status table for a response a
-//! pre-dispatch entry answered (transports DESIGN §2.4, §6.2).
+//! Kinds to canonical codes, `grpc-status-details-bin`, the HTTP-status table for a response a
+//! pre-dispatch entry answered, and the redaction of a status's text as it is sent.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,9 +19,23 @@ use crate::extract::Undecodable;
 /// The type URL a `Detail::Json` is packed under: a `google.protobuf.Value` holds any JSON value.
 const VALUE_TYPE_URL: &str = "type.googleapis.com/google.protobuf.Value";
 
-/// The canonical code for `kind`: `BadRequest` and `Unprocessable` INVALID_ARGUMENT, `Conflict`
-/// ABORTED, `Timeout` DEADLINE_EXCEEDED, `TooManyRequests` RESOURCE_EXHAUSTED, `Cancelled`
-/// CANCELLED, and so on.
+/// The canonical code an error of `kind` is sent with, unless [`WithGrpcCode`] set another:
+///
+/// | Kind | Code |
+/// | --- | --- |
+/// | `BadRequest`, `Unprocessable` | INVALID_ARGUMENT |
+/// | `Unauthorized` | UNAUTHENTICATED |
+/// | `Forbidden` | PERMISSION_DENIED |
+/// | `NotFound` | NOT_FOUND |
+/// | `Conflict` | ABORTED |
+/// | `TooManyRequests` | RESOURCE_EXHAUSTED |
+/// | `Timeout` | DEADLINE_EXCEEDED |
+/// | `Unavailable` | UNAVAILABLE |
+/// | `Unimplemented` | UNIMPLEMENTED |
+/// | `Cancelled` | CANCELLED |
+/// | `Internal`, and any kind added later | INTERNAL |
+///
+/// [`to_status`] reads two extraction failures apart from their kind: see there.
 pub fn code_for(kind: ErrorKind) -> Code {
     match kind {
         ErrorKind::BadRequest | ErrorKind::Unprocessable => Code::InvalidArgument,
@@ -38,9 +52,10 @@ pub fn code_for(kind: ErrorKind) -> Code {
     }
 }
 
-/// The code for a non-200 HTTP response a pre-dispatch entry answered, by the gRPC specification's
-/// table: 400 INTERNAL, 401 UNAUTHENTICATED, 403 PERMISSION_DENIED, 404 UNIMPLEMENTED, 429, 502,
-/// 503 and 504 UNAVAILABLE, any other UNKNOWN.
+/// The code for a non-200 HTTP response a [`PreDispatch`](crate::PreDispatch) entry answered, by
+/// the gRPC specification's HTTP-to-status table: 400 INTERNAL, 401 UNAUTHENTICATED, 403
+/// PERMISSION_DENIED, 404 UNIMPLEMENTED, 429, 502, 503 and 504 UNAVAILABLE, any other UNKNOWN.
+/// The server applies it itself; it is public for a test or a proxy that translates the same way.
 pub fn code_for_http(status: StatusCode) -> Code {
     match status.as_u16() {
         400 => Code::Internal,
@@ -96,6 +111,8 @@ pub fn code_for_http(status: StatusCode) -> Code {
 /// }
 /// ```
 pub trait WithGrpcCode: sealed::Sealed {
+    /// The error, sent over gRPC with `code` in place of its kind's. Setting it twice keeps the
+    /// last.
     fn with_grpc_code(self, code: Code) -> Self;
 
     /// The code [`with_grpc_code`](Self::with_grpc_code) set, as it was set, so an error handler
@@ -139,10 +156,12 @@ fn own_code(err: &CallError) -> Option<Code> {
     None
 }
 
-/// `err` as a status: its kind's code, or the one [`WithGrpcCode`] set, its public message, and
-/// its details packed into a `google.rpc.Status` in `grpc-status-details-bin` through
-/// tonic-types, a `Detail::Json` as a `google.protobuf.Value` packed in an `Any`. An error with no
-/// details sends no `grpc-status-details-bin`.
+/// `err` as a status: its kind's code ([`code_for`]), or the one [`WithGrpcCode`] set, its public
+/// message, and its details packed into a `google.rpc.Status` in `grpc-status-details-bin`
+/// through tonic-types, a `Detail::Json` as a `google.protobuf.Value` packed in an `Any`. An error
+/// with no details sends no `grpc-status-details-bin`. It applies no redaction: the server
+/// redacts as it sends. For a service answering outside ulo's dispatch, or a test reading what
+/// a caller receives.
 ///
 /// Two extraction failures have a code of their own, as HTTP answers `TooLarge` 413: an
 /// `ExtractError::TooLarge`, a message past the 4 MiB limit as it arrives or once decompressed, is
@@ -174,9 +193,9 @@ fn extraction_code(err: &CallError) -> Option<Code> {
 /// and its message and the text in its details passed through the app's redaction, as a bare
 /// status's are: what a reply stream's `Err` item, whose error converts into a `CallError`,
 /// carries to end the stream with a status of its own. A value that must reach the caller verbatim
-/// goes in the metadata, which is not redacted, never in the message. The status's metadata is written in the trailers that
-/// end the stream, beside the trailers the reply set, a name gRPC over HTTP/2 reserves dropped as
-/// [`MetadataEntry`](crate::MetadataEntry) refuses it.
+/// goes in the metadata, which is not redacted, never in the message. The status's metadata is
+/// written in the trailers that end the stream, beside the trailers the reply set, a name gRPC
+/// over HTTP/2 reserves dropped as [`MetadataEntry`](crate::MetadataEntry) refuses it.
 ///
 /// The error handlers see a `CallError` whose kind is the code's, `NOT_FOUND` a `NotFound` and a
 /// code no kind names `Internal`, with `status` as its source, `source_as::<tonic::Status>()`,

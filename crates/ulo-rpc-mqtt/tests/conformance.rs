@@ -95,7 +95,7 @@ impl Broker for Mosquitto {
 // runs on this link is decided by the relay grace test,
 // `a_server_s_connection_ends_at_the_grace_when_the_broker_does_not_close_it`, not by the stamp's
 // own pass counts, which do not tell a link that lingers past its DISCONNECT from one that does
-// not (F479).
+// not.
 ulo_rpc_conformance::conformance_suite!(Mosquitto; not_applicable {
     a_reply_to_a_caller_its_link_lost_cancels_disconnected: "the link learns of no caller leaving: a PUBACK 0x10 says one reply reached no subscriber, a broker may omit it, a broker replicating its routes asynchronously, as an EMQX cluster does, can answer it for a caller whose reply subscription has not yet reached the publishing node, and rumqttc keeps a published reply's packet id out of reach",
     a_parked_request_ends_too_large_when_its_server_s_link_refuses_an_item: "the frame bound is the broker's Maximum Packet Size, enforced on the publisher, so no item over it reaches the server's link",
@@ -150,7 +150,7 @@ async fn a_streamed_reply_longer_than_the_channel_arrives_whole() {
     server.close().await.expect("the server's link closes");
 }
 
-/// I1: a streamed reply whose next item waits on a full request channel when the server's `close`
+/// A streamed reply whose next item waits on a full request channel when the server's `close`
 /// runs. The item never reaches the channel; the caller reads every item queued before the close,
 /// then exactly one terminal frame, the `unavailable` with the shutdown phrase, which waited for
 /// room itself; and the broker, reached through a relay that parses what the server writes, reads
@@ -480,7 +480,7 @@ async fn a_client_close_cut_in_its_first_poll_writes_its_disconnect() {
     tokio::task::spawn_blocking(move || drop(kept)).await.expect("the client's runtime drops");
 }
 
-/// J4: a client's link polled past its DISCONNECT reads what the broker sends until the broker
+/// A client's link polled past its DISCONNECT reads what the broker sends until the broker
 /// closes the connection, so the broker reads every PUBLISH the client wrote, then the DISCONNECT,
 /// and the connection ends with a FIN. The relay holds the PUBACKs for the first events, so they
 /// are unread when `close` runs and reach the client after it, and holds what the client writes
@@ -934,7 +934,7 @@ async fn released(relay: &Relay, what: &str) {
     }
 }
 
-/// F428: a server's link dropped without `close`, as it is when its app drops before the close
+/// A server's link dropped without `close`, as it is when its app drops before the close
 /// step, closes its connection: the event loop owns it, and a dropped `JoinHandle` leaves the loop
 /// running, subscribed and reconnecting. The link reaches Mosquitto through a relay of its own,
 /// which counts the connections the broker still holds.
@@ -950,7 +950,7 @@ async fn a_server_link_dropped_without_close_closes_its_connection() {
     released(&relay, "the server's link dropped without `close`").await;
 }
 
-/// F428: a client's link dropped without `close`, with the outbound it answered, as a dropped
+/// A client's link dropped without `close`, with the outbound it answered, as a dropped
 /// `RpcClient` whose spawned close never ran drops them, closes its connection: its event loop
 /// ends only at `close` or when the connection fails.
 #[tokio::test(flavor = "multi_thread")]
@@ -964,7 +964,7 @@ async fn a_client_link_dropped_without_close_closes_its_connection() {
     released(&broker.relay, "the client's link dropped without `close`").await;
 }
 
-/// F429: a server's link dropped holding a call whose delivery nobody answers closes its
+/// A server's link dropped holding a call whose delivery nobody answers closes its
 /// connection, undrained and drained. A held call's reply path holds the event loop's request
 /// channel and the table the call is held in, and the table holds the path; the event loop owns
 /// the connection and the link's drop aborts it, so the connection closes whatever the table
@@ -1002,7 +1002,7 @@ async fn a_server_link_dropped_holding_a_call_closes_its_connection() {
 
 mod tasks;
 
-/// Q22-P10: a panic in the server's event loop ends the server as a transport failure naming the
+/// A panic in the server's event loop ends the server as a transport failure naming the
 /// link and the task, the panic redacted.
 #[tokio::test]
 async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
@@ -1011,7 +1011,7 @@ async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
     tasks::server_task_panics(broker.link().panic_in(plant.clone()), plant, "the MQTT link's event loop panicked: ").await;
 }
 
-/// Q22-P10: a panic in the client's event loop fails the call waiting on it holding the panic.
+/// A panic in the client's event loop fails the call waiting on it holding the panic.
 #[tokio::test]
 async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_panic() {
     let broker = Mosquitto::start().await;
@@ -1019,7 +1019,7 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
     tasks::client_task_panics(broker.link(), broker.link().panic_in(plant.clone()), plant, "the MQTT link's event loop panicked: ").await;
 }
 
-/// F585: the link's event loops end with their owner, closed or dropped.
+/// The link's event loops end with their owner, closed or dropped.
 #[tokio::test]
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = Mosquitto::start().await;

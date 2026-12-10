@@ -1,4 +1,4 @@
-//! The client's address behind reverse proxies (transports DESIGN §3.6): `behind_proxy`, the
+//! The client's address behind reverse proxies: `behind_proxy`, the
 //! forwarding header a server's proxies write and the CIDR ranges it trusts to write it, and the
 //! walk over that header that [`HttpCx::client_ip`](crate::HttpCx::client_ip) runs.
 
@@ -130,6 +130,9 @@ impl Cidr {
         self.network
     }
 
+    /// The prefix length in bits. A range given as an IPv4-mapped IPv6 address with a prefix of
+    /// 96 or more is held as the IPv4 range, its prefix 96 shorter: `::ffff:10.0.0.0/104` reads as
+    /// `10.0.0.0/8`.
     pub fn prefix(&self) -> u8 {
         self.prefix
     }

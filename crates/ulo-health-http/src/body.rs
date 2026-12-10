@@ -1,3 +1,5 @@
+//! The `application/health+json` body a probe route answers.
+
 use std::error::Error;
 
 use serde_json::{Map, Value};

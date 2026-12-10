@@ -441,7 +441,7 @@ fn off_the_grammar(status: &Status, value: &str, quoted: &str) {
     assert!(status.message().contains(&format!("`grpc-timeout` is {quoted}")), "`grpc-timeout: {value:?}`: the message does not quote it: {status:?}");
 }
 
-/// F396: a unary call and a server-streaming call whose `grpc-timeout` is `value`, off the
+/// A unary call and a server-streaming call whose `grpc-timeout` is `value`, off the
 /// grammar, are each refused INTERNAL before any handler runs.
 async fn refused_before_the_handler_runs(value: &str) {
     let (app, mut client, seen) = start().await;
@@ -520,7 +520,7 @@ async fn a_grpc_timeout_on_the_grammar_still_sets_the_deadline() {
     app.stop().await;
 }
 
-/// F399: calls whose `grpc-timeout` is `value`, a zero amount, are each answered DEADLINE_EXCEEDED
+/// Calls whose `grpc-timeout` is `value`, a zero amount, are each answered DEADLINE_EXCEEDED
 /// before any handler runs, as grpc-go answers them: a unary handler that answers without awaiting,
 /// a streaming one, and one whose error handler would claim a `Timeout` with UNAVAILABLE, which
 /// shows no error handler is offered it.

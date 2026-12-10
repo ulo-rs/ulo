@@ -5,8 +5,7 @@
 //! - `Type`: by type, resolved from the container.
 //! - `key = Type`: by type, for the handlers of the transport whose `Transport::KEY` is `key`.
 //! - `value = expr`: by value. On a method it is built once when the handler mounts; on the impl
-//!   it is built once by `Handlers::mount` and shared by every handler (transports DESIGN §2.1,
-//!   X2).
+//!   it is built once by `Handlers::mount` and shared by every handler.
 //! - `with = |param: Ty, ..| expr`: by closure, scope `Auto`.
 //! - `with(singleton) = ..`, `with(execution) = ..`, `with(transient) = ..`: by closure, in the
 //!   scope written. Any other word in the parentheses is an error naming the three.
@@ -29,12 +28,16 @@ use crate::util::check_factory_params;
 /// Which role an attribute declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// `#[guards(..)]`.
     Guard,
+    /// `#[interceptors(..)]`.
     Interceptor,
+    /// `#[error_handlers(..)]`.
     ErrorHandler,
 }
 
 impl Role {
+    /// The role an attribute named `name` declares, `None` for any other name.
     pub fn of_attr(name: &str) -> Option<Role> {
         match name {
             "guards" => Some(Role::Guard),
@@ -44,6 +47,7 @@ impl Role {
         }
     }
 
+    /// The attribute's name, the inverse of [`Role::of_attr`].
     pub fn attr_name(self) -> &'static str {
         match self {
             Role::Guard => "guards",
@@ -77,8 +81,11 @@ impl Role {
 /// One attribute's entries, with its role.
 #[derive(Clone)]
 pub struct EnhancerAttr {
+    /// The role the attribute's name declares.
     pub role: Role,
+    /// The comma list's entries, in the order written.
     pub entries: Vec<Entry>,
+    /// The attribute's span, where an error about the attribute as a whole points.
     pub span: Span,
     /// The `#[cfg(..)]` attributes the attribute's entries are compiled under: one per predicate of
     /// the `cfg_attr`s it was written inside, on a method. Empty for an attribute written outside
@@ -87,6 +94,7 @@ pub struct EnhancerAttr {
     pub gates: Vec<syn::Attribute>,
 }
 
+/// One entry of an enhancer attribute's comma list.
 #[derive(Clone)]
 pub struct Entry {
     /// The transport key, for the transport-scoped forms.
@@ -94,6 +102,7 @@ pub struct Entry {
     /// `value` or `with` as written, so a diagnostic can span an unscoped entry from its first
     /// token.
     pub keyword: Option<Ident>,
+    /// How the enhancer is built.
     pub form: Form,
 }
 
@@ -117,15 +126,24 @@ impl Entry {
     }
 }
 
+/// How an entry builds its enhancer.
 #[derive(Clone)]
 pub enum Form {
+    /// `Type` or `key = Type`: resolved from the container.
     Type(Type),
+    /// `value = expr`: the expression's value.
     Value(Expr),
-    /// `scope` is `None` for `with = ..`, which declares `Auto`.
-    With { scope: Option<ScopeArg>, closure: ExprClosure },
+    /// `with = ..` or `with(<scope>) = ..`: the closure, called with what its parameters name.
+    With {
+        /// `None` for `with = ..`, which declares `Auto`.
+        scope: Option<ScopeArg>,
+        /// The closure as written.
+        closure: ExprClosure
+    },
 }
 
 impl Form {
+    /// The span of the type, expression or closure.
     pub fn span(&self) -> Span {
         match self {
             Form::Type(ty) => ty.span(),

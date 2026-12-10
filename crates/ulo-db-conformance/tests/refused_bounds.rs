@@ -1,7 +1,7 @@
 //! `connect_within` and `migrate_within` on a runtime that refuses to time them, having shut down.
 //! Each bound's expiry is reported to the deployer, so a refused bound reports the refusal, a
 //! `RuntimeShutDown` inside `Permanent`, and not the bound passing. Each site has a control on a
-//! clock that keeps time, where the bound passes and is reported as before.
+//! clock that keeps time, where the bound passes and is reported as the bound passing.
 //!
 //! The store is a fake whose options name the scenario and key its clock: `create-*` connects in
 //! `create`, which never answers; `lock-*` waits on a lock that never frees; `migrate-*` takes the

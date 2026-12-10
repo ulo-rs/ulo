@@ -62,8 +62,9 @@ pub async fn waits_for_the_first_ping<H: Host>() {
     closed(app, "the lazy app").await;
 }
 
-/// On a host declared without `lazy_start` whose options make `create` connect, `.lazy()` is refused at
-/// `wire`, naming the store. Planted break: the registration accepting `.lazy()` on such options.
+/// On a host declared without `lazy_start` whose options make `create` connect, `.lazy()` is
+/// refused at `wire`, naming the store. Planted break: the registration accepting `.lazy()` on such
+/// options.
 fn refuses_lazy<H: Host>(host: &H) {
     let name = <H::Store as Store>::NAME;
     match builder::<H>(Root::new().import(store::<H>(host.options()).lazy())).wire() {

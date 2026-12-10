@@ -17,6 +17,15 @@ use crate::Handle;
 ///
 /// A rocket that fails to ignite is installed as a host future failing at once, so the app shuts
 /// down naming the error rather than staying bound with nothing serving it.
+///
+/// The grace is capped at `u32::MAX` seconds, rocket's field type.
+///
+/// # Errors
+///
+/// Without serving, after closing the app, when `handle` already has a host future or its
+/// embedding is closed or dropped. Otherwise what `app.serve(signal)` answers: a shutdown that
+/// recorded failures, an ignite failure or a host server that ended before the shutdown began
+/// among them.
 pub async fn run(
     app: App<Bound>,
     handle: &Handle,

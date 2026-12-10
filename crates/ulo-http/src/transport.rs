@@ -35,7 +35,7 @@ impl Transport for Http {
 
 /// A transport whose requests are `http::Request`s, which the pre-dispatch stage runs for:
 /// [`PreDispatch<T>`](crate::PreDispatch) is bounded by it, so `m.meta::<PreDispatch<Ws>>()` is
-/// E0277 (X23). [`Http`] implements it here and `ulo_grpc::Grpc` in `ulo-grpc`; the two are the
+/// E0277. [`Http`] implements it here and `ulo_grpc::Grpc` in `ulo-grpc`; the two are the
 /// transports whose calls are HTTP requests.
 ///
 /// Sealed through a doc-hidden supertrait in `ulo_http::__private`, which only those two
@@ -54,6 +54,9 @@ impl HttpCarried for Http {}
 /// The request line and headers, as an execution input: `Dep<RequestHead>` in an execution-scoped
 /// service. Read as `Option<Dep<RequestHead>>` in a service shared with another transport, where
 /// it is `None`.
+///
+/// The seeded input is the head as the client sent it, before any pre-dispatch rewrite;
+/// [`HttpCx::head`](crate::HttpCx::head) is the head as the stage left it.
 #[derive(Clone)]
 pub struct RequestHead {
     pub(crate) parts: Parts,
@@ -74,27 +77,33 @@ impl fmt::Debug for RequestHead {
 }
 
 impl RequestHead {
+    /// The request method.
     pub fn method(&self) -> &Method {
         &self.parts.method
     }
 
+    /// The request target.
     pub fn uri(&self) -> &Uri {
         &self.parts.uri
     }
 
+    /// The HTTP version.
     pub fn version(&self) -> Version {
         self.parts.version
     }
 
+    /// The request headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.parts.headers
     }
 
-    /// The path as the client sent it, before any pre-dispatch rewrite.
+    /// The path of the target, without the query: as the client sent it on the seeded
+    /// `Dep<RequestHead>`, as the pre-dispatch stage left it on [`HttpCx::head`](crate::HttpCx::head).
     pub fn path(&self) -> &str {
         self.parts.uri.path()
     }
 
+    /// The `http` crate's request parts, extensions included.
     pub fn parts(&self) -> &Parts {
         &self.parts
     }

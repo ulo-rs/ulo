@@ -23,6 +23,8 @@ use std::marker::PhantomData;
 use ulo::{BoxError, Shape};
 use ulo_transport::{CallError, ErrorKind, IntoReply, IntoReplyError};
 
+/// `ulo-transport`, under the path the code `ulo-handler-codegen` writes names it by,
+/// `::ulo_grpc::__private::transport`.
 pub use ulo_transport as transport;
 
 /// The codec every client `ulo-build` writes names, as `codec_path`.
@@ -32,8 +34,9 @@ use crate::extract::{Message, Request, Streaming};
 use crate::method::Method;
 use crate::transport::{Grpc, GrpcCx, IntoGrpcReply, IntoGrpcStream, Reply};
 
-/// The compile-time check of a handler against its marker: the attribute names the handler's
-/// message type and reply type at the concrete site, and the bounds fail where they differ.
+/// A compile-time check of a handler's message and reply types against its marker: the bounds
+/// fail where they differ. No generator in the workspace calls it; `#[ulo_grpc::method]` checks
+/// through [`ParamProbe`] and [`ReplyProbe`].
 pub fn check_types<M, Req, Res>()
 where
     M: Method<Request = Req, Response = Res>,
@@ -63,17 +66,20 @@ pub struct Shaped<const STREAMED: bool>;
 pub struct ParamCheck<Got, Want>(PhantomData<fn() -> (Got, Want)>);
 
 impl<T> ParamCheck<T, T> {
+    /// Called by the code `#[ulo_grpc::method]` writes; it exists only where the two types agree.
     pub fn __ulo_matches(self) {}
 }
 
 /// `(&&ParamProbe::<M, P>::new()).__ulo_body::<{ streams_request(M::SHAPE) }>().__ulo_matches()`,
-/// written once per parameter: `Message<T>` and `Request<T>` declare one message `T`, `Streaming<T>` a stream of
-/// `T`, each compared with `M::Request` and `M`'s request shape; any other parameter compares `()`
-/// with `()`. Ranked by autoref at the concrete parameter type, so an alias of `Message` is
-/// checked as one.
+/// written once per parameter: `Message<T>` and `Request<T>` declare one message `T`,
+/// `Streaming<T>` a stream of `T`, each compared with `M::Request` and `M`'s request shape; any
+/// other parameter compares `()` with `()`. Ranked by autoref at the concrete parameter type, so
+/// an alias of `Message` is checked as one.
 pub struct ParamProbe<M, P>(PhantomData<fn() -> (M, P)>);
 
 impl<M, P> ParamProbe<M, P> {
+    /// The probe for parameter type `P` of a handler bound to marker `M`, as `#[ulo_grpc::method]`
+    /// writes it.
     pub fn new() -> Self {
         ParamProbe(PhantomData)
     }
@@ -85,8 +91,12 @@ impl<M, P> Default for ParamProbe<M, P> {
     }
 }
 
+/// The [`ParamProbe`] arm for a body extractor, `Message<T>`, `Request<T>` or `Streaming<T>`,
+/// imported anonymously by the code `#[ulo_grpc::method]` writes.
 pub trait ViaBody<M: Method> {
+    /// The shape and message type the parameter declares.
     type Got;
+    /// The parameter's declaration beside the marker's request.
     fn __ulo_body<const STREAMED: bool>(&self) -> ParamCheck<Self::Got, (Shaped<STREAMED>, M::Request)>;
 }
 
@@ -114,7 +124,10 @@ impl<M: Method, T> ViaBody<M> for &ParamProbe<M, Streaming<T>> {
     }
 }
 
+/// The [`ParamProbe`] arm for any other parameter, which compares nothing; imported anonymously
+/// by the code `#[ulo_grpc::method]` writes.
 pub trait NotBody {
+    /// A check that always holds.
     fn __ulo_body<const STREAMED: bool>(&self) -> ParamCheck<(), ()>;
 }
 
@@ -138,6 +151,8 @@ impl<Got, Want> Checked<Got, Want> {
 }
 
 impl<T> Checked<T, T> {
+    /// The answer, called by the code `#[ulo_grpc::method]` writes; it exists only where the two
+    /// types agree.
     pub fn __ulo_checked(self) -> Result<Answer, BoxError> {
         self.answer
     }
@@ -160,6 +175,7 @@ pub struct ReplyProbe<M, V> {
 }
 
 impl<M, V> ReplyProbe<M, V> {
+    /// The probe around a handler's output `value`, for a handler bound to marker `M`.
     pub fn new(value: V) -> Self {
         ReplyProbe { value: Cell::new(Some(value)), _marker: PhantomData }
     }
@@ -171,33 +187,57 @@ impl<M, V> ReplyProbe<M, V> {
     }
 }
 
+/// [`ReplyProbe`]'s arm for a `Result` of a reply stream whose error converts into a
+/// `CallError`; imported anonymously by the code `#[ulo_grpc::method]` writes.
 pub trait StreamViaCallError<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 
+/// [`ReplyProbe`]'s arm for a `Result` of a reply stream whose error boxes as it stands; imported
+/// anonymously by the code `#[ulo_grpc::method]` writes.
 pub trait StreamViaBoxError<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 
+/// [`ReplyProbe`]'s arm for a bare reply stream; imported anonymously by the code
+/// `#[ulo_grpc::method]` writes.
 pub trait StreamValue<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 
+/// [`ReplyProbe`]'s arm for a `Result` of one reply whose error converts into a `CallError`;
+/// imported anonymously by the code `#[ulo_grpc::method]` writes.
 pub trait ValueViaCallError<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 
+/// [`ReplyProbe`]'s arm for a `Result` of one reply whose error boxes as it stands; imported
+/// anonymously by the code `#[ulo_grpc::method]` writes.
 pub trait ValueViaBoxError<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 
+/// [`ReplyProbe`]'s arm for a bare reply; imported anonymously by the code
+/// `#[ulo_grpc::method]` writes.
 pub trait Value<M: Method> {
+    /// The shape and message type the output declares.
     type Got;
+    /// The output as an answer, beside the marker's reply.
     fn __ulo_answer<const STREAMED: bool>(&self) -> Checked<Self::Got, (Shaped<STREAMED>, M::Response)>;
 }
 

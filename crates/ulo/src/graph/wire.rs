@@ -1,6 +1,9 @@
-//! The wiring pass: the six steps of §10.1, collecting every error and stopping at none. Steps
-//! that depend on a missing piece skip only the affected edges, so one missing binding does not
-//! hide unrelated errors.
+//! The wiring pass: the six steps the `graph` module lists, collecting every error and stopping
+//! at none. Steps that depend on a missing piece skip only the affected edges, so one missing
+//! binding does not hide unrelated errors.
+//!
+//! `wire` runs it for the app, `wire_lazy` for a module `load` brings into a running app. Both
+//! freeze the registry into a graph (`freeze`) and then `check` it.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::Location;
@@ -63,7 +66,7 @@ pub(crate) fn wire(root: Box<dyn Module>, env: &WireEnv, plan: Option<TestPlan>)
 }
 
 /// A lazily loaded module wired against the frozen graph: every error collected, and every
-/// refusal of §8.6 checked before any of it is built.
+/// `LoadRefusal` (`refusal`) checked before any of it is built.
 ///
 /// The base graph is copied, never changed: executions still reading it keep a consistent
 /// snapshot. An identity the base already holds answers with its module and no new singleton.
@@ -162,8 +165,8 @@ pub(crate) struct Declared {
     pub(crate) meta: Vec<(ModuleId, &'static str, Dependencies)>,
 }
 
-/// The errors of one run by step, so the report lists them in the order of §10.1 whatever order
-/// the passes find them in.
+/// The errors of one run by step, so the report lists them in step order whatever order the
+/// passes find them in.
 #[derive(Default)]
 struct Steps {
     modules: Vec<WiringError>,
@@ -206,8 +209,8 @@ fn check(graph: &mut Graph, declared: &Declared, env: &WireEnv, steps: &mut Step
     check_environment(graph, env, declared, &mut steps.environment);
 }
 
-/// The core's own global module, holding the app's `Timer` under `dyn Timer` (§3.9), and the
-/// app's `Runtime` under `dyn Runtime` when one is set.
+/// The core's own global module, holding the app's `Timer` under `dyn Timer`, and the app's
+/// `Runtime` under `dyn Runtime` when one is set.
 struct TimerModule;
 
 /// First in collection order: it imports nothing, and every module sees it as a global.
@@ -805,10 +808,9 @@ fn qualifier_of(key: Key) -> Qualifier {
     Qualifier { id: key.qualifier_id(), name: key.qualifier_name().unwrap_or(none.name) }
 }
 
-/// `Transport::inputs` of `decl`'s transport, the first time a handler of that transport mounts
-/// (transports DESIGN §2.10, X4). Each key is recorded with the transport and every transport its
-/// `also_seeded_by` names as its seeders, and the transport as its origin, in `graph` and in
-/// `declared` for step 2 (X19).
+/// `Transport::inputs` of `decl`'s transport, the first time a handler of that transport mounts.
+/// Each key is recorded with the transport and every transport its `also_seeded_by` names as its
+/// seeders, and the transport as its origin, in `graph` and in `declared` for step 2.
 ///
 /// A second transport's declaration of a key with an equal seeder set is the same declaration:
 /// `graph` keeps the first, whose origin a report names. A module's own declaration of the key
@@ -1176,9 +1178,10 @@ fn written_bound(
     }
 }
 
-/// The first thing §8.6 refuses in a lazy load, checked over every module it brought, in
-/// collection order: controllers, metadata, inputs, global exports, then contributions to a
-/// collection the base graph already has or reads.
+/// The first thing a lazy load may not bring, as a `LoadRefusal`, checked over every module it
+/// brought, in collection order: controllers, metadata, inputs, global exports, then
+/// contributions to a collection the base graph already has or reads. Each would change what
+/// the running app already mounted or read.
 fn refusal(base: &Graph, registry: &Registry) -> Option<LoadRefusal> {
     let names = registry.names(Some(base));
     for &index in &registry.post_order {

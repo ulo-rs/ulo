@@ -1,8 +1,7 @@
 //! A connection refused over a gateway's `max_connections` on the HTTP server's port is counted
-//! into a `ShedLog` (transports DESIGN §2.8, §4.2) whose `server` field is the bound address of
-//! the HTTP listener the upgrade arrived on: a wildcard `0.0.0.0` listener reached through
-//! 127.0.0.1 is named `0.0.0.0:port`, as the HTTP server's own shed log is, not by the address
-//! the connection was made to.
+//! into a `ShedLog` whose `server` field is the bound address of the HTTP listener the upgrade
+//! arrived on: a wildcard `0.0.0.0` listener reached through 127.0.0.1 is named `0.0.0.0:port`, as
+//! the HTTP server's own shed log is, not by the address the connection was made to.
 //!
 //! One test in this binary: a `tracing` callsite first reached on a thread with no subscriber,
 //! while another thread installs one, can keep the interest it computed without it.

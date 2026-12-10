@@ -25,20 +25,27 @@ const DEFAULT_BACKOFF: Duration = Duration::from_secs(1);
 const HOOK_MARGIN: Duration = Duration::from_secs(10);
 
 /// The module every store crate names for its stores: `SqlxModule::<Postgres>`, `RedisModule`.
+/// It binds the store's client, `S::Client`, bare, so a provider takes `Dep<S::Client>`, and
+/// contributes a [`ulo_health::Check`] named after the store.
+///
+/// Build it with [`from_config`](Self::from_config) or [`from_options`](Self::from_options), set
+/// the builder methods below, and import it. Everything a module refuses at registration, its
+/// options' problems and a contradictory builder setting alike, is reported by
+/// [`AppBuilder::wire`](ulo::AppBuilder::wire) with every other wiring error.
 ///
 /// Its identity is by value over the store's options, so two equal configurations are one module
-/// and a different URL is another. `Module::keyed::<Q>()` gives several instances of one store.
-/// The builder settings are not part of the identity and are its [`Module::settings`]: `lazy`,
-/// `without_health_check`, `connect_within`, `retries`, `backoff`, `migrate` and `migrate_within`.
-/// Two imports with equal options and equal settings are one module; with equal options and
-/// different settings, `wire()` refuses the second as `ulo::WiringError::DifferingSettings`.
-/// `migrate` compares the migrator's [`Migrations::identity`], a `static`'s address or a type,
-/// and the `.migrate(..)` call that set it, its file, line and column, for a migrator answering
-/// none.
+/// and a different URL is another. [`Module::keyed::<Q>()`](ulo::Module::keyed) gives several
+/// instances of one store. The builder settings are not part of the identity and are its
+/// [`Module::settings`]: `lazy`, `without_health_check`, `connect_within`, `retries`, `backoff`,
+/// `migrate` and `migrate_within`. Two imports with equal options and equal settings are one
+/// module; with equal options and different settings, `wire()` refuses the second as
+/// [`WiringError::DifferingSettings`](ulo::WiringError::DifferingSettings). `migrate` compares the
+/// migrator's [`Migrations::identity`], a `static`'s address or a type, and the `.migrate(..)`
+/// call that set it, its file, line and column, for a migrator answering none.
 ///
-/// The module's type is `StoreModule<S>`, so `app.module::<StoreModule<S>>()` and
-/// `app.module_keyed::<StoreModule<S>, Q>()` find it, and a report prints it as `StoreModule<S>`,
-/// with ` @ Q` when keyed.
+/// The module's type is `StoreModule<S>`, so [`App::module::<StoreModule<S>>()`](ulo::App::module)
+/// and [`App::module_keyed::<StoreModule<S>, Q>()`](ulo::App::module_keyed) find it, and a report
+/// prints it as `StoreModule<S>`, with ` @ Q` when keyed.
 ///
 /// # Registration
 ///
@@ -74,8 +81,9 @@ pub struct StoreModule<S: Store> {
 }
 
 impl<S: Store> StoreModule<S> {
-    /// Reads the section at `path` as the store's options. A failure is recorded and reported by
-    /// `wire()` with every other problem.
+    /// Reads the section at the dotted `path` as the store's options, at once. A failure is
+    /// recorded and reported by `wire()` with every other problem. Every `Secret` leaf the read
+    /// meets, the URL among them, is registered for redaction at registration.
     pub fn from_config(config: &Config, path: &str) -> Self {
         StoreModule::new(Section::read(config, path))
     }
@@ -104,9 +112,10 @@ impl<S: Store> StoreModule<S> {
         }
     }
 
-    /// Leaves the store's check out. A module without a contribution can be loaded lazily; with one,
-    /// `load` refuses it with `LoadRefusal::Contribution`, at the cost here of a readiness that
-    /// cannot see the store.
+    /// Leaves the store's health check out, so readiness cannot see the store. A module loaded
+    /// after `connect` through [`AppHandle::load`](ulo::AppHandle::load) needs this: `load` refuses
+    /// a module that contributes to a collection, as
+    /// [`LoadRefusal::Contribution`](ulo::LoadRefusal::Contribution).
     pub fn without_health_check(mut self) -> Self {
         self.health_check = false;
         self
@@ -154,8 +163,8 @@ impl<S: Store> StoreModule<S> {
     }
 
     /// Runs `migrations` in the module's `on_init`, after connecting, under the lock. Off unless
-    /// written. A failure is `MigrationFailed`. Refused at registration on a [`lazy`](Self::lazy)
-    /// module, as [`LazyWithMigrations`].
+    /// written. A failure fails `connect` with [`MigrationFailed`](crate::MigrationFailed). Refused
+    /// at registration on a [`lazy`](Self::lazy) module, as [`LazyWithMigrations`].
     ///
     /// Two waits, each with its own bound. The wait for the lock is bounded by
     /// [`connect_within`](Self::connect_within) from the moment it is requested, and running out is

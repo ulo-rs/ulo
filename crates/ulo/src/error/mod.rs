@@ -1,10 +1,15 @@
-//! Every public error type (§10.2). Each is `#[non_exhaustive]`, the structs included: code
-//! outside the core reads these types and builds none of them. `Redacted` carries no attribute;
-//! its private fields close it the same way.
+//! The core's public error types, re-exported at the crate root. Code outside the core reads them
+//! and builds almost none: the few an integration or a transport writes, `Permanent`,
+//! `EndStream`, `PrepareError`, `PrepareEntry` and `Unreached`, have constructors or a unit
+//! value, and the rest are closed by `#[non_exhaustive]` or private fields, `LookupKind` aside.
 //!
 //! The outcomes a caller propagates out of `main`, `StartupError`, `LoadError`, `ShutdownError`
 //! and `WiringErrors`, write their `Display` text under `Debug` too, so `main` returning
 //! `Box<dyn Error>` prints the report rather than the structure.
+//!
+//! Each type a function returns as its `Err` stays under 128 bytes, where clippy's
+//! `result_large_err` fires on every function returning it; the `const` assertion beside each
+//! holds the size. `ConnectError` travels boxed and carries none.
 
 pub(crate) mod configure;
 pub(crate) mod wiring;
@@ -27,22 +32,64 @@ use crate::type_name::{TypeName, short_type_name};
 pub use configure::{ConfigureError, ConfigureErrors, PrepareEntry, PrepareError, Unreached};
 pub use wiring::WiringErrors;
 
+/// Why an application did not start: what [`App`](crate::App)'s startup phases fail with,
+/// `wire` as [`Wiring`](Self::Wiring), `connect` as [`Connect`](Self::Connect), and `listen` as
+/// [`Configure`](Self::Configure) or [`Bind`](Self::Bind).
+///
+/// `Display` writes the whole report, and `Debug` writes the same text, so `main` returning
+/// `Box<dyn Error>` prints it. [`is_permanent`] tells a start that retrying cannot mend from one
+/// it might, and [`is_panic`] finds a panic under it.
+///
+/// ```
+/// use ulo::{StartupError, is_permanent};
+///
+/// /// The exit status a supervisor reads: `EX_CONFIG` when a restart cannot help, `EX_TEMPFAIL`
+/// /// when it might.
+/// fn exit_status(error: &StartupError) -> i32 {
+///     match error {
+///         StartupError::Wiring(report) => {
+///             eprintln!("{} wiring errors", report.len());
+///             78
+///         }
+///         other if is_permanent(other) => 78,
+///         _ => 75,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 pub enum StartupError {
-    /// Everything from `wire()`.
+    /// Every problem `wire()` found in the module graph, one entry each. A wiring failure is
+    /// always permanent: the graph is fixed by the code.
     Wiring(WiringErrors),
-    /// `error` ended the connect walk; `teardown` holds what the destroy hooks run for what had
-    /// initialized recorded (§9.2), empty when they recorded nothing. A pattern binds `error` and
-    /// matches `*error`: stable Rust has no pattern through a `Box`.
+    /// `connect()` failed: a construction, a readiness check, or an `OnModuleInit` or
+    /// `OnApplicationBootstrap` hook. The `OnModuleDestroy` hooks then ran for every binding and
+    /// module that had initialized, in reverse startup order, all under `shutdown_timeout`.
+    ///
+    /// A pattern binds `error` and matches `*error`: stable Rust has no pattern through a `Box`.
     #[non_exhaustive]
-    Connect { error: Box<ConnectError>, teardown: Vec<ShutdownFailure> },
-    /// Every failure a server's `prepare` reported, collected across every server before any
-    /// binds, so a configuration error is always reported before a port conflict.
+    Connect {
+        /// The failure that ended the connect walk.
+        error: Box<ConnectError>,
+        /// Each failure the destroy hooks recorded while undoing what had initialized, in the order
+        /// they ran; empty when none failed.
+        teardown: Vec<ShutdownFailure>,
+    },
+    /// `listen()` refused before binding anything: every failure a server's `prepare` reported,
+    /// collected across every queued server, and an entry for each controller no queued server
+    /// serves. Nothing binds while any entry stands, so a configuration error is always reported
+    /// before a port conflict.
     Configure(ConfigureErrors),
-    /// A transport's own error, or the core's `RuntimeMissing`. The one type name it prints,
-    /// `transport`, has nothing to collide with and prints short.
+    /// A server's `bind` in `listen()` failed, such as a port already taken, or the app queued a
+    /// server and has no `Runtime`. The servers already bound are closed before `listen()` returns.
     #[non_exhaustive]
-    Bind { transport: TypeName, source: Redacted },
+    Bind {
+        /// The failing server's transport marker type, such as `ulo_http::Http`. It is the one type
+        /// name the report prints, so it prints short.
+        transport: TypeName,
+        /// The transport's error, redacted, or the core's [`RuntimeMissing`]:
+        /// `source.downcast_ref::<RuntimeMissing>()` tells the two apart.
+        source: Redacted,
+    },
 }
 
 const _: () = assert!(size_of::<StartupError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -91,16 +138,18 @@ impl From<ConfigureErrors> for StartupError {
     }
 }
 
-/// `listen()`'s refusal of an app that binds a transport with no `Runtime` (§9.5), stored in
-/// `StartupError::Bind`'s `source` like a transport's error;
-/// `source.downcast_ref::<RuntimeMissing>()` tells it from a port already taken.
+/// The refusal of a transport on an app with no `Runtime`: `listen()` stores it in
+/// [`StartupError::Bind`]'s `source` like a transport's error, where
+/// `source.downcast_ref::<RuntimeMissing>()` tells it from a port already taken, and
+/// [`AppHandle::mounted`](crate::AppHandle::mounted) answers it directly.
 ///
 /// Every transport spawns its connections and calls on the app's runtime and times them on its
 /// clock, so an app given `.timer(..)` alone is refused too; one that binds no transport, a job
-/// or a CLI command, needs only the clock.
+/// or a CLI command, needs only the clock. [`is_permanent`] reads it as permanent.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct RuntimeMissing {
+    /// The transport refused: from `listen()`, the first server queued; from `mounted`, its `T`.
     pub transport: TypeName,
 }
 
@@ -138,23 +187,51 @@ impl fmt::Display for PreparePanicked {
 
 impl Error for PreparePanicked {}
 
-/// A failure in the connect phase, in the `error` field of `StartupError::Connect` from `connect`
-/// and of `LoadError::Connect` from `load`.
+/// The failure that ended a connect walk: the `error` of [`StartupError::Connect`] from
+/// `App::connect`, and of [`LoadError::Connect`] from `AppHandle::load`. The walk stops at the
+/// first failure, so there is one.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ConnectError {
+    /// A singleton's construction failed, panicked or timed out. A constructor's failed read of a
+    /// dependency whose own construction failed names that dependency, the deepest one built.
     #[non_exhaustive]
-    Construct { key: KeyName, module: ModuleName, reason: FailureReason },
-    /// How the last attempt ended, `TimedOut { limit: Item }` for the whole check, or `Errored`
-    /// holding a `Permanent` [`RuntimeShutDown`](crate::RuntimeShutDown) for a backoff or a bound
-    /// the runtime refused (§9.3).
-    ///
-    /// `module` is the module the checked binding belongs to, so two keyed modules of one type
-    /// that bind one key (`StoreModule<Sqlite> @ Primary` and `@ Replica`) read apart.
+    Construct {
+        /// The binding whose construction failed.
+        key: KeyName,
+        /// The module that registers it.
+        module: ModuleName,
+        /// How the construction ended.
+        reason: FailureReason,
+    },
+    /// A binding's readiness check (`.ready(..)` on its handle) failed after its retries.
     #[non_exhaustive]
-    Readiness { key: KeyName, module: ModuleName, attempts: u32, reason: FailureReason },
+    Readiness {
+        /// The checked binding.
+        key: KeyName,
+        /// The module the checked binding belongs to, so two keyed modules of one type that bind
+        /// one key (`StoreModule<Sqlite> @ Primary` and `@ Replica`) read apart.
+        module: ModuleName,
+        /// How many attempts started, the last one included.
+        attempts: u32,
+        /// How the last attempt ended; `TimedOut { limit: Item }` when the bound on the whole check
+        /// expired; `Errored` holding a `Permanent` [`RuntimeShutDown`](crate::RuntimeShutDown)
+        /// when the runtime refused a backoff or a bound. An attempt that panics, or whose error
+        /// carries a [`Permanent`], ends the check at once with no further attempt.
+        reason: FailureReason,
+    },
+    /// An `OnModuleInit` or `OnApplicationBootstrap` hook failed, panicked or timed out. The walk
+    /// stops there: no later init hook runs, and no bootstrap hook after a failed init hook.
     #[non_exhaustive]
-    Hook { hook: HookKind, key: KeyName, reason: FailureReason },
+    Hook {
+        /// Which hook failed.
+        hook: HookKind,
+        /// The binding the hook belongs to, or, for a module's own hook, the module's type and
+        /// qualifier written as a key.
+        key: KeyName,
+        /// How the hook ended.
+        reason: FailureReason,
+    },
 }
 
 /// The connect failure, then each failure its teardown recorded: a `ShutdownFailure::Hook` of
@@ -198,12 +275,17 @@ impl Error for ConnectError {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum FailureReason {
-    /// The payload, converted to a message.
+    /// Panicked: the payload, converted to a message and redacted.
     Panicked(Redacted),
-    /// `after` is the configured duration of the limit that fired.
+    /// Ran past its bound and was dropped mid-run.
     #[non_exhaustive]
-    TimedOut { after: Duration, limit: Limit },
-    /// Never started: `shutdown_timeout` had expired (§9.5); shutdown hooks only.
+    TimedOut {
+        /// The configured duration of the limit that fired.
+        after: Duration,
+        /// Which limit fired.
+        limit: Limit,
+    },
+    /// Never started: `shutdown_timeout` had expired. Shutdown hooks only.
     Skipped,
     /// Returned `Err`: a construction, an init or bootstrap hook, the last attempt of a
     /// readiness check, or a transport's `close`. Also a bound the `Timer` refused, its runtime
@@ -232,45 +314,55 @@ impl fmt::Display for FailureReason {
     }
 }
 
-/// Which limit a `TimedOut` hit.
+/// Which limit a [`FailureReason::TimedOut`] hit. `Display` on the reason names it.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
-    /// An explicit bound on the whole item: a trait const's `After(..)`, or `.timeout(..)` on a
-    /// binding handle (§3.9).
+    /// An explicit bound on the whole item: a trait const's `After(..)`, such as
+    /// `CONSTRUCT_TIMEOUT`, or `.timeout(..)` on a binding handle.
     Item,
-    /// An explicit `.attempt_timeout(..)` on a readiness check (§9.3).
+    /// An explicit `.attempt_timeout(..)` on a readiness check.
     Attempt,
     /// The app default for this kind of item: `hook_timeout` for a hook and for a transport's
     /// `close` when no cap is set, `construct_timeout` for a construction and for one attempt of
     /// a readiness check.
     Default,
-    /// `shutdown_timeout` cutting a hook or a transport's `close` mid-run (§9.5).
+    /// `shutdown_timeout` cutting a hook or a transport's `close` mid-run.
     ShutdownCap,
 }
 
-/// The outcome of a shutdown, received by `serve` and by every `close` caller (§9.5).
+/// The outcome of a shutdown that finished with no failure, answered by `App::serve` and by every
+/// `close` caller. One shutdown runs per app, and every caller receives the same outcome.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Shutdown {
-    /// The trigger that won.
+    /// The trigger that started the shutdown: the signal `serve` was given, the first `close`
+    /// call's, or the one a transport's `serve` ending raised. A later trigger is ignored.
     pub signal: Signal,
-    /// Executions still alive at the drain's end: `drain_timeout`, or the earlier
-    /// `shutdown_timeout` expiry.
+    /// Executions still alive at the drain's end, which `drain_timeout` sets unless
+    /// `shutdown_timeout` expires first; their cancellation fired and they were abandoned.
     pub abandoned: usize,
-    /// Terminal executions refused or abandoned (§9.5).
+    /// Terminal executions, the cleanups a transport opens during the drain with
+    /// `Execution::open_terminal`, refused once the drain had ended or abandoned at its end.
     pub terminal_skipped: usize,
 }
 
-/// One outcome, several receivers; the failures sit behind the `Arc`.
+/// A shutdown that recorded at least one failure: a hook, a transport's `close` or `serve`, or
+/// the app dropped before its servers closed. The `Err` of `App::serve` and of every `close`
+/// call; each receiver gets a clone, the failures shared behind the `Arc`.
 ///
-/// `Display` applies the wiring report's naming rule across every failure: two different types
-/// printing alike anywhere in the report, a key's type or qualifier or a transport, print with
-/// their full paths. A [`ShutdownFailure`] displayed on its own applies it to its own names.
+/// `Display` writes the signal, each failure, and the abandoned counts. It applies the wiring
+/// report's naming rule across every failure: two different types printing alike anywhere in the
+/// report, a key's type or qualifier or a transport, print with their full paths. A
+/// [`ShutdownFailure`] displayed on its own applies the rule to its own names. `Debug` writes the
+/// same text.
 #[non_exhaustive]
 #[derive(Clone)]
 pub struct ShutdownError {
+    /// The outcome, as [`Shutdown`] reports a shutdown with no failure.
     pub report: Shutdown,
+    /// Every failure, in the order the shutdown's steps recorded them; a serve end that started
+    /// the shutdown comes first.
     pub failures: Arc<[ShutdownFailure]>,
 }
 
@@ -307,29 +399,50 @@ impl fmt::Debug for ShutdownError {
 
 impl Error for ShutdownError {}
 
+/// One failure a shutdown recorded, in [`ShutdownError::failures`], or in the `teardown` of a
+/// failed connect.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum ShutdownFailure {
-    /// `Errored` only for a closure hook whose dependency read failed: the shutdown hook traits and
-    /// closures return `()`.
+    /// A shutdown hook, `OnModuleDestroy`, `BeforeApplicationShutdown` or
+    /// `OnApplicationShutdown`, panicked, timed out or was skipped.
     #[non_exhaustive]
-    Hook { hook: HookKind, key: KeyName, reason: Box<FailureReason> },
-    /// `Errored` for the transport's own error, `Panicked` for a panic in its `close`, and
-    /// `TimedOut` for a `close` exceeding its bound (§9.5): `limit: ShutdownCap` with the cap's
-    /// duration when the cap bounded it, `limit: Default` with `hook_timeout` otherwise. A bound
-    /// the `Timer` refused is `Errored` holding a `Permanent` `RuntimeShutDown`. Never `Skipped`:
-    /// every `close` starts.
+    Hook {
+        /// Which hook.
+        hook: HookKind,
+        /// The binding the hook belongs to, or, for a module's own hook, the module's type and
+        /// qualifier written as a key.
+        key: KeyName,
+        /// How it ended. `Errored` only for a closure hook whose dependency read failed: the
+        /// shutdown hook traits and closures return `()`.
+        reason: Box<FailureReason>,
+    },
+    /// A transport's `close` failed.
     #[non_exhaustive]
-    Close { transport: TypeName, reason: FailureReason },
+    Close {
+        /// The transport's marker type.
+        transport: TypeName,
+        /// `Errored` for the transport's own error, `Panicked` for a panic in its `close`, and
+        /// `TimedOut` for a `close` exceeding its bound: `limit: ShutdownCap` with the cap's
+        /// duration when `shutdown_timeout` bounded it, `limit: Default` with `hook_timeout`
+        /// otherwise. A bound the `Timer` refused is `Errored` holding a `Permanent`
+        /// `RuntimeShutDown`. Never `Skipped`: every `close` starts.
+        reason: FailureReason,
+    },
     /// The `App` value dropped before its shutdown's close step ended, with no `close` holding a
     /// claim on the servers, and the drop released them without their `close`. The `close`
     /// answering it ran none of the shutdown's steps: no hook runs once the app has dropped this
     /// way, and the report counts no execution.
     Dropped,
     /// The transport's `serve` ended before any other trigger arrived, and that end started this
-    /// shutdown (§9.5). It is the first failure listed; the steps that follow add theirs.
+    /// shutdown. It is the first failure listed; the steps that follow add theirs.
     #[non_exhaustive]
-    Serve { transport: TypeName, end: ServeEnd },
+    Serve {
+        /// The transport's marker type.
+        transport: TypeName,
+        /// How its `serve` ended.
+        end: ServeEnd,
+    },
 }
 
 const _: () = assert!(size_of::<ShutdownFailure>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -387,8 +500,10 @@ impl fmt::Display for ShutdownFailure {
     }
 }
 
-/// `execute` and `Execution::open` from Draining on; `load` carries it in `LoadError::Closed`
-/// from Stopping on (§9.5). Constructed by the core alone.
+/// The refusal of new work by an application that is shutting down. `execute` and
+/// `Execution::open` answer it once the drain has begun; `Execution::open_terminal` once the drain
+/// has ended; `load` carries it in [`LoadError::Closed`] from the shutdown's first step on, while
+/// the before-shutdown hooks run. Constructed by the core alone.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Closed;
@@ -409,16 +524,29 @@ impl fmt::Display for Closed {
 
 impl Error for Closed {}
 
-/// Why `load` did not return a `ModuleRef` (§8.6).
+/// Why `AppHandle::load` did not return a `ModuleRef` for a module loaded after startup. A load
+/// that fails leaves the app as it found it: a later load of the same module wires again from the
+/// start. `Display` writes the report and `Debug` the same text.
 #[non_exhaustive]
 pub enum LoadError {
+    /// The app's shutdown has begun.
     Closed(Closed),
-    /// The module wired against the frozen graph, every error collected.
+    /// Wiring the module against the running app's graph failed, every error collected. Also a
+    /// second load of a module already loaded whose settings differ
+    /// ([`WiringError::DifferingSettings`](crate::WiringError::DifferingSettings)), or of a `#[module(identity = type)]` module with
+    /// fields ([`WiringError::RegisteredTwice`](crate::WiringError::RegisteredTwice)).
     Wiring(WiringErrors),
-    /// A construction, readiness check or init hook of the module failed, `teardown` holding what
-    /// the destroy hooks run for what it had initialized recorded, as on `StartupError::Connect`.
+    /// A construction, readiness check or init hook of the module failed. The destroy hooks ran
+    /// for what it had initialized, as on [`StartupError::Connect`], and the singletons it built
+    /// were dropped.
     #[non_exhaustive]
-    Connect { error: Box<ConnectError>, teardown: Vec<ShutdownFailure> },
+    Connect {
+        /// The failure that ended the module's connect walk.
+        error: Box<ConnectError>,
+        /// Each failure the destroy hooks recorded; empty when none failed.
+        teardown: Vec<ShutdownFailure>,
+    },
+    /// The module brings something the running graph cannot take.
     Refused(LoadRefusal),
 }
 
@@ -452,22 +580,53 @@ impl Error for LoadError {
     }
 }
 
-/// What a lazily loaded module may not bring, because the graph has been handed out (§8.6).
+/// What a module loaded after startup may not bring, because the running graph has been handed
+/// out: transports have bound their routes and read their metadata, and bindings may already have
+/// read every collection. Each variant names the module, the loaded one or one it imports, that
+/// brings it.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum LoadRefusal {
+    /// The module declares controllers, and routes are already bound.
     #[non_exhaustive]
-    Controllers { module: ModuleName },
+    Controllers {
+        /// The module declaring them.
+        module: ModuleName,
+    },
+    /// The module writes module metadata (`m.meta::<K>()`), such as middleware, which transports
+    /// read when they bind.
     #[non_exhaustive]
-    Middleware { module: ModuleName },
-    /// To a collection the module does not introduce.
+    Middleware {
+        /// The module writing it.
+        module: ModuleName,
+    },
+    /// A contribution to a collection the running graph already holds or reads, through a
+    /// binding, a hook, a readiness check, a handler or a transport's role collection; a
+    /// collection the loaded modules introduce is accepted.
     #[non_exhaustive]
-    Contribution { module: ModuleName, key: KeyName },
+    Contribution {
+        /// The contributing module.
+        module: ModuleName,
+        /// The collection's key.
+        key: KeyName,
+    },
+    /// A global export: the set of global exports is fixed when the app wires.
     #[non_exhaustive]
-    GlobalExport { module: ModuleName, key: KeyName },
-    /// Inputs belong to transports; the per-handler check ran at wiring time (§6.4).
+    GlobalExport {
+        /// The exporting module.
+        module: ModuleName,
+        /// The exported key.
+        key: KeyName,
+    },
+    /// An execution input: inputs belong to transports, and each handler's input check ran when
+    /// the app wired.
     #[non_exhaustive]
-    Input { module: ModuleName, key: KeyName },
+    Input {
+        /// The declaring module.
+        module: ModuleName,
+        /// The input's key.
+        key: KeyName,
+    },
 }
 
 const _: () = assert!(size_of::<LoadRefusal>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -497,50 +656,112 @@ impl fmt::Display for LoadRefusal {
     }
 }
 
+/// Why a lookup at run time found no value: `get` on an app, a `ModuleRef` or an execution,
+/// `Resolver::by_key`, `app.module::<M>()`, and a constructor's own reads, which a
+/// [`ConstructError`] carries.
+///
+/// `wire()` checks every declared injection point before anything runs, so most of these reach
+/// code that looks a key up by hand: through a `ModuleRef`, an `ExecutionRef`, or an erased
+/// [`Key`](crate::Key). An `Option<Dep<T>>` read answers `None` for `NotFound` and propagates
+/// every other variant.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum LookupError {
-    /// A binding, an extension, an input or a module.
+    /// Nothing answers the key: a binding the module cannot see, an extension or an input the
+    /// execution does not hold, or a module the app does not register.
     #[non_exhaustive]
-    NotFound { key: KeyName, kind: LookupKind },
-    /// A singleton the connect walk has not built yet (§8.5).
+    NotFound {
+        /// The key looked up.
+        key: KeyName,
+        /// What was looked for.
+        kind: LookupKind,
+    },
+    /// A singleton the connect walk has not built yet, read while `connect` runs.
     #[non_exhaustive]
-    NotReady { key: KeyName },
+    NotReady {
+        /// The singleton.
+        key: KeyName,
+    },
     /// An erased `Key` asked for a `T` it does not hold.
     #[non_exhaustive]
-    WrongType { key: KeyName, requested: &'static str },
-    /// Single read as collection, or the reverse.
+    WrongType {
+        /// The key looked up.
+        key: KeyName,
+        /// The full `type_name` of the `T` asked for.
+        requested: &'static str,
+    },
+    /// A single binding read as a collection, or a collection read as a single binding.
     #[non_exhaustive]
-    WrongKind { key: KeyName, expected: BindingKind, found: BindingKind },
+    WrongKind {
+        /// The key looked up.
+        key: KeyName,
+        /// The kind the read asked for.
+        expected: BindingKind,
+        /// The kind the key is bound as.
+        found: BindingKind,
+    },
+    /// A per-execution binding, an extension or an input read where no execution is open, such
+    /// as through `App::get` or a `ModuleRef` that carries no execution, one not read inside an execution.
     #[non_exhaustive]
-    ExecutionRequired { key: KeyName },
-    /// A read through an execution that has ended, its `Execution` dropped (§3.8): from a
-    /// subtask's `ExecutionRef`, or from a build that began before the end.
+    ExecutionRequired {
+        /// The key looked up.
+        key: KeyName,
+    },
+    /// A read through an execution that has ended, its `Execution` dropped: from a subtask's
+    /// `ExecutionRef`, or from a build that began before the end.
     #[non_exhaustive]
-    ExecutionEnded { key: KeyName },
-    /// A runtime lookup of a key two visible exports answer (§8.2): `ModuleRef::get`, `get` in
-    /// an execution opened on a module other than the root, or `by_key`. `sources` are the
-    /// exporting modules. `Option<S>` propagates it.
+    ExecutionEnded {
+        /// The key looked up.
+        key: KeyName,
+    },
+    /// A runtime lookup of a key two visible exports answer: `ModuleRef::get`, `get` in an
+    /// execution opened on a module other than the root, or `by_key`. `Option<S>` propagates it.
     #[non_exhaustive]
-    Ambiguous { key: KeyName, sources: Vec<ModuleName> },
-    /// `app.module::<M>()` over several instances of `M` (§8.5); `module` is `M`'s type name.
+    Ambiguous {
+        /// The key looked up.
+        key: KeyName,
+        /// The exporting modules.
+        sources: Vec<ModuleName>,
+    },
+    /// `app.module::<M>()` over several instances of `M`, keyed or configured apart; name one
+    /// with `module_keyed::<M, Q>()` or `module_of(&config)`.
     #[non_exhaustive]
-    AmbiguousModule { module: &'static str, candidates: Vec<ModuleName> },
-    /// A build inside a call failed, panicked or timed out (§3.4). A pattern binds `reason` and
+    AmbiguousModule {
+        /// `M`'s full type name.
+        module: &'static str,
+        /// Every registered instance of `M`.
+        candidates: Vec<ModuleName>,
+    },
+    /// A construction the lookup ran, of the key or of a binding it reads, failed, panicked or
+    /// timed out. A failed execution-scoped build is cached for its execution: every reader in it
+    /// receives this failure, each sharing one original error. A pattern binds `reason` and
     /// matches `*reason`: stable Rust has no pattern through a `Box`.
     #[non_exhaustive]
-    Construct { key: KeyName, reason: Box<FailureReason> },
-    /// A singleton lookup from Destroying on (§9.5).
+    Construct {
+        /// The binding whose build failed.
+        key: KeyName,
+        /// How it ended.
+        reason: Box<FailureReason>,
+    },
+    /// A singleton looked up once the shutdown has begun destroying singletons.
     #[non_exhaustive]
-    Closed { key: KeyName },
-    /// A read of the execution-scoped or transient binding `key` while `key` is itself being built
-    /// further up the same reads, reached through a `ModuleRef` or an `ExecutionRef` read at
-    /// construction, which `wire()` cannot follow (§8.5). `reader` is the construction that read it,
-    /// boxed so a lookup's error stays the size of its other variants. Without the refusal an
-    /// execution-scoped `key` would wait on its own build and a transient one would recurse until
-    /// the stack ran out.
+    Closed {
+        /// The singleton.
+        key: KeyName,
+    },
+    /// A read of the execution-scoped or transient binding `key` while `key` is itself being
+    /// built further up the same reads, reached through a `ModuleRef` or an `ExecutionRef` read
+    /// at construction, which `wire()` cannot follow. Without the refusal an execution-scoped
+    /// `key` would wait on its own build and a transient one would recurse until the stack ran
+    /// out.
     #[non_exhaustive]
-    Reentrant { key: KeyName, reader: Box<KeyName> },
+    Reentrant {
+        /// The binding read during its own construction.
+        key: KeyName,
+        /// The construction that read it, boxed so a lookup's error stays the size of its other
+        /// variants.
+        reader: Box<KeyName>,
+    },
 }
 
 const _: () = assert!(size_of::<LookupError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -587,7 +808,8 @@ impl Error for LookupError {}
 
 impl LookupError {
     /// The same error with every outside original behind a shared pointer, so
-    /// [`share`](Self::share) can hand a copy to each reader of one cached failure (§3.8).
+    /// [`share`](Self::share) can hand a copy to each reader of one cached failure: an execution
+    /// caches a failed execution-scoped build, and every reader of it receives the error.
     pub(crate) fn into_shared(self) -> LookupError {
         match self {
             LookupError::Construct { key, reason } => LookupError::Construct { key, reason: Box::new(reason.into_shared()) },
@@ -665,21 +887,26 @@ fn kind_text(kind: BindingKind) -> &'static str {
     }
 }
 
-/// What a `LookupError::NotFound` did not find.
+/// What a [`LookupError::NotFound`] did not find.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LookupKind {
+    /// A binding visible from the module the lookup ran in.
     Binding,
+    /// An extension (`Ext<T>`) the execution was not given.
     Extension,
+    /// An execution input the transport did not seed in this execution.
     Input,
     /// `app.module::<M>()` with no module of type `M` registered.
     Module,
 }
 
-/// A guard's `Ok(false)`, as the error handlers see it (§7). Unclaimed, the transport renders
-/// its forbidden status.
+/// A guard's `Ok(false)`, as the error handlers see it: [`dispatch`](crate::dispatch) offers it
+/// to the handler's error handlers as the call's error. Unclaimed, the transport renders its
+/// forbidden status.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
 pub struct GuardRejected {
+    /// The refusing guard's full `type_name`, which `Display` prints as it is.
     pub guard: &'static str,
 }
 
@@ -699,11 +926,14 @@ impl fmt::Display for GuardRejected {
 
 impl Error for GuardRejected {}
 
-/// A panic in the pipeline, caught by `dispatch` and offered to the error handlers as the
-/// call's error (§7). Unclaimed, the transport renders its internal-error status.
+/// A panic in the pipeline, caught by [`dispatch`](crate::dispatch) and offered to the error
+/// handlers as the call's error. Unclaimed, the transport renders its internal-error status.
+/// [`is_panic`] recognises it, and a panic in a build the call ran, which arrives as
+/// [`LookupError::Construct`] instead.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct PanicRecovered {
+    /// The stage that panicked.
     pub stage: DispatchStage,
     /// The payload, converted to a message.
     pub message: Redacted,
@@ -725,13 +955,17 @@ impl fmt::Display for PanicRecovered {
 
 impl Error for PanicRecovered {}
 
-/// Which stage of `dispatch` panicked.
+/// Which stage of a call panicked, on [`PanicRecovered::stage`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DispatchStage {
+    /// A guard, while it was built or in `can_activate`.
     Guard,
+    /// An interceptor, while it was built or while it ran.
     Interceptor,
+    /// The handler.
     Handler,
+    /// An error handler. Its panic is offered to the error handlers after it.
     ErrorHandler,
     /// A transport's pre-dispatch stage: a middleware or a tower layer, caught by the transport
     /// through [`AppHandle::catch_panic`](crate::AppHandle::catch_panic).
@@ -750,8 +984,11 @@ impl fmt::Display for DispatchStage {
     }
 }
 
-/// The sentinel an error handler returns on the late path to end a stream cleanly, as if it had
-/// returned `None` (transports DESIGN §2.3, X7). Anywhere else it is an ordinary error.
+/// The error an error handler returns, as `Err(EndStream.into())`, to end a streaming reply
+/// cleanly after an item failed, as if the stream had returned `None`. It is read on the late path
+/// alone, [`dispatch_late`](crate::dispatch_late), which runs once the reply has begun streaming;
+/// anywhere else it is an ordinary error. A handler written for both paths tells them apart with
+/// `cx.exec().is_late()`.
 ///
 /// An `Ok` from a handler on the late path is ignored rather than read as a clean end: an `Ok`
 /// written for the pre-stream case is a failure rendering, and ending the stream cleanly on it
@@ -778,14 +1015,33 @@ impl Error for EndStream {}
 /// `StartupError`, so `main` can tell a start that retrying cannot mend from one it might.
 ///
 /// An integration wraps its own error, `Err(Permanent::new(e).into())`, wherever it returns a
-/// `BoxError`. `Display` and `source()` are the wrapped error's, so the report reads as the error
-/// itself; the marker adds no text.
+/// `BoxError`. `Display` is the wrapped error's, so the report reads as the error itself; the
+/// marker adds no text. `source()` is the wrapped error, so a reporter that prints every link of
+/// the chain prints the text twice; the core's own reports skip the
+/// repeat.
+///
+/// ```
+/// use ulo::{BoxError, Permanent};
+///
+/// fn open(url: &str) -> Result<(), BoxError> {
+///     if !url.starts_with("postgres://") {
+///         // A restart reads the same URL, so retrying cannot mend it.
+///         return Err(Permanent::new(format!("`{url}` is not a postgres URL")).into());
+///     }
+///     Ok(())
+/// }
+///
+/// let error = open("mysql://db").unwrap_err();
+/// assert!(error.is::<Permanent>());
+/// assert_eq!(error.to_string(), "`mysql://db` is not a postgres URL");
+/// ```
 #[non_exhaustive]
 pub struct Permanent(BoxError);
 
 const _: () = assert!(size_of::<Permanent>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl Permanent {
+    /// Marks `error` as permanent: a `String`, a `&str`, or any `Error + Send + Sync`.
     pub fn new(error: impl Into<BoxError>) -> Permanent {
         Permanent(error.into())
     }
@@ -803,7 +1059,9 @@ impl fmt::Display for Permanent {
     }
 }
 
-/// The wrapped error, so a reporter walking the chain reads its cause after the marker's text.
+/// The wrapped error, so a search by type down `source()` reaches it. A reporter printing every
+/// link prints its text twice, once as the marker's; the core's redaction skips a link whose text
+/// it already holds.
 impl Error for Permanent {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&*self.0)
@@ -815,8 +1073,9 @@ impl Error for Permanent {
 ///
 /// The wiring pass learns what a binding reads from the declaration alone, so an undeclared read
 /// escapes the missing-binding, cycle and scope checks. The first construction refuses it, in
-/// every build, as a `Permanent` failure: the declaration cannot mend itself on a retry.
-/// Generated `Construct` impls declare what they read.
+/// every build profile, as a [`Permanent`] failure: the declaration cannot mend itself on a retry.
+/// It arrives as the construction's error, a `ConnectError::Construct` at `connect` or a
+/// `LookupError::Construct` inside a call. Generated `Construct` impls declare what they read.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct UndeclaredRead {
@@ -995,28 +1254,43 @@ fn reason_permanent(reason: &FailureReason, depth: usize) -> bool {
     }
 }
 
-/// Whether `error` holds a panic the core caught, whichever shape it arrived in. Inside a call
-/// there are two: [`PanicRecovered`] from a guard, an interceptor, the handler or an error
-/// handler, and [`LookupError::Construct`] with `reason: Panicked` from a build the container
-/// ran for the call, an enhancer, the controller or one of their dependencies. An error handler
-/// that answers every panic alike tests this instead of matching both.
+/// Whether `error` holds a panic the core caught, whichever shape it arrived in. An error handler
+/// that answers every panic alike tests this instead of matching each shape.
 ///
-/// Also true for a `ConnectError` whose reason is `Panicked`, bare or as the `error` of
-/// `LoadError::Connect` or `StartupError::Connect`, their `teardown` not read, which is how a handler calling `load` meets a lazily loaded module's panic,
-/// and for a [`PreparePanicked`] in an entry of `StartupError::Configure` or of the
-/// [`ConfigureErrors`] it holds, which is how `listen()` reports a server's panicking `prepare`,
-/// and for a [`ShutdownError`] with a failure that holds one: a [`ServeEnd::Panicked`], which is
-/// how `serve()` reports a transport that panicked, a hook or `close` whose reason is `Panicked`,
-/// or a serve end, hook or `close` whose error holds a panic. A panic's own message, the
-/// [`Redacted`] a [`TaskEnd::Panicked`](crate::TaskEnd::Panicked) holds, is one too, so an error
-/// that keeps a task's panic as its `source()` is found: how a link answers a call whose
-/// connect task panicked.
+/// Inside a call a panic arrives as:
+/// - [`PanicRecovered`], from a guard, an interceptor, the handler or an error handler;
+/// - [`LookupError::Construct`] with `reason: Panicked`, from a build the container ran for the
+///   call: an enhancer, the controller or one of their dependencies.
 ///
-/// The panic is found under a constructor or a `try_` factory that returned a dependency's
-/// `LookupError` as its own `Err`, and down any error's `source()` chain, to 32 levels. Inside a
-/// [`Redacted`] the walk continues from [`Redacted::original`] down the original's own chain, as
-/// [`is_permanent`] reads a `Permanent`, so a panic a user's error type wrapped before it was
-/// redacted is found. The answer is a boolean: no text of the original reaches the caller.
+/// It is also found in:
+/// - a [`ConnectError`] whose reason is `Panicked`, bare or as the `error` of
+///   `LoadError::Connect` or `StartupError::Connect`, their `teardown` not read: how a handler
+///   calling `load` meets a lazily loaded module's panic;
+/// - a [`PreparePanicked`] in an entry of `StartupError::Configure` or of the
+///   [`ConfigureErrors`] it holds: how `listen()` reports a server's panicking `prepare`;
+/// - a [`ShutdownError`] with a failure that holds one: a [`ServeEnd::Panicked`], how `serve()`
+///   reports a transport that panicked, a hook or `close` whose reason is `Panicked`, or a serve
+///   end, hook or `close` whose error holds a panic;
+/// - a panic's own message, the [`Redacted`] a [`TaskEnd::Panicked`](crate::TaskEnd::Panicked)
+///   holds, so an error keeping a task's panic as its `source()` is found: how a link answers a
+///   call whose connect task panicked.
+///
+/// The walk follows a constructor or a `try_` factory that returned a dependency's `LookupError`
+/// as its own `Err`, and any error's `source()` chain, to 32 levels. Inside a [`Redacted`] it
+/// continues from [`Redacted::original`] down the original's own chain, as [`is_permanent`] reads
+/// a `Permanent`, so a panic a user's error type wrapped before it was redacted is found. The
+/// answer is a boolean: no text of the original reaches the caller.
+///
+/// ```
+/// use ulo::{BoxError, is_panic};
+///
+/// /// The HTTP status an error handler answers with when it claims `error`.
+/// fn status(error: &BoxError) -> u16 {
+///     if is_panic(error) { 500 } else { 400 }
+/// }
+///
+/// assert_eq!(status(&BoxError::from("bad input")), 400);
+/// ```
 pub fn is_panic(error: &BoxError) -> bool {
     panic_in(&**error, 0)
 }

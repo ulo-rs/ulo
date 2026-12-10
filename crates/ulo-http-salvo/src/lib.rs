@@ -1,5 +1,20 @@
-//! Runs a `ulo` application inside a salvo server (transports DESIGN §3.8): a native embedding,
-//! the adapter implementing `salvo::Handler`, nested under a path or as the catch-all.
+//! Runs a `ulo` application inside a salvo server: a native embedding, the adapter implementing
+//! `salvo::Handler`, nested under a path or as the catch-all.
+//!
+//! Build an [`Embedded`], keep its [`Handle`], bind the `Embedded` to the app, mount [`handler()`]
+//! as a router's goal, build the salvo server over a [`Closing`] acceptor, and serve both with
+//! [`run()`]. Every embedding setting is [`ulo_http::embed::Embedded`]'s: `nested_at`, `max_body`,
+//! `forward`, `on_miss`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-http-salvo = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! salvo = "0.92"
+//! ```
+//!
+//! No cargo features. salvo is built with `server`, `server-handle`, `http1` and `http2`.
 //!
 //! ```
 //! # use ulo::App;
@@ -26,13 +41,36 @@
 //! The rest of the server is configured as usual, `with_http_builder`, `http1_mut`, `http2_mut`
 //! and `fuse_factory` included.
 //!
-//! salvo hands its handler the full path, so the adapter is declared without `strips_prefix` and the
-//! app strips `.nested_at` itself; a request it receives outside the prefix is answered as the
-//! app's 404 and logged at `warn` once. What it declares: the peer address from
-//! `Request::remote_addr`; upgrades through `OnUpgrade` left in the extensions; no miss
-//! forwarding; host extensions copied from `Request::extensions`, a value a middleware put in the
-//! `Depot` crossing through a `forward` copy over [`SalvoRequest`]; no TLS info; streamed bodies; a
-//! dropped body observed at the disconnect.
+//! # Supported
+//!
+//! What the adapter declares in its [`EmbedLimits`], which
+//! `listen()` checks against the app:
+//!
+//! - The peer and local addresses, from `Request::remote_addr` and `Request::local_addr` where
+//!   they are socket addresses.
+//! - Per-request upgrades through hyper's `OnUpgrade`, which salvo leaves in the request's
+//!   extensions, so a WebSocket gateway can share the port.
+//! - Host extensions: `Request::extensions` reaches the app. A value a middleware put in the
+//!   `Depot` crosses through a `forward` copy over [`SalvoRequest`].
+//! - Streamed request and response bodies.
+//! - A call cancelled `Disconnected` when the peer closes an HTTP/1.1 connection or resets an
+//!   HTTP/2 stream before the response's head, and a dropped response body observed at the
+//!   disconnect.
+//! - A graceful stop that serves a request still arriving (the app answers it 503), sends HTTP/2
+//!   GOAWAY, and refuses connections arriving during the drain ([`Closing`]).
+//! - The app's response extensions, `Routing` included, in salvo's response extensions, where a
+//!   hoop after the handler reads them.
+//! - Built-in forward: `OriginalPath`, from `req.uri().path()`.
+//!
+//! # Not supported
+//!
+//! - `Miss::Forward`: a salvo goal handler answers every request it is handed.
+//! - TLS information: `ConnInfo::tls` is `None`.
+//! - Prefix stripping: salvo hands its handler the full path, so the app strips `.nested_at`
+//!   itself; a request it receives outside the prefix is answered as the app's 404 and logged at
+//!   `warn` once.
+//! - Closing an HTTP/1.0 keep-alive connection the app answers with `Connection: close` (see
+//!   below).
 //!
 //! salvo 0.92 builds hyper's response with `hyper::Response::new`, which leaves out the version
 //! the app's response carries, so hyper answers every HTTP/1.0 request as HTTP/1.1: an HTTP/1.0
@@ -40,10 +78,9 @@
 //! two `Host` lines, keeps its connection, hyper writing `keep-alive` in place of the `close`, and
 //! the next request on it is answered. The adapter has no way to close it: `Response::version_mut`
 //! sets a field `Response::into_hyper` does not read, and hyper replaces the `close` a response
-//! with no version carries. `tests/http10_refusal.rs` pins the limit.
-//!
-//! Built-in forwards: `OriginalPath`, from `req.uri().path()`. The app's response, `Routing`
-//! included, goes into salvo's response extensions, where a hoop after the handler reads it.
+//! with no version carries.
+
+#![warn(missing_docs)]
 
 mod handler;
 mod run;
@@ -53,7 +90,8 @@ use ulo_http::embed::{Embed, EmbedLimits, OriginalPath};
 pub use handler::{SalvoHandler, handler};
 pub use run::{Closing, run};
 
-/// The salvo host.
+/// The salvo host, as [`ulo_http::embed::Embed`] names it. Written through the aliases
+/// [`Embedded`] and [`Handle`] rather than by name.
 pub struct Salvo;
 
 impl Embed for Salvo {
@@ -75,14 +113,27 @@ impl Embed for Salvo {
 
 /// The salvo request as a `forward` copy reads it: the request and the `Depot` beside it, where
 /// salvo middleware conventionally stores what it learned.
+///
+/// ```
+/// # #[derive(Clone)]
+/// # struct User(String);
+/// let server = ulo_http_salvo::Embedded::new()
+///     .forward(|req: &ulo_http_salvo::SalvoRequest<'_>| req.depot.obtain::<User>().ok().cloned());
+/// # let _ = server;
+/// ```
 #[derive(Clone, Copy)]
 pub struct SalvoRequest<'r> {
+    /// salvo's request, as the handler received it.
     pub request: &'r salvo::Request,
+    /// The `Depot` the hoops before the handler wrote.
     pub depot: &'r salvo::Depot,
 }
 
-/// The embedding server for salvo, `ulo_http::embed::Embedded<Salvo>`.
+/// The embedding server for salvo, [`ulo_http::embed::Embedded`]`<Salvo>`: bound to the app like
+/// any server, and binding no socket. Its constructor registers the built-in `forward` of
+/// `OriginalPath`.
 pub type Embedded = ulo_http::embed::Embedded<Salvo>;
 
-/// Its handle, `ulo_http::embed::Handle<Salvo>`.
+/// Its handle, [`ulo_http::embed::Handle`]`<Salvo>`, from `Embedded::handle`: what [`handler()`] and
+/// [`Closing`] take and [`run()`] wires.
 pub type Handle = ulo_http::embed::Handle<Salvo>;

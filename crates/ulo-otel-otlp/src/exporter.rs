@@ -34,7 +34,19 @@ impl Default for Client {
 }
 
 /// OTLP over HTTP with protobuf, the exporter's default protocol. Endpoint and headers come from
-/// the [`OtelOptions`] it is built with.
+/// the [`OtelOptions`] it is built with; the client and the proxy from this value.
+///
+/// `build`, which `Otel::new` calls, refuses headers off the `key=value` grammar (naming the
+/// entry's position, never its text), a [`proxy`](Self::proxy) URL that is not a proxy URL, and a
+/// TLS configuration the client cannot build.
+///
+/// ```
+/// use ulo_otel_otlp::OtlpExporter;
+///
+/// // Straight to the collector, whatever `HTTPS_PROXY` says.
+/// let exporter = OtlpExporter::http().no_proxy();
+/// # let _ = exporter;
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct OtlpExporter {
     proxy: ProxyChoice,

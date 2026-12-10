@@ -1,4 +1,4 @@
-//! The backend SPI, written without macros (transports DESIGN §3.7). The `http` crate's types are
+//! The backend SPI, written without macros. The `http` crate's types are
 //! the common language; actix and rocket convert at their edge. A backend crate is conversion
 //! plus the drain mapping.
 
@@ -92,10 +92,12 @@ impl BackendLimits {
         self.upgrades.is_none()
     }
 
+    /// Declares the backend without `upgrades`, `reason` being what `prepare`'s refusal quotes.
     pub const fn without_upgrades(self, reason: &'static str) -> Self {
         BackendLimits { upgrades: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_upgrades`](Self::without_upgrades); `None` when the backend has it.
     pub const fn why_not_upgrades(&self) -> Option<&'static str> {
         self.upgrades
     }
@@ -105,10 +107,12 @@ impl BackendLimits {
         self.h2c.is_none()
     }
 
+    /// Declares the backend without `h2c`, `reason` being what `prepare`'s refusal quotes.
     pub const fn without_h2c(self, reason: &'static str) -> Self {
         BackendLimits { h2c: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_h2c`](Self::without_h2c); `None` when the backend has it.
     pub const fn why_not_h2c(&self) -> Option<&'static str> {
         self.h2c
     }
@@ -118,10 +122,12 @@ impl BackendLimits {
         self.inherited_sockets.is_none()
     }
 
+    /// Declares the backend without `inherited_sockets`, `reason` being what `prepare`'s refusal quotes.
     pub const fn without_inherited_sockets(self, reason: &'static str) -> Self {
         BackendLimits { inherited_sockets: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_inherited_sockets`](Self::without_inherited_sockets); `None` when the backend has it.
     pub const fn why_not_inherited_sockets(&self) -> Option<&'static str> {
         self.inherited_sockets
     }
@@ -131,10 +137,12 @@ impl BackendLimits {
         self.port_zero.is_none()
     }
 
+    /// Declares the backend without `port_zero`, `reason` being what `prepare`'s refusal quotes.
     pub const fn without_port_zero(self, reason: &'static str) -> Self {
         BackendLimits { port_zero: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_port_zero`](Self::without_port_zero); `None` when the backend has it.
     pub const fn why_not_port_zero(&self) -> Option<&'static str> {
         self.port_zero
     }
@@ -144,10 +152,12 @@ impl BackendLimits {
         self.tls.is_none()
     }
 
+    /// Declares the backend without `tls`, `reason` being what `prepare`'s refusal quotes.
     pub const fn without_tls(self, reason: &'static str) -> Self {
         BackendLimits { tls: Some(reason), ..self }
     }
 
+    /// The reason given to [`without_tls`](Self::without_tls); `None` when the backend has it.
     pub const fn why_not_tls(&self) -> Option<&'static str> {
         self.tls
     }

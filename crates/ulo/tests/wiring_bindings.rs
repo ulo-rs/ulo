@@ -1,10 +1,10 @@
-//! Section 10.1 step 2, the binding pass: duplicate singles, single/collection mixes, dangling
-//! aliases, `try_value` failures and duplicate readiness checks.
+//! The binding pass of `wire()`: duplicate singles, single/collection mixes, dangling aliases,
+//! `try_value` failures and duplicate readiness checks.
 //!
-//! Capabilities pinned: 10 (a second single and a single beside a collection are refused rather
-//! than replacing), 6 (an alias must point at something), 44 (reported by `wire()`), 45 (a failed
-//! value is a typed entry, not a panic), 42 (the entry's error is redacted, and a secret under
-//! four characters is matched against no message).
+//! Pinned here: a second single, and a single beside a collection, are refused rather than
+//! replacing; an alias must point at something; each is reported by `wire()`; a failed value is a
+//! typed entry, not a panic; and the entry's error is redacted, a secret under four characters
+//! being matched against no message.
 
 #[macro_use]
 mod common;

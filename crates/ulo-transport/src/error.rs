@@ -1,6 +1,5 @@
-//! One error model across transports (transports DESIGN §2.4): a domain error declares a
-//! transport-neutral [`ErrorKind`] through [`Classify`], becomes a [`CallError`], and each
-//! transport renders that canonically.
+//! One error model across transports: a domain error declares a transport-neutral [`ErrorKind`]
+//! through [`Classify`], becomes a [`CallError`], and each transport renders that canonically.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -13,17 +12,29 @@ use crate::details::Details;
 use crate::extract::ExtractError;
 use crate::reply::IntoReplyError;
 
-/// The transport-neutral kind of a failure, which each transport maps to its own status: HTTP
-/// status codes, gRPC canonical codes, the WebSocket and RPC envelope's `kind` string.
+/// The transport-neutral kind of a failure, which each transport maps to its own status: an HTTP
+/// status code, a gRPC canonical code, or the WebSocket and RPC envelope's `kind` string, which is
+/// [`as_str`](Self::as_str). Each variant names its HTTP status and gRPC code.
+///
+/// `#[non_exhaustive]`: a `match` outside this crate carries a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ErrorKind {
+    /// The request is malformed: HTTP 400, gRPC INVALID_ARGUMENT.
     BadRequest,
+    /// The caller has not shown who it is: HTTP 401, gRPC UNAUTHENTICATED. See
+    /// [`CallError::unauthorized`] for the `WWW-Authenticate` challenge.
     Unauthorized,
+    /// The caller is known and may not do this: HTTP 403, gRPC PERMISSION_DENIED.
     Forbidden,
+    /// What the call names does not exist: HTTP 404, gRPC NOT_FOUND.
     NotFound,
+    /// The call conflicts with the current state: HTTP 409, gRPC ABORTED.
     Conflict,
+    /// The request decoded and its content is refused, a validation failure among them: HTTP 422,
+    /// gRPC INVALID_ARGUMENT.
     Unprocessable,
+    /// The caller is over a rate or quota: HTTP 429, gRPC RESOURCE_EXHAUSTED.
     TooManyRequests,
     /// The call ran out of time: gRPC DEADLINE_EXCEEDED and HTTP 504 Gateway Timeout, the HTTP
     /// mapping `google.rpc.Code` documents for DEADLINE_EXCEEDED (`code.proto`). grpc-gateway
@@ -31,8 +42,13 @@ pub enum ErrorKind {
     /// corresponding to its code. HTTP's 408 Request Timeout is another case: the server gave up
     /// waiting for the client's request.
     Timeout,
+    /// The server cannot take the call now, shutting down or over a limit: HTTP 503, gRPC
+    /// UNAVAILABLE.
     Unavailable,
+    /// The server does not implement what the call asks for: HTTP 501, gRPC UNIMPLEMENTED.
     Unimplemented,
+    /// A fault in the server: HTTP 500, gRPC INTERNAL. The kind of every error
+    /// [`CallError::from_boxed`] does not recognise.
     Internal,
     /// The caller went away before the call completed: it reset the stream, closed the connection
     /// or cancelled the call while its request was read. gRPC's CANCELLED, which `statuscodes.md`
@@ -44,7 +60,16 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// The WebSocket and RPC envelope's `kind`: `"bad_request"`, `"not_found"`, ..
+    /// The WebSocket and RPC envelope's `kind`, and `Display`'s text: the variant in snake case,
+    /// `"bad_request"`, `"not_found"`, `"too_many_requests"`. The same words `#[classify(..)]`
+    /// takes.
+    ///
+    /// ```
+    /// use ulo_transport::ErrorKind;
+    ///
+    /// assert_eq!(ErrorKind::TooManyRequests.as_str(), "too_many_requests");
+    /// assert_eq!(ErrorKind::NotFound.to_string(), "not_found");
+    /// ```
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorKind::BadRequest => "bad_request",
@@ -96,14 +121,50 @@ impl<T: Error + Send + Sync + 'static> ErrorBounds for T {}
 /// A domain error that knows its transport-neutral kind.
 ///
 /// `#[derive(Classify)]` with `#[classify(not_found)]` on the type or on each variant writes the
-/// impl beside thiserror's `#[error(..)]`. Implementing it is what makes `?` work inside a
-/// function returning `Result<_, CallError>`: the blanket `impl<E: Classify> From<E> for
-/// CallError` converts the error and keeps it as the source.
+/// impl beside thiserror's `#[error(..)]`, implementing [`classify`](Self::classify) alone.
+/// Implementing it is what makes `?` work inside a function returning `Result<_, CallError>`: the
+/// blanket `impl<E: Classify> From<E> for CallError` builds the error from the three methods and
+/// keeps the original as its source.
 ///
-/// [`CallError`] never implements `Classify`, and must not: with that impl the blanket `From`
-/// would collide with std's `impl<T> From<T> for T` (E0119). That is why `CallError` carries an
-/// inherent [`kind`](CallError::kind) instead.
+/// Implement it by hand to override [`public_message`](Self::public_message) or
+/// [`details`](Self::details):
+///
+/// ```
+/// use std::borrow::Cow;
+/// use std::time::Duration;
+/// use ulo_transport::{CallError, Classify, Detail, Details, ErrorKind};
+///
+/// #[derive(Debug)]
+/// struct QuotaSpent { account: u64 }
+/// # impl std::fmt::Display for QuotaSpent {
+/// #     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "account {} spent its quota", self.account) }
+/// # }
+/// # impl std::error::Error for QuotaSpent {}
+///
+/// impl Classify for QuotaSpent {
+///     fn classify(&self) -> ErrorKind {
+///         ErrorKind::TooManyRequests
+///     }
+///
+///     fn public_message(&self) -> Cow<'_, str> {
+///         Cow::Borrowed("quota spent")
+///     }
+///
+///     fn details(&self) -> Details {
+///         Details::new().with(Detail::RetryAfter(Duration::from_secs(60)))
+///     }
+/// }
+///
+/// let error = CallError::from(QuotaSpent { account: 7 });
+/// assert_eq!((error.kind(), error.message()), (ErrorKind::TooManyRequests, "quota spent"));
+/// assert_eq!(error.details().retry_after(), Some(Duration::from_secs(60)));
+/// ```
+///
+/// [`CallError`] does not implement `Classify`: with that impl the blanket `From` would collide
+/// with std's `impl<T> From<T> for T`. `CallError` carries an inherent [`kind`](CallError::kind)
+/// instead.
 pub trait Classify: Error + Send + Sync + 'static {
+    /// The kind the error is rendered as on every transport.
     fn classify(&self) -> ErrorKind;
 
     /// What the caller may read. Defaults to the error's `Display`; override it for an error
@@ -112,6 +173,7 @@ pub trait Classify: Error + Send + Sync + 'static {
         self.to_string().into()
     }
 
+    /// The typed details the caller receives beside the message. None by default.
     fn details(&self) -> Details {
         Details::default()
     }
@@ -210,7 +272,7 @@ impl CallError {
     ///
     /// | Error | Kind |
     /// |---|---|
-    /// | `CallError`, bare or boxed by the reply probe | its own |
+    /// | `CallError` | its own |
     /// | `ExtractError` | its `Classify` kind: `BadRequest`, `Unprocessable`, `Cancelled` for a caller that went away; a `Dependency` as its lookup error maps |
     /// | `GuardRejected` | `Forbidden` |
     /// | `PanicRecovered`, and anything `ulo::is_panic` recognises | `Internal`, with a generic message |
@@ -219,9 +281,9 @@ impl CallError {
     /// | `IntoReplyError` | `Internal`, with the message withheld and the details its transport attached |
     /// | anything else | `Internal`, with the message withheld |
     ///
-    /// A named constructor rather than `From<BoxError>`: a recogniser that walks an error should
-    /// not run invisibly on every `?`. A passed deadline is not in the error: a transport tests
-    /// `exec.cancel_reason()` first and renders `Timeout` for `CancelReason::Deadline`.
+    /// There is no `From<BoxError>`, so the walk runs only where this is called and never on a
+    /// bare `?`. A passed deadline is not in the error: a transport tests `exec.cancel_reason()`
+    /// first and renders `Timeout` for `CancelReason::Deadline`.
     ///
     /// This names no transport's own error type, so a boxed `tonic::Status` or `ConnectRefused` is
     /// `Internal` here and its wire code is lost. A transport's renderer recognises its own types
@@ -251,6 +313,8 @@ impl CallError {
         CallError::from(err)
     }
 
+    /// The same error carrying `details`, replacing any it had. Every string in them is redacted
+    /// as it is sent, as [`new`](Self::new) describes.
     pub fn with_details(mut self, details: Details) -> Self {
         self.details = details;
         self
@@ -281,6 +345,7 @@ impl CallError {
         self
     }
 
+    /// The kind each transport renders the error as.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
@@ -292,8 +357,8 @@ impl CallError {
     }
 
     /// The message and the details as a transport sends them: each string through
-    /// `app.redact_text`, borrowed back when nothing in it was replaced. The one place every
-    /// transport's renderer reads the caller-facing text from.
+    /// `app.redact_text`, borrowed back when nothing in it was replaced. Every transport's
+    /// renderer reads the caller-facing text here.
     #[doc(hidden)]
     pub fn __sent<'e>(&'e self, app: &AppHandle) -> (Cow<'e, str>, Cow<'e, Details>) {
         let message = app.redact_text(&self.message);
@@ -302,7 +367,8 @@ impl CallError {
     }
 
     /// The same error with the message and the details [`__sent`](Self::__sent) gives, every
-    /// other field kept, the source among them; `self` unchanged when nothing was replaced.
+    /// other field kept, the source among them; `self` unchanged when nothing was replaced. Called
+    /// by the transports' renderers.
     #[doc(hidden)]
     pub fn __into_sent(self, app: &AppHandle) -> CallError {
         let replaced = match self.__sent(app) {
@@ -315,10 +381,13 @@ impl CallError {
         }
     }
 
+    /// The typed details, unredacted; a transport sends them redacted.
     pub fn details(&self) -> &Details {
         &self.details
     }
 
+    /// The `WWW-Authenticate` challenge [`unauthorized`](Self::unauthorized) set, `None` for any
+    /// other error. HTTP writes it on a 401; without one its server's default applies.
     pub fn challenge(&self) -> Option<&str> {
         self.challenge.as_deref()
     }
@@ -341,6 +410,8 @@ impl CallError {
         self
     }
 
+    /// The code [`__with_grpc_code`](Self::__with_grpc_code) stored, read by `ulo-grpc`'s
+    /// renderer.
     #[doc(hidden)]
     pub fn __grpc_code(&self) -> Option<i32> {
         self.grpc_code
@@ -355,6 +426,8 @@ impl CallError {
         self
     }
 
+    /// The status [`__with_http_status`](Self::__with_http_status) stored, read by `ulo-http`'s
+    /// renderer.
     #[doc(hidden)]
     pub fn __http_status(&self) -> Option<u16> {
         self.http_status
@@ -370,13 +443,15 @@ impl CallError {
         self
     }
 
+    /// The close code [`__with_close_code`](Self::__with_close_code) stored, read by `ulo-ws`
+    /// when it refuses a connection.
     #[doc(hidden)]
     pub fn __close_code(&self) -> Option<u16> {
         self.close_code
     }
 
     /// The first `E` in `error`, wherever it sits: `error` itself, or down its `source()` chain,
-    /// which reaches the source of a `CallError` and the original of a [`Redacted`](ulo::Redacted),
+    /// which reaches the source of a `CallError` and the original of a [`Redacted`],
     /// and inside the core's own errors, as a constructor's error inside a `LookupError`, and the
     /// `Redacted` an [`ExtractError`] holds in `Malformed`, `Mismatched` and `Cancelled`, which its
     /// `source()` does not hand out.
@@ -407,15 +482,17 @@ impl CallError {
         ulo::__private::find_error::<E>(error, ExtractError::held)
     }
 
-    /// The domain error this was built from, by type: `err.downcast_ref::<CallError>()?.source_as::<UserError>()`.
+    /// The domain error this was built from, by type; `None` when there is none or it is of
+    /// another type. An error handler holding a `BoxError` writes
+    /// `err.downcast_ref::<CallError>()?.source_as::<UserError>()`, or [`find`](Self::find), which
+    /// also reaches an error that arrives bare.
     pub fn source_as<E: Error + 'static>(&self) -> Option<&E> {
         self.source.as_deref().and_then(|source| source.downcast_ref::<E>())
     }
 
     /// A copy without the source: kind, message, details, challenge and the per-transport
-    /// overrides. What a transport keeps before handing the error to `ulo::dispatch_late`, which
-    /// takes it by value, so it can still render the original when an error handler answers `Ok`
-    /// on the late path.
+    /// overrides. A transport keeps one before handing the error to `ulo::dispatch_late`, which
+    /// takes it by value, and renders it when an error handler answers `Ok` on that late path.
     pub fn summary(&self) -> CallError {
         CallError {
             kind: self.kind,

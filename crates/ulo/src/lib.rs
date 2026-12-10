@@ -1,22 +1,62 @@
-//! The `ulo` core: keys, bindings, injection points, scopes, executions, modules, lifecycle,
-//! errors, and the enhancer traits a transport implements against.
+//! A dependency-injection framework for server applications. Modules declare what they provide,
+//! one container builds it, and every transport, HTTP, WebSocket, RPC or gRPC, dispatches its
+//! calls into that one graph through one pipeline of guards, interceptors and error handlers.
 //!
-//! The core has no async runtime. It uses `std::future`, the [`BoxFuture`] alias, a pluggable
-//! [`Timer`] and a pluggable [`Spawn`], the two together a [`Runtime`]; transports and runtime
-//! adapters bring the executor, sockets, timers and signals.
-//! Every macro expands to calls on the value-level API re-exported here, which integration
-//! crates call directly.
+//! This crate is the core: keys, bindings, injection points, scopes, executions, modules,
+//! lifecycle hooks, errors, and the traits a transport implements. It has no async runtime and
+//! no socket. A runtime crate, `ulo-runtime-tokio` or `ulo-runtime-smol`, brings the executor,
+//! the clock and the signals, as a [`Runtime`], a [`Timer`] and a [`Spawn`] together. A transport
+//! crate, `ulo-http-hyper` or `ulo-rpc-nats` for instance, brings the server. The core's own async
+//! surface is `std::future` and the [`BoxFuture`] alias.
 //!
-//! The macros name this crate as `::ulo`. A crate that depends on it under another name,
-//! `framework = { package = "ulo", .. }` in its manifest, writes `extern crate framework as ulo;`
-//! at its root for any `ulo` macro to expand.
+//! # Cargo.toml
 //!
-//! # Start here
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! # For an HTTP server:
+//! ulo-http = "=0.1.0-alpha.3"
+//! ulo-http-hyper = "=0.1.0-alpha.3"
+//! # For an `async fn main`:
+//! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+//! ```
 //!
-//! This page documents the core's types. To build an application, begin with the guide at
-//! <https://ulo-rs.vercel.app/>. `cargo install ulo-cli --version 0.1.0-alpha.3` then
-//! `ulo new my-app` writes a working project, and `examples/` in the repository holds one runnable
-//! application per concept.
+//! Each crate is pinned with `=`: Cargo takes a later pre-release of the same version for a
+//! requirement on an earlier one, and an alpha may break the one before it.
+//!
+//! One cargo feature, off by default:
+//!
+//! - `serde`: `Deserialize` for [`Secret<T>`], read as the inner value, so a configuration type
+//!   holds a secret field. `ulo-config` enables it.
+//!
+//! # Where to start
+//!
+//! - [`module`](macro@module) declares a module: its providers, controllers, imports and exports.
+//!   [`ModuleDef`] is the value-level form the macro writes to, for a module built at run time.
+//! - [`injectable`] makes a type a provider the container builds. Its fields or constructor
+//!   parameters are injection points: [`Dep<T>`] for a binding, [`Many<T>`] for a collection,
+//!   [`Ext<T>`] for a value of the current execution, `Option<..>` of each when it may be absent.
+//! - [`controller`] and [`handlers`] declare a type whose methods a transport mounts, each method
+//!   carrying its transport's attribute, such as `#[ulo_http::get("/")]`. [`guards`],
+//!   [`interceptors`], [`error_handlers`] and [`meta`] attach enhancers and metadata to them; the
+//!   enhancer traits are [`Guard`], [`Interceptor`] and [`ErrorHandler`].
+//! - [`App`] runs an application through its phases: `wire` checks the whole graph,
+//!   `connect` builds the singletons and runs their init hooks, `bind` queues a transport's
+//!   server and `listen` prepares and binds every queued one, and `serve` runs until the signal
+//!   future it is given resolves, then shuts down.
+//! - [`TestApp`] wires an application for a test, with bindings or modules replaced.
+//! - [`StartupError`] is what the startup phases fail with; its [`WiringErrors`] report lists
+//!   every problem in the graph at once. [`LookupError`] is a failed lookup at run time.
+//!   [`is_permanent`] and [`is_panic`] classify a failure without matching its shape.
+//! - [`Secret`] keeps a credential out of every error report; [`panic`](mod@crate::panic) keeps it out of the
+//!   process's panic messages.
+//!
+//! The guide at <https://ulo-rs.vercel.app/> covers each of these at length.
+//! `cargo install ulo-cli --version 0.1.0-alpha.3` then `ulo new my-app` writes a working project,
+//! and `examples/` in the repository holds one runnable application per concept.
+//!
+//! # A first application
 //!
 //! A module, one controller with one route, and the runtime crate's `run`, which serves it
 //! (`examples/01-hello`), with `ulo-http`, `ulo-http-hyper` and `ulo-runtime-tokio` beside `ulo`:
@@ -46,10 +86,56 @@
 //! ```
 //!
 //! `run` performs the phases of [`App`]: [`App::builder`] with the runtime, `wire`, `connect`,
-//! `bind`, `listen` and `serve` until SIGINT or SIGTERM. An application that sets a builder knob
+//! `bind`, `listen` and `serve` until SIGINT or SIGTERM (Ctrl-C or Ctrl-Close on Windows). An application that sets a builder knob
 //! or reads the app between two phases writes them itself.
+//!
+//! # Without a server
+//!
+//! A job, a CLI command or a test needs no transport. The same graph is wired and connected, a
+//! provider is read with [`App::get`], and [`App::close`] runs the shutdown hooks. The app is
+//! driven from an `async fn main`, so this needs `ulo-runtime-tokio` and `tokio` beside `ulo`, and
+//! no transport crate:
+//!
+//! ```
+//! use ulo::{App, Dep, Signal, injectable, module};
+//! use ulo_runtime_tokio::Tokio;
+//!
+//! #[injectable]
+//! pub struct Greeter;
+//!
+//! impl Greeter {
+//!     pub fn greet(&self, name: &str) -> String {
+//!         format!("Hello, {name}!")
+//!     }
+//! }
+//!
+//! #[injectable]
+//! pub struct Welcome {
+//!     greeter: Dep<Greeter>,
+//! }
+//!
+//! #[module(providers = [Greeter, Welcome])]
+//! pub struct AppModule;
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let app = App::builder(AppModule).runtime(Tokio::current()).wire()?.connect().await?;
+//!     let welcome = app.get::<Welcome>().await?;
+//!     assert_eq!(welcome.greeter.greet("ulo"), "Hello, ulo!");
+//!     app.close(Signal::new("done")).await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Depending on `ulo` under another name
+//!
+//! The macros name this crate as `::ulo`. A crate that depends on it under another name,
+//! `framework = { package = "ulo", .. }` in its manifest, writes `extern crate framework as ulo;`
+//! at its root for any `ulo` macro to expand.
 
 // The README blocks are compiled, not rendered: the `//!` docs above stay the crate's page.
+#![warn(missing_docs)]
+
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
@@ -82,8 +168,10 @@ pub mod scope;
 pub mod secrets;
 pub mod testing;
 
-/// The binding-handle typestate: the state markers `Handle`'s parameters take and the traits
-/// that decide which methods exist in each state (§9.1). Also the marks on `Contribute`'s last
+/// The typestate of a binding handle, the value a registration such as `m.provide::<T>()`
+/// returns: the state markers [`Handle`]'s parameters take and the traits that decide which
+/// methods exist in each state, so a call that does not apply in the handle's state, such as a
+/// second `.timeout(..)` on one item, does not compile. Also the marks on [`Contribute`]'s last
 /// parameter: `Plain` on the builder `contribute` returns, `Enhancer` on the one `enhancer`
 /// returns, which has no `qualified`.
 pub mod handle {

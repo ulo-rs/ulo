@@ -1,3 +1,5 @@
+//! [`HealthHttp`], the module mounting the three probe routes.
+
 use std::sync::Arc;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -12,7 +14,7 @@ use ulo_http::{Http, HttpBody, HttpCx, HttpHandler, Method, Response, StatusCode
 use crate::body::{MEDIA_TYPE, render};
 
 /// `/health/live`, `/health/ready` and `/health/started`, imported as a module beside
-/// `ulo_health::HealthModule`.
+/// `ulo_health::HealthModule`, whose `Readiness` they read.
 ///
 /// Each route answers `GET` (and `HEAD`, which the router answers from it) with 200 when its probe
 /// passes and 503 when it does not, the body `application/health+json`. The routes read
@@ -28,6 +30,8 @@ pub struct HealthHttp {
 }
 
 impl HealthHttp {
+    /// The three routes at `/health/live`, `/health/ready` and `/health/started`, without the
+    /// `checks` object.
     pub fn new() -> Self {
         HealthHttp {
             live: String::from("/health/live"),
@@ -37,16 +41,20 @@ impl HealthHttp {
         }
     }
 
+    /// Serves liveness at `path`, read with one leading `/` and no trailing one: `livez/` serves
+    /// `/livez`.
     pub fn live_path(mut self, path: impl Into<String>) -> Self {
         self.live = path.into();
         self
     }
 
+    /// Serves readiness at `path`, read as [`live_path`](Self::live_path) reads its own.
     pub fn ready_path(mut self, path: impl Into<String>) -> Self {
         self.ready = path.into();
         self
     }
 
+    /// Serves startup at `path`, read as [`live_path`](Self::live_path) reads its own.
     pub fn started_path(mut self, path: impl Into<String>) -> Self {
         self.started = path.into();
         self

@@ -1,31 +1,90 @@
-//! GraphQL over HTTP for `ulo` (transports DESIGN §7): the endpoint, a controller mounted
-//! `.at(config.path)`, so HTTP guards, interceptors and pre-dispatch entries apply to it as to any
-//! route; the GraphQL-over-HTTP status rules; the engine's playground; and, with
-//! `GraphqlConfig::subscriptions`, the graphql-transport-ws gateway of `ulo-graphql-ws`. The
-//! gateway is behind the default `subscriptions` feature: `default-features = false` serves
-//! GraphQL over HTTP alone, with no WebSocket crate in the tree.
+//! GraphQL over HTTP for `ulo`: the endpoint, a controller mounted `.at(config.path)`, so HTTP
+//! guards, interceptors and pre-dispatch entries apply to it as to any route; the
+//! GraphQL-over-HTTP status rules; the engine's playground; and, with
+//! [`GraphqlConfig::subscriptions`], the graphql-transport-ws gateway of `ulo-graphql-ws`.
 //!
-//! ```ignore
-//! # // reason: names an engine adapter crate (ulo-graphql-async-graphql) this crate does not depend on
-//! #[module(
-//!     providers = [
-//!         with = |q: Dep<QueryRoot>, s: Dep<SubscriptionRoot>| Schema::new(q, EmptyMutation, s),
-//!         AsyncGraphql<ApiSchema, GqlContext> as dyn Engine,
-//!     ],
-//!     exports   = [dyn Engine],
-//! )]
-//! pub struct ApiSchemaModule;
+//! Start from [`GraphqlModule::for_root`] and [`GraphqlConfig::at`]. The engine comes from an
+//! engine crate, `ulo-graphql-async-graphql` or `ulo-graphql-juniper`, or an `ulo_graphql::Engine`
+//! of the application's own:
 //!
-//! #[module(imports = [
-//!     ulo_ws::WsModule::for_root(),
-//!     GraphqlModule::for_root(GraphqlConfig::at("/graphql").subscriptions("/graphql/ws").engine_from(ApiSchemaModule)),
-//! ])]
-//! pub struct AppModule;
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-graphql = "=0.1.0-alpha.3"
+//! ulo-graphql-http = "=0.1.0-alpha.3"
+//! # The engine; the example below stands one in.
+//! ulo-graphql-async-graphql = "=0.1.0-alpha.3"
+//! ulo-ws = "=0.1.0-alpha.3"
+//! futures-util = "0.3"
 //! ```
 //!
+//! # Cargo features
+//!
+//! - `subscriptions` (default): [`GraphqlConfig::subscriptions`] and
+//!   [`GraphqlConfig::connection_init_timeout`], which bring `ulo-graphql-ws` and the WebSocket
+//!   transport. `default-features = false` serves GraphQL over HTTP alone, with no WebSocket crate
+//!   in the tree.
+//!
+//! # A first endpoint
+//!
 //! `GraphqlModule`'s controllers read the engine from their own module, which sees its imports'
-//! exports and not its importer's bindings, so `engine_from` names the module binding the engine
-//! and `GraphqlModule` imports it.
+//! exports and not its importer's bindings, so [`GraphqlConfig::engine_from`] names the module
+//! binding the engine and `GraphqlModule` imports it. The gateway also needs `WsModule` imported
+//! once by the application.
+//!
+//! ```
+//! use ulo::{App, Module, ModuleDef, ModuleIdentity};
+//! use ulo_graphql::Engine;
+//! use ulo_graphql_http::{GraphqlConfig, GraphqlModule};
+//! # use ulo::{BoxFuture, ExecutionRef};
+//! # use ulo_graphql::{BoxStream, GqlRequest, GqlResponse};
+//! # /// The engine an engine crate provides, `AsyncGraphql<ApiSchema, GqlContext>` for one.
+//! # struct ApiEngine;
+//! # impl Engine for ApiEngine {
+//! #     fn execute(&self, _: GqlRequest, _: ExecutionRef) -> BoxFuture<'static, GqlResponse> {
+//! #         Box::pin(async { GqlResponse::executed(ulo_graphql::json::Value::Null, Vec::new()) })
+//! #     }
+//! #     fn subscribe(&self, _: GqlRequest, _: ExecutionRef) -> BoxStream<'static, GqlResponse> {
+//! #         Box::pin(futures_util::stream::empty())
+//! #     }
+//! #     fn sdl(&self) -> String { String::new() }
+//! #     fn playground_html(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+//! # }
+//!
+//! /// Binds the engine and exports it as `dyn Engine`.
+//! struct ApiSchemaModule;
+//!
+//! impl Module for ApiSchemaModule {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.value(ApiEngine).also_as::<dyn Engine>(|engine| engine);
+//!         m.export::<dyn Engine>();
+//!     }
+//! }
+//!
+//! struct AppModule;
+//!
+//! impl Module for AppModule {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.import(ulo_ws::WsModule::for_root());
+//!         m.import(GraphqlModule::for_root(
+//!             GraphqlConfig::at("/graphql").subscriptions("/graphql/ws").engine_from(ApiSchemaModule),
+//!         ));
+//!     }
+//! }
+//!
+//! let app = App::builder(AppModule).wire().expect("the application wires");
+//! # drop(app);
+//! ```
+//!
+//! # Statuses
 //!
 //! The statuses follow the GraphQL-over-HTTP working draft (`spec/GraphQLOverHTTP.md` at
 //! `d027fa2`, 2026-09-28), read as a shape rather than a contract: the draft is unfinished and
@@ -43,6 +102,8 @@
 //! mutation 405 with `Allow`, each through the error handlers as the router's refusals are. The
 //! draft's 294 for a result with both `data` and `errors` is not used: an executed request answers
 //! 200.
+
+#![warn(missing_docs)]
 
 mod controller;
 mod module;

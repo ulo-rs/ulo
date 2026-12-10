@@ -1,44 +1,116 @@
-//! The RPC transport (transports DESIGN §5): the [`Rpc`] marker and its context [`RpcCx`], one
-//! frame grammar with JSON and CBOR codecs, pattern routing, all four call shapes, the
-//! [`RpcClient`], and the [`link`] SPI each transport crate implements once.
+//! The RPC transport for ulo: request-reply calls and fire-and-forget events between services,
+//! carried over TCP, UDP or a message broker by a link crate, with the server, the client, and the
+//! link SPI those crates implement.
 //!
-//! ```no_run
-//! # use ulo::{BoxError, Guard, controller, handlers};
-//! # use ulo_rpc::{CallHeaders, Payload, Rpc, RpcCx};
-//! # use ulo_transport::{CallError, Classify};
-//! # #[derive(serde::Deserialize)] struct NewInvoice;
-//! # #[derive(serde::Serialize)] struct Invoice;
-//! # #[derive(serde::Deserialize)] struct UserCreated;
-//! # #[derive(Debug, Classify)] enum BillingError { #[classify(internal)] Failed }
-//! # impl std::fmt::Display for BillingError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("failed") } }
-//! # impl std::error::Error for BillingError {}
-//! # struct ServiceTokenGuard;
-//! # impl Guard<Rpc> for ServiceTokenGuard { async fn can_activate(&self, _cx: &RpcCx) -> Result<bool, BoxError> { Ok(true) } }
-//! #[controller]
-//! struct InvoicesController;
+//! A controller declares its handlers with [`#[message("pattern")]`](message) and
+//! [`#[event("pattern")]`](event); the app binds a [`Server`] over one link; another service calls
+//! it through an [`RpcClient`], which [`RpcClientModule`] binds in an app. The link decides only
+//! how frames travel: the same controller serves over every link that carries its call shapes.
 //!
-//! #[handlers]
-//! #[guards(value = ServiceTokenGuard)]
-//! impl InvoicesController {
-//!     #[ulo_rpc::message("invoices.create")]
-//!     async fn create(&self, req: Payload<NewInvoice>, h: CallHeaders) -> Result<Invoice, BillingError> { Ok(Invoice) }
-//!
-//!     #[ulo_rpc::event("user.created")]
-//!     async fn on_user(&self, evt: Payload<UserCreated>) -> Result<(), BillingError> { Ok(()) }
-//!
-//!     #[ulo_rpc::event("prices.changed", every_instance)]
-//!     async fn on_prices(&self, evt: Payload<UserCreated>) -> Result<(), BillingError> { Ok(()) }
-//! }
-//!
-//! // then: app.bind(ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new("0.0.0.0:7000")))
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-rpc = "=0.1.0-alpha.3"
+//! ulo-rpc-tcp = "=0.1.0-alpha.3"        # or ulo-rpc-udp, -nats, -redis, -rabbitmq, -mqtt, -kafka
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! serde = { version = "1", features = ["derive"] }
+//! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 //! ```
 //!
-//! The call shape comes from the signature: an [`Inbound<T>`] parameter is a streamed request, a
-//! stream return a streamed reply. A request reaches one server instance, and so does an event
-//! unless its attribute says `every_instance`, which delivers it to each instance listening on its
-//! pattern ([`Instances`]); the server's side alone decides it, and a client emits the same way
-//! under either. The attributes build an [`RpcHandler`] for each handler, and a
-//! controller written without them builds the same value in its `Handlers::mount`.
+//! ```no_run
+//! use std::fmt;
+//!
+//! use ulo::{App, controller, handlers, module};
+//! use ulo_rpc::{Classify, Payload};
+//!
+//! #[derive(serde::Deserialize)]
+//! struct Divide {
+//!     dividend: i64,
+//!     divisor: i64,
+//! }
+//!
+//! #[derive(Debug, Classify)]
+//! enum CalcError {
+//!     #[classify(unprocessable)]
+//!     DivideByZero,
+//! }
+//!
+//! impl fmt::Display for CalcError {
+//!     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+//!         f.write_str("the divisor is zero")
+//!     }
+//! }
+//!
+//! impl std::error::Error for CalcError {}
+//!
+//! #[controller]
+//! struct Calculator;
+//!
+//! #[handlers]
+//! impl Calculator {
+//!     #[ulo_rpc::message("calc.divide")]
+//!     async fn divide(&self, req: Payload<Divide>) -> Result<i64, CalcError> {
+//!         req.0.dividend.checked_div(req.0.divisor).ok_or(CalcError::DivideByZero)
+//!     }
+//!
+//!     #[ulo_rpc::event("calc.note")]
+//!     async fn note(&self, text: Payload<String>) {
+//!         println!("{}", text.0);
+//!     }
+//! }
+//!
+//! #[module(controllers = [Calculator])]
+//! struct AppModule;
+//!
+//! #[tokio::main(flavor = "current_thread")]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let app = App::builder(AppModule)
+//!         .runtime(ulo_runtime_tokio::Tokio::current())
+//!         .wire()?
+//!         .connect()
+//!         .await?
+//!         .bind(ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new("127.0.0.1:7000")))
+//!         .listen()
+//!         .await?;
+//!     app.serve(ulo_runtime_tokio::shutdown_signal()).await?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # How the pieces fit
+//!
+//! - **Handlers.** The call shape comes from the signature: an [`Inbound<T>`] parameter is a
+//!   streamed request, a stream return a streamed reply, giving unary, server-streaming,
+//!   client-streaming and bidirectional calls. A handler reads the call through [`FromCall`]
+//!   extractors ([`Payload<T>`], [`Bytes`], [`Inbound<T>`], [`CallHeaders`], [`RpcCx`]) and answers
+//!   with a `Serialize` value, a stream, or a [`Reply`]. A request reaches one server instance, and
+//!   so does an event unless its attribute says `every_instance`, which delivers it to each
+//!   instance listening on its pattern ([`Instances`]); only the server side decides, and a client
+//!   emits the same way under either. A controller written without the attributes builds the same
+//!   [`RpcHandler`] in its `Handlers::mount`.
+//! - **Server.** [`Server<L>`](Server) routes each delivery by pattern, runs one execution per call
+//!   with the caller's `deadline-ms` as its deadline, and bounds calls in flight and queued request
+//!   items.
+//! - **Client.** [`RpcClient`] connects lazily and sends [`request`](RpcClient::request),
+//!   [`emit`](RpcClient::emit), [`stream`](RpcClient::stream),
+//!   [`send_stream`](RpcClient::send_stream) and [`duplex`](RpcClient::duplex) calls. Every failure
+//!   is an [`RpcError`] with an [`ErrorKind`]; most of the framework's own refusals also carry a
+//!   reason, [`RpcError::reason`].
+//! - **Links.** The [`link`] module is the SPI a transport crate implements once: a [`Link`]
+//!   declares its [`Capabilities`] and moves [`Frame`]s, encoded by its [`Codec`], JSON unless the
+//!   link is set to CBOR. A link that carries raw bytes is needed for a [`Bytes`] payload.
+//!
+//! The error types every transport shares, [`CallError`], [`Classify`], [`ErrorKind`] and the
+//! validation types, come from `ulo-transport` and are re-exported here. The links live in their
+//! own crates: `ulo-rpc-tcp`, `ulo-rpc-udp`, `ulo-rpc-nats`, `ulo-rpc-redis`, `ulo-rpc-rabbitmq`,
+//! `ulo-rpc-mqtt` and `ulo-rpc-kafka`.
+//!
+//! # Cargo features
+//!
+//! - `conformance-probe`: test support for `ulo-rpc-conformance` and the link crates' own tests.
+//!   It builds hidden items outside the semver promise. An application leaves it off.
+
+#![warn(missing_docs)]
 
 mod client;
 mod client_module;
@@ -65,8 +137,9 @@ pub mod config {
     pub use ulo_transport::Count;
 }
 
-/// The link a [`Detail::Help`] carries, named by [`Details`] and so re-exported. It sits under a
-/// module because `link` here has a `Link` trait at the crate root.
+/// The help link a [`Detail::Help`] carries, re-exported so code building one needs no
+/// `ulo-transport` dependency. It sits in a module because the crate root's [`Link`] is the link
+/// SPI trait.
 pub mod details {
     #[doc(no_inline)]
     pub use ulo_transport::Link;
@@ -79,9 +152,12 @@ pub mod json {
     pub use serde_json::Value;
 }
 
+/// Support for the code `#[message]` and `#[event]` generate; not public API.
 #[doc(hidden)]
 pub mod __private;
 
+/// What `#[derive(Classify)]` and `#[derive(Validate)]` expand to call when an application reaches
+/// them through `ulo_rpc`; not public API.
 #[doc(hidden)]
 pub use ulo_transport::__derive;
 

@@ -31,19 +31,20 @@ use ulo::{BoxError, BoxFuture, Permanent};
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 use crate::options::DieselOptions;
 
-/// A `SpawnBlocking` over the given runtime's handle: `spawn_blocking` calls
-/// `handle.spawn_blocking(..)`.
-///
-/// `create` reads the handle once with `Handle::try_current()` inside its own future, which the
-/// factory runs on the given runtime through `spawn_with` after the name check, so it is that
-/// runtime's handle and finds nothing ambiently. Each SQLite connection is established through
-/// `Given::spawn_blocking` in `custom_setup` and wrapped with `SyncConnectionWrapper::with_runtime`
-/// and a `Given` over a clone of that handle, so neither `SyncConnectionWrapper::new` nor
-/// `establish`, the two callers of `get_runtime`, is reached. The migrations and the SQLite sidecar
-/// lock run through a `Given` read the same way inside the task `ulo-db` runs them in on the given
-/// runtime.
-///
-/// Public only because it names the SQLite pool's type; it has no constructor outside the crate.
+/// The blocking-work runner inside `SqlitePool`'s connection type. Public only because that type
+/// names it; it has no constructor outside this crate.
+//
+// A `SpawnBlocking` over the given runtime's handle: `spawn_blocking` calls
+// `handle.spawn_blocking(..)`.
+//
+// `create` reads the handle once with `Handle::try_current()` inside its own future, which the
+// factory runs on the given runtime through `spawn_with` after the name check, so it is that
+// runtime's handle and finds nothing ambiently. Each SQLite connection is established through
+// `Given::spawn_blocking` in `custom_setup` and wrapped with `SyncConnectionWrapper::with_runtime`
+// and a `Given` over a clone of that handle, so neither `SyncConnectionWrapper::new` nor
+// `establish`, the two callers of `get_runtime`, is reached. The migrations and the SQLite sidecar
+// lock run through a `Given` read the same way inside the task `ulo-db` runs them in on the given
+// runtime.
 #[doc(hidden)]
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub struct Given {
@@ -172,9 +173,16 @@ mod postgres {
     use crate::lock::{self, DieselLock};
     use crate::options::{self, DieselOptions};
 
+    /// The client [`Postgres`] binds: a deadpool pool of diesel-async's `AsyncPgConnection`.
     pub type PgPool = Pool<AsyncPgConnection>;
 
-    /// The Postgres store; the client is a deadpool pool of `AsyncPgConnection`.
+    /// The Postgres store; the client is [`PgPool`], configured by
+    /// [`DieselOptions`].
+    ///
+    /// Each connection is established on the given runtime's blocking pool: SCRAM authentication
+    /// derives its key inside the connect future and would stall a worker. The first ping is
+    /// `SELECT 1`. The migration lock is `pg_advisory_lock` on a session taken from the pool's
+    /// manager, not from the pool, so a pool of one still has a connection for the migrator.
     pub struct Postgres;
 
     impl Store for Postgres {
@@ -271,9 +279,15 @@ mod mysql {
     use crate::lock::{self, DieselLock};
     use crate::options::{self, DieselOptions};
 
+    /// The client [`MySql`] binds: a deadpool pool of diesel-async's `AsyncMysqlConnection`.
     pub type MySqlPool = Pool<AsyncMysqlConnection>;
 
-    /// The MySQL store; the client is a deadpool pool of `AsyncMysqlConnection`.
+    /// The MySQL store; the client is [`MySqlPool`], configured by
+    /// [`DieselOptions`].
+    ///
+    /// The first ping is `SELECT 1`. The migration lock is `GET_LOCK` on a name built from the
+    /// selected database, on a session taken from the pool's manager; a URL naming no database
+    /// fails `.migrate(..)` as `Permanent`.
     pub struct MySql;
 
     impl Store for MySql {
@@ -354,9 +368,23 @@ mod sqlite {
 
     type SqliteConn = SyncConnectionWrapper<SqliteConnection, Given>;
 
+    /// The client [`Sqlite`] binds: a deadpool pool of diesel's `SqliteConnection` inside
+    /// diesel-async's `SyncConnectionWrapper`, whose blocking work runs on the given runtime's
+    /// blocking pool.
+    ///
+    /// # Panics
+    ///
+    /// Connections of this type come from the pool. Establishing one directly, through
+    /// `SyncConnectionWrapper::new` or `AsyncConnection::establish` on the wrapper type, panics:
+    /// the wrapper has no runtime to read there.
     pub type SqlitePool = Pool<SyncConnectionWrapper<SqliteConnection, Given>>;
 
-    /// The SQLite store; each connection runs its blocking work on the given runtime's blocking pool.
+    /// The SQLite store; the client is [`SqlitePool`], configured by
+    /// [`DieselOptions`].
+    ///
+    /// Each connection's queries run on the given runtime's blocking pool, and so does `close`,
+    /// since closing a SQLite file can checkpoint its write-ahead log. The migration lock is an OS
+    /// lock on `<file>.ulo-migrate.lock`, which in-memory and temporary databases skip.
     pub struct Sqlite;
 
     impl Store for Sqlite {

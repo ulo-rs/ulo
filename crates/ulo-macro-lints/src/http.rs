@@ -18,11 +18,14 @@ use crate::derives::{Item, Lookup, Refusal};
 use crate::di::Store;
 use crate::enhancers::{Allow, Pass, Relay, Tag};
 
+/// A query string, read through `Query<Page>`.
 #[derive(Debug, Deserialize)]
 pub struct Page {
     pub page: u32,
 }
 
+/// A controller with handlers under each of the seven HTTP verb attributes and an injected
+/// dependency.
 #[controller]
 pub struct Pages {
     pub store: Dep<Store>,

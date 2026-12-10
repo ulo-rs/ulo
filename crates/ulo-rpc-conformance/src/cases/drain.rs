@@ -1,4 +1,4 @@
-//! Scenarios: drain.
+//! Scenarios: the server's drain and its shutdown cap.
 
 use std::pin::pin;
 use std::time::Duration;
@@ -29,9 +29,11 @@ const SHUTDOWN_PHRASE: &str = ulo_transport::SHUTDOWN_MESSAGE;
 /// How long the spent-cap scenario's call holds its handler: longer than the scenario runs.
 const HELD_PAST_THE_CLOSE: u64 = 60_000;
 
-/// The drain: a new call refused `unavailable`, an in-flight call finishing, a stream ending on
-/// `draining()`. A link declaring `unserved_hold` answers the new call with the caller's own
-/// `Timeout`, and an event emitted during the drain reaches the next instance.
+/// The drain: a new call refused `Unavailable`, an in-flight call finishing, and, on a link
+/// carrying streamed replies, a stream ending cleanly on `draining()`. A link declaring
+/// `unserved_hold`, or declared without `miss_signal`, may answer the new call with the caller's
+/// own `Timeout`; under `unserved_hold` an event emitted during the drain reaches the next
+/// instance.
 pub async fn drain<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let capabilities = fixture.capabilities();
@@ -90,12 +92,13 @@ pub async fn drain<B: Broker>() {
 }
 
 /// Calls sent from the drain's first moment until the server has closed, with no call held to
-/// keep the drain open: each is refused `unavailable`, since a link's drain returns only once
+/// keep the drain open: each is refused `Unavailable`, since a link's drain returns only once
 /// nothing more is on its way to the server and the server answers everything that reached it. A
 /// link declared without `confirmed_drain` cannot promise that, and may answer one with the
-/// caller's own `Timeout`; a call sent once the server has closed is still `unavailable` there, which shows
-/// the server stopped taking calls. A link without `miss_signal`, or declaring `unserved_hold`,
-/// answers a call nothing takes with the caller's `Timeout`, as in the drain scenario.
+/// caller's own `Timeout`; a call sent once the server has closed is still `Unavailable` there,
+/// which shows the server stopped taking calls. A link without `miss_signal`, or declaring
+/// `unserved_hold`, answers a call nothing takes with the caller's `Timeout`, as in the drain
+/// scenario.
 pub async fn window<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let capabilities = fixture.capabilities();
@@ -174,7 +177,7 @@ fn declared(capabilities: &Capabilities) -> String {
 
 /// A call still in its handler when the server closes under a `shutdown_timeout` already spent:
 /// the drain's end cancels it, and the server's `close`, polled once before the cap drops it,
-/// writes its `unavailable` with the shutdown phrase, which the caller reads rather than its own
+/// writes its `Unavailable` with the shutdown phrase, which the caller reads rather than its own
 /// timeout or a closed connection. The shutdown counts the call abandoned; a `close` that did
 /// not end in that one poll is reported cut by the cap, at zero.
 ///

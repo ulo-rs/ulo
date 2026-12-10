@@ -1,5 +1,5 @@
 //! `ulo __exec -- <child> <args>`: the trampoline `ulo dev` starts each child through when it holds
-//! a socket (transports DESIGN §9). `LISTEN_PID` must equal the child's process ID, and between
+//! a socket. `LISTEN_PID` must equal the child's process ID, and between
 //! fork and exec only async-signal-safe calls are allowed, which `setenv` is not. The trampoline
 //! runs after an exec, with an ordinary allocator, sets `LISTEN_PID` to its own pid and execs the
 //! child, which keeps the pid. Descriptor 3 reaches the child because `ulo dev` cleared its
@@ -9,6 +9,7 @@ use std::ffi::OsString;
 
 use anyhow::{Result, bail};
 
+/// The arguments of `ulo __exec`.
 #[derive(clap::Args)]
 pub struct ExecArgs {
     /// The child and its arguments

@@ -467,8 +467,8 @@ impl Spawn for Closer {
     }
 }
 
-/// R2: a close the gateway queued outranks a refusal that reaches the read loop in the same turn,
-/// so the client reads the gateway's code and the connection ends `ServerClose`.
+/// A close the gateway queued outranks a refusal that reaches the read loop in the same turn, so
+/// the client reads the gateway's code and the connection ends `ServerClose`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_close_queued_with_a_refusal_outranks_it() {
     let ends = Record::new();

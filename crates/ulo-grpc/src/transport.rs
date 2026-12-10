@@ -13,9 +13,11 @@ use crate::compression::Uncompressed;
 use crate::dispatch;
 use crate::metadata::{MetadataEntry, MetadataError};
 
-/// The gRPC transport, key `"grpc"`: one execution per call. `#[guards(grpc = ..)]` scopes an entry
-/// to its handlers. Its inputs, [`GrpcMetadata`] and [`PeerAddr`], are seeded into every call's
-/// execution and declared by the transport itself.
+/// The gRPC transport marker, key `"grpc"`: one execution per call. It names the transport in
+/// enhancer impls (`Guard<Grpc>`, `Interceptor<Grpc>`, `ErrorHandler<Grpc>`), in
+/// [`FromCall<Grpc>`](crate::FromCall), and in `#[guards(grpc = ..)]`, which scopes an entry to a
+/// controller's gRPC handlers. Its inputs, [`GrpcMetadata`] as the client sent it and [`PeerAddr`]
+/// when the peer's address is known, are seeded into every call's execution.
 pub struct Grpc;
 
 impl Transport for Grpc {
@@ -32,14 +34,14 @@ impl Transport for Grpc {
 impl ulo_http::__private::Carried for Grpc {}
 
 /// gRPC's calls are HTTP/2 requests, so the pre-dispatch stage runs for them as
-/// `PreDispatch<Grpc>`, a metadata key apart from HTTP's (X23).
+/// `PreDispatch<Grpc>`, a metadata key apart from HTTP's.
 impl ulo_http::HttpCarried for Grpc {}
 
 /// What a handler answers, and what an interceptor's `next.run()` returns: the HTTP response
 /// carrying the encoded message or stream. An interceptor reads and writes reply metadata through
 /// its headers and cannot read the message, which lets one enhancer list serve every method of a
-/// service. A stream item's `Err` runs `dispatch_late` and is written in the trailers. An error
-/// handler builds one with [`GrpcCx::reply`], [`GrpcCx::reply_stream`] or
+/// service. A stream item's `Err` is offered to the matched handler's error handlers and written in
+/// the trailers. An error handler builds one with [`GrpcCx::reply`], [`GrpcCx::reply_stream`] or
 /// [`GrpcCx::reply_status`].
 ///
 /// A header whose name begins `grpc-` is the protocol's. Once the interceptors have answered, a
@@ -52,13 +54,31 @@ impl ulo_http::HttpCarried for Grpc {}
 /// pre-dispatch entry both write is logged once for each, both on the first reply.
 pub type Reply = http::Response<tonic::body::Body>;
 
-/// One call's context: `Clone + Send + Sync`, every clone the same call. The execution, the method
-/// path, the request metadata, the peer, and the app's `Timer`.
+/// One call's context: the execution, the method path, the request metadata, the peer and its
+/// TLS session, and the app. `Clone + Send + Sync`, every clone the same call.
 ///
-/// A guard reads the metadata through it, `cx.metadata().get("authorization")`, and passes data to
-/// the handler through `cx.extensions()`. A streaming reply holds a clone, through which it reads
-/// the execution and observes its cancellation while the stream runs; the server holds the
-/// execution itself until the reply body is dropped.
+/// Guards, interceptors and error handlers receive it as `&GrpcCx`, and a handler takes it as a
+/// parameter. A guard reads the metadata through it, `cx.metadata().get("authorization")`, and
+/// passes data to the handler through `cx.extensions()`. A streaming reply holds a clone, through
+/// which it reads the execution and observes its cancellation while the stream runs; the server
+/// holds the execution itself until the reply body is dropped.
+///
+/// ```
+/// use ulo::{BoxError, Guard, injectable};
+/// use ulo_grpc::{CallError, Grpc, GrpcCx};
+///
+/// #[injectable]
+/// pub struct TokenGuard;
+///
+/// impl Guard<Grpc> for TokenGuard {
+///     async fn can_activate(&self, cx: &GrpcCx) -> Result<bool, BoxError> {
+///         match cx.metadata().get("authorization") {
+///             Some("Bearer open") => Ok(true),
+///             _ => Err(CallError::unauthorized("Bearer").into()),
+///         }
+///     }
+/// }
+/// ```
 #[derive(Clone)]
 pub struct GrpcCx {
     pub(crate) inner: Arc<CxInner>,
@@ -105,29 +125,36 @@ impl GrpcCx {
         GrpcCx { inner: Arc::new(inner) }
     }
 
+    /// The call's execution: its deadline, the caller's `grpc-timeout`; its cancellation; and
+    /// what it resolves from the container, `cx.exec().get::<T>()`.
     pub fn exec(&self) -> &ExecutionRef {
         &self.inner.exec
     }
 
+    /// The execution's extensions, shared by every enhancer and the handler of this call.
     pub fn extensions(&self) -> &Extensions {
         self.inner.exec.extensions()
     }
 
-    /// The extension `T` a guard wrote, as `Ext<T>` reads it.
+    /// The extension `T` a guard or pre-dispatch entry wrote, as an `Ext<T>` parameter reads it.
+    /// `Err` when none was written.
     pub fn ext<T: Send + Sync + 'static>(&self) -> Result<Ext<T>, LookupError> {
         self.inner.exec.resolver().ext::<T>()
     }
 
-    /// The path the caller dialled, `/users.v1.UserService/GetUser`.
+    /// The path the caller dialled, `/users.v1.UserService/GetUser`, as the pre-dispatch stage
+    /// left it.
     pub fn path(&self) -> &str {
         &self.inner.path
     }
 
-    /// The request metadata.
+    /// The request metadata, as the pre-dispatch stage left it. The [`GrpcMetadata`] seeded into
+    /// the execution as an input is what the client sent.
     pub fn metadata(&self) -> &GrpcMetadata {
         &self.inner.metadata
     }
 
+    /// The caller's address; `None` when the listener reports none.
     pub fn peer(&self) -> Option<SocketAddr> {
         self.inner.peer
     }
@@ -141,25 +168,47 @@ impl GrpcCx {
         self.inner.tls.as_ref()
     }
 
+    /// The app serving the call.
     pub fn app(&self) -> &AppHandle {
         &self.inner.app
     }
 
+    /// The app's timer, the clock the call's deadline is measured on.
     pub fn timer(&self) -> &Arc<dyn Timer> {
         &self.inner.timer
     }
 
     /// One reply message, or [`Response`] around one with reply metadata, encoded as a handler
     /// returning it is answered: what an error handler claiming an error answers with a message of
-    /// its own. A `Response` holding an entry its builder refused fails as `IntoReplyError`, as it
-    /// does when a handler returns it.
+    /// its own. The message type is not checked against the method's; a caller decoding another
+    /// type fails on its side.
     ///
-    /// ```ignore
-    /// # // reason: a fragment of an error handler: it needs a generated message type
-    /// async fn handle(&self, err: BoxError, cx: &GrpcCx) -> Result<Reply, BoxError> {
-    ///     match err.downcast_ref::<CallError>().and_then(|call| call.source_as::<NotCached>()) {
-    ///         Some(_) => Ok(cx.reply(Response::new(pb::User::default()).metadata("x-cache", "miss"))?),
-    ///         None => Err(err),
+    /// # Errors
+    ///
+    /// `IntoReplyError` for a `Response` holding an entry its builder refused, as when a handler
+    /// returns it.
+    ///
+    /// ```
+    /// # #[derive(Clone, PartialEq, prost::Message)]
+    /// # pub struct User {
+    /// #     #[prost(uint64, tag = "1")]
+    /// #     pub id: u64,
+    /// # }
+    /// use ulo::{BoxError, ErrorHandler, injectable};
+    /// use ulo_grpc::{CallError, ErrorKind, Grpc, GrpcCx, Reply, Response};
+    ///
+    /// /// Answers a `NotFound` with an empty user, marked as a cache miss.
+    /// #[injectable]
+    /// pub struct EmptyOnMiss;
+    ///
+    /// impl ErrorHandler<Grpc> for EmptyOnMiss {
+    ///     async fn handle(&self, err: BoxError, cx: &GrpcCx) -> Result<Reply, BoxError> {
+    ///         match err.downcast_ref::<CallError>() {
+    ///             Some(call) if call.kind() == ErrorKind::NotFound => {
+    ///                 Ok(cx.reply(Response::new(User::default()).metadata("x-cache", "miss"))?)
+    ///             }
+    ///             _ => Err(err),
+    ///         }
     ///     }
     /// }
     /// ```
@@ -170,15 +219,25 @@ impl GrpcCx {
     /// A reply stream, or [`Response`] around one with reply metadata, as a handler returning it is
     /// answered: each `Ok` item written as a message, an `Err` item run through the matched
     /// handler's error handlers on the late path and written in the trailers, which end the
-    /// stream. A `Response` holding an entry its builder refused fails as `IntoReplyError` before
-    /// any message is written.
+    /// stream.
+    ///
+    /// # Errors
+    ///
+    /// `IntoReplyError` for a `Response` holding an entry its builder refused, before any message
+    /// is written.
     pub fn reply_stream<S: IntoGrpcStream>(&self, stream: S) -> Result<Reply, IntoReplyError> {
         stream.into_grpc_stream(self)
     }
 
-    /// `status` as a trailers-only reply. Answered with `Ok`, it claims the error and ends the
-    /// error handlers; returned as the error instead, the next error handler is offered it and the
-    /// wire sends it as it stands when none claims it.
+    /// `status` as a trailers-only reply: no message, the status's code, message, details and
+    /// metadata in the response headers, a name its metadata may not carry dropped and logged at
+    /// `warn`. Answered with `Ok` from an error handler, it claims the error and ends the error
+    /// handlers; an interceptor answers it in place of calling `next`.
+    ///
+    /// The reply is sent as built: its message and details do not pass through the app's
+    /// redaction, so a registered `Secret` in them reaches the caller as written. Returning the
+    /// same `Status` as the error instead offers it to the next error handler, and when none
+    /// claims it the wire sends its code and metadata as built and its text redacted.
     pub fn reply_status(&self, status: Status) -> Reply {
         dispatch::status_reply(status)
     }
@@ -201,15 +260,18 @@ impl FromCall<Grpc> for GrpcCx {
     }
 }
 
-/// The call's request metadata, as an execution input and as a handler parameter: a token guard
-/// reads a bearer token from it.
+/// A call's request metadata: the request's HTTP/2 headers, `grpc-timeout` and `content-type`
+/// among them, as tonic's [`MetadataMap`]. A handler parameter and what [`GrpcCx::metadata`]
+/// answers, both as the pre-dispatch stage left the headers; and an execution input, read as
+/// `Dep<GrpcMetadata>`, as the client sent them. A token guard reads a bearer token from it.
+/// `Debug` prints the keys only.
 #[derive(Clone, Default)]
 pub struct GrpcMetadata {
     pub(crate) map: MetadataMap,
 }
 
-/// Keys only: a bearer token travels in a value, and `{:?}` of the metadata lands in logs. A
-/// binary key is the one ending in `-bin`.
+/// Keys only: a bearer token travels in a value, and `{:?}` of the metadata is written to logs.
+/// A binary key is the one ending in `-bin`.
 impl fmt::Debug for GrpcMetadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GrpcMetadata").field("keys", &metadata_keys(&self.map)).finish()
@@ -217,11 +279,14 @@ impl fmt::Debug for GrpcMetadata {
 }
 
 impl GrpcMetadata {
+    /// tonic's metadata map, for a binary `-bin` value (`map().get_bin(key)`) or every value under
+    /// a repeated key (`map().get_all(key)`).
     pub fn map(&self) -> &MetadataMap {
         &self.map
     }
 
-    /// The ASCII value under `key`, `None` when absent or not ASCII.
+    /// The ASCII value under `key`, the first when the key repeats; `None` when absent, when not
+    /// visible ASCII, and for a key ending `-bin`, whose value [`map`](Self::map) reads.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.map.get(key).and_then(|value| value.to_str().ok())
     }
@@ -231,7 +296,9 @@ impl GrpcMetadata {
     }
 }
 
-/// The caller's address, as an execution input.
+/// The caller's address, as an execution input an injection point reads as `Dep<PeerAddr>`.
+/// Seeded only when the listener reports the peer's address; [`GrpcCx::peer`] reads the same
+/// address as an `Option`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerAddr(pub SocketAddr);
 
@@ -299,6 +366,8 @@ fn metadata_keys(map: &MetadataMap) -> Vec<&str> {
 }
 
 impl<T> Response<T> {
+    /// `message`, a reply message or a reply stream, with no metadata or trailers, compressed as
+    /// the server's settings agree.
     pub fn new(message: T) -> Self {
         Response { message, metadata: MetadataMap::new(), trailers: MetadataMap::new(), refused: None, uncompressed: false }
     }
@@ -345,6 +414,7 @@ impl<T> Response<T> {
         self
     }
 
+    /// The message or stream, the metadata and trailers dropped.
     pub fn into_inner(self) -> T {
         self.message
     }
@@ -375,7 +445,11 @@ fn marked(mut reply: Reply, uncompressed: bool) -> Reply {
 /// one too, being prost's `google.protobuf.Empty`. The conversion fails for a `Response` holding
 /// an entry its builder refused.
 pub trait IntoGrpcReply: Send + 'static {
+    /// The prost message the reply carries, which `#[ulo_grpc::method]` compares with the
+    /// marker's `Response`.
     type Message;
+    /// The reply, encoded: status 200, `content-type: application/grpc`, the message in one
+    /// data frame and `grpc-status: 0` in the trailers.
     fn into_grpc_reply(self) -> Result<Reply, IntoReplyError>;
 }
 
@@ -401,7 +475,11 @@ impl<T: prost::Message + Default + Send + 'static> IntoGrpcReply for Response<T>
 /// takes: any stream of [`IntoGrpcItem`]s, or [`Response`] around one with reply metadata. The
 /// conversion fails for a `Response` holding an entry its builder refused.
 pub trait IntoGrpcStream: Send + 'static {
+    /// The prost message each item carries, which `#[ulo_grpc::method]` compares with the
+    /// marker's `Response`.
     type Message;
+    /// The reply, its body writing each item as it is ready; `cx` is the call whose error
+    /// handlers an `Err` item reaches.
     fn into_grpc_stream(self, cx: &GrpcCx) -> Result<Reply, IntoReplyError>;
 }
 
@@ -432,11 +510,15 @@ where
 }
 
 /// One item of a reply stream: a message, or an error whose kind survives into the error handlers
-/// on the late path, since it converts into a `CallError`. An item ending the stream with a
-/// `tonic::Status` of its own, its trailing metadata included, is
-/// [`from_status(status)`](crate::from_status).
+/// on the late path, since it converts into a `CallError`. Implemented for `Result<T, E>` alone,
+/// `T` the message and `E` any error converting into a [`CallError`], a
+/// [`Classify`](crate::Classify) type among them, so a stream of bare messages is written
+/// `stream.map(Ok::<_, CallError>)`. An item ending the stream with a `tonic::Status` of its own,
+/// its trailing metadata included, is [`from_status(status)`](crate::from_status).
 pub trait IntoGrpcItem: Send + 'static {
+    /// The prost message an `Ok` item carries.
     type Message: prost::Message + Default + Send + 'static;
+    /// The message, or the error that ends the stream.
     fn into_grpc_item(self) -> Result<Self::Message, CallError>;
 }
 

@@ -8,6 +8,9 @@ use super::Served;
 use crate::Host;
 use crate::app::{OWN, OWN_CODE, REFUSE};
 
+/// A connection `OnConnect` refuses closes with the refusal's own code and reason, and never
+/// reaches `on_disconnect`; a connection it admits on the same gateway reaches `on_disconnect`
+/// once, with the client's 1000.
 pub async fn on_connect_refusal<H: Host>() {
     let app = Served::<H>::start().await;
     let mut refused = app.connect("/refused", &[(REFUSE, OWN_CODE)]).await;
@@ -25,6 +28,8 @@ pub async fn on_connect_refusal<H: Host>() {
     assert_eq!(probe.departures.snapshot(), expected, "a refused connection reached `on_disconnect`");
 }
 
+/// A connection the client closes with 4001 and `bye` reaches `on_disconnect` once, as
+/// `ClientClose` carrying that code and reason.
 pub async fn on_disconnect_once<H: Host>() {
     let app = Served::<H>::start().await;
     let mut conn = app.connect("/echo", &[]).await;

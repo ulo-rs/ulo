@@ -250,9 +250,8 @@ impl Link for Checking {
     }
 }
 
-/// Q30-7: `prepare` hands the link's `subscribable` every pattern it routes with the instances
-/// its handler declares, the list `listen` receives. Planted break: the hook not called from
-/// `prepare`.
+/// `prepare` hands the link's `subscribable` every pattern it routes with the instances its handler
+/// declares, the list `listen` receives. Planted break: the hook not called from `prepare`.
 #[tokio::test]
 async fn prepare_hands_subscribable_the_patterns_listen_receives() {
     let link = Checking::new(None);
@@ -270,9 +269,9 @@ async fn prepare_hands_subscribable_the_patterns_listen_receives() {
     assert_eq!(*listens.lock().unwrap_or_else(PoisonError::into_inner), 1, "the server listened other than once");
 }
 
-/// Q30-7: a refusal from `subscribable` is a `Configure` failure naming the link, collected with
-/// the server's other configuration failures, and the server never listens. Planted break: the
-/// refusal returned at once rather than collected.
+/// A refusal from `subscribable` is a `Configure` failure naming the link, collected with the
+/// server's other configuration failures, and the server never listens. Planted break: the refusal
+/// returned at once rather than collected.
 #[tokio::test]
 async fn a_subscribable_refusal_is_a_configure_failure_collected_with_the_others() {
     let link = Checking::new(Some("a pattern this link cannot carry"));

@@ -1,5 +1,5 @@
 //! Lifecycle hooks: the five traits a constructed type implements, the `Hooks<T>` registry
-//! `Construct::hooks` fills, and the erased record the lifecycle runner executes (§3.5, §9.1).
+//! `Construct::hooks` fills, and the erased record the lifecycle runner executes.
 //!
 //! Each trait carries its own `TIMEOUT`, so a type implementing two hooks bounds each
 //! separately. To read one on a type implementing several, write it fully qualified,
@@ -23,38 +23,209 @@ use crate::signal::Signal;
 use crate::timer::{BoxError, BoxFuture, Bound};
 use crate::type_name::short_type_name;
 
+/// Runs during `connect`, once every singleton is built and its readiness check has passed:
+/// open a connection pool's first session, warm a cache, register with a peer.
+///
+/// The init hooks of the whole graph run one at a time, in dependency order, so a hook finds
+/// every singleton it reads already initialized; a module's own hooks follow its providers'. The
+/// singletons of a module loaded with [`AppHandle::load`](crate::AppHandle::load) run theirs
+/// during that load.
+///
+/// An `Err`, a panic or an overrun fails the startup as `StartupError::Connect` holding
+/// `ConnectError::Hook` (`LoadError::Connect` for a load), and no later init hook runs. The
+/// [`OnModuleDestroy`] hooks of everything that had initialized then run in reverse, so this
+/// type's own destroy hook does not run when its init hook failed.
+///
+/// Implementing the trait is half of it: the type's [`Construct::hooks`] registers the hook.
+/// `#[injectable]` and `#[controller]` write that registration for every hook trait the type
+/// implements; a hand-written `Construct` calls the matching [`Hooks`] method or
+/// [`hooks!`](crate::hooks!). Only a singleton may have one: the trait requires a
+/// [`HookCapable`] scope, and an `Auto` type the wiring pass infers per-execution is refused at
+/// `wire()` as `WiringError::HooksOnPerExecution`.
+///
+/// `TIMEOUT` bounds the hook, [`Bound::Default`] taking
+/// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
+/// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
+/// its current await; whatever it spawned keeps running.
+///
+/// ```
+/// use ulo::{BoxError, Dep, OnModuleInit, injectable};
+///
+/// # pub struct Db;
+/// # #[injectable] impl Db { fn new() -> Self { Db } }
+/// # impl Db { async fn ping(&self) -> Result<(), std::io::Error> { Ok(()) } }
+/// #[injectable]
+/// pub struct Warmup {
+///     db: Dep<Db>,
+/// }
+///
+/// impl OnModuleInit for Warmup {
+///     async fn on_module_init(&self) -> Result<(), BoxError> {
+///         self.db.ping().await?;
+///         Ok(())
+///     }
+/// }
+/// ```
 pub trait OnModuleInit: Construct<Scope: HookCapable> {
+    /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
+    /// The hook. `Err` fails the startup; its text is redacted with the app's secrets before it
+    /// is reported.
     fn on_module_init(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
 }
 
+/// Runs during `connect`, after every [`OnModuleInit`] hook of the graph has completed, in the
+/// same order: work that needs the whole application initialized, such as starting a background
+/// loop over services other modules provide.
+///
+/// An `Err`, a panic or an overrun fails the startup as `StartupError::Connect` holding
+/// `ConnectError::Hook`; every type and module that had initialized, this one included, then
+/// runs its [`OnModuleDestroy`] hooks in reverse. `connect` has not returned when this runs, so
+/// no transport is bound yet. The singletons of a module loaded with
+/// [`AppHandle::load`](crate::AppHandle::load) run theirs during that load, a failure answering
+/// `LoadError::Connect`.
+///
+/// Implementing the trait is half of it: the type's [`Construct::hooks`] registers the hook.
+/// `#[injectable]` and `#[controller]` write that registration for every hook trait the type
+/// implements; a hand-written `Construct` calls the matching [`Hooks`] method or
+/// [`hooks!`](crate::hooks!). Only a singleton may have one: the trait requires a
+/// [`HookCapable`] scope, and an `Auto` type the wiring pass infers per-execution is refused at
+/// `wire()` as `WiringError::HooksOnPerExecution`.
+///
+/// `TIMEOUT` bounds the hook, [`Bound::Default`] taking
+/// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
+/// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
+/// its current await; whatever it spawned keeps running.
 pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
+    /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
+    /// The hook. `Err` fails the startup; its text is redacted with the app's secrets before it
+    /// is reported.
     fn on_application_bootstrap(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
 }
 
+/// Runs at shutdown once the drain has ended, in the reverse of the init order: flush a buffer,
+/// close a pool. By then every execution still running has been cancelled, though one a transport
+/// or a subtask holds may still be running, and the transports have not yet closed their sockets.
+///
+/// Also runs when `connect` or a [`load`](crate::AppHandle::load) fails after this type had
+/// initialized: its init hook completed, or, with none, it was built and checked. What it records
+/// there is in the startup error's `teardown`. A failed `listen()` does not run it.
+///
+/// From the first destroy hook on, a singleton lookup through [`App::get`](crate::App) or an
+/// [`AppHandle`](crate::AppHandle) answers `LookupError::Closed`; the singletons this type
+/// injected stay usable, since every destroy hook of a dependent runs before its dependency's.
+/// Returns nothing: a panic or an overrun is recorded in the shutdown's outcome as
+/// `ShutdownFailure::Hook`, and the sequence goes on.
+///
+/// Implementing the trait is half of it: the type's [`Construct::hooks`] registers the hook.
+/// `#[injectable]` and `#[controller]` write that registration for every hook trait the type
+/// implements; a hand-written `Construct` calls the matching [`Hooks`] method or
+/// [`hooks!`](crate::hooks!). Only a singleton may have one: the trait requires a
+/// [`HookCapable`] scope, and an `Auto` type the wiring pass infers per-execution is refused at
+/// `wire()` as `WiringError::HooksOnPerExecution`.
+///
+/// `TIMEOUT` bounds the hook, [`Bound::Default`] taking
+/// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
+/// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
+/// its current await; whatever it spawned keeps running.
+/// At shutdown the hook is also cut by
+/// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
+/// started when it expires is skipped.
 pub trait OnModuleDestroy: Construct<Scope: HookCapable> {
+    /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
+    /// The hook.
     fn on_module_destroy(&self) -> impl Future<Output = ()> + Send;
 }
 
+/// Runs first in the shutdown sequence, in the reverse of the init order, while the transports
+/// still accept and serve: mark a readiness probe unhealthy so a load balancer stops routing
+/// here before the drain begins.
+///
+/// `signal` is the trigger that won. Returns nothing: a panic or an overrun is recorded in the
+/// shutdown's outcome as `ShutdownFailure::Hook`, and the sequence goes on.
+///
+/// Implementing the trait is half of it: the type's [`Construct::hooks`] registers the hook.
+/// `#[injectable]` and `#[controller]` write that registration for every hook trait the type
+/// implements; a hand-written `Construct` calls the matching [`Hooks`] method or
+/// [`hooks!`](crate::hooks!). Only a singleton may have one: the trait requires a
+/// [`HookCapable`] scope, and an `Auto` type the wiring pass infers per-execution is refused at
+/// `wire()` as `WiringError::HooksOnPerExecution`.
+///
+/// `TIMEOUT` bounds the hook, [`Bound::Default`] taking
+/// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
+/// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
+/// its current await; whatever it spawned keeps running.
+/// The hook is also cut by
+/// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
+/// started when it expires is skipped.
 pub trait BeforeApplicationShutdown: Construct<Scope: HookCapable> {
+    /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
+    /// The hook, handed the shutdown's signal.
     fn before_application_shutdown(&self, signal: &Signal) -> impl Future<Output = ()> + Send;
 }
 
+/// Runs last in the shutdown sequence, in the reverse of the init order, after every
+/// transport's `close`: the final log line, a deregistration that must follow the last request.
+///
+/// `signal` is the trigger that won. Returns nothing: a panic or an overrun is recorded in the
+/// shutdown's outcome as `ShutdownFailure::Hook`.
+///
+/// Implementing the trait is half of it: the type's [`Construct::hooks`] registers the hook.
+/// `#[injectable]` and `#[controller]` write that registration for every hook trait the type
+/// implements; a hand-written `Construct` calls the matching [`Hooks`] method or
+/// [`hooks!`](crate::hooks!). Only a singleton may have one: the trait requires a
+/// [`HookCapable`] scope, and an `Auto` type the wiring pass infers per-execution is refused at
+/// `wire()` as `WiringError::HooksOnPerExecution`.
+///
+/// `TIMEOUT` bounds the hook, [`Bound::Default`] taking
+/// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
+/// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
+/// its current await; whatever it spawned keeps running.
+/// The hook is also cut by
+/// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
+/// started when it expires is skipped.
+///
+/// ```
+/// use ulo::{OnApplicationShutdown, Signal, injectable};
+///
+/// pub struct Farewell;
+///
+/// #[injectable]
+/// impl Farewell {
+///     fn new() -> Self {
+///         Farewell
+///     }
+/// }
+///
+/// impl OnApplicationShutdown for Farewell {
+///     async fn on_application_shutdown(&self, signal: &Signal) {
+///         eprintln!("stopped by {signal}");
+///     }
+/// }
+/// ```
 pub trait OnApplicationShutdown: Construct<Scope: HookCapable> {
+    /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
+    /// The hook, handed the shutdown's signal.
     fn on_application_shutdown(&self, signal: &Signal) -> impl Future<Output = ()> + Send;
 }
 
-/// Which hook a `ConnectError::Hook` or `ShutdownFailure::Hook` names.
+/// Which hook a `ConnectError::Hook` or `ShutdownFailure::Hook` names. `Display` writes the trait's
+/// name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HookKind {
+    /// [`OnModuleInit`], or an `on_init` closure.
     OnModuleInit,
+    /// [`OnApplicationBootstrap`].
     OnApplicationBootstrap,
+    /// [`OnModuleDestroy`], or an `on_destroy` closure.
     OnModuleDestroy,
+    /// [`BeforeApplicationShutdown`], or a `before_shutdown` closure.
     BeforeApplicationShutdown,
+    /// [`OnApplicationShutdown`], or an `on_shutdown` closure.
     OnApplicationShutdown,
 }
 
@@ -70,9 +241,37 @@ impl fmt::Display for HookKind {
     }
 }
 
-/// The hooks a [`Construct`] type registers. Each method compiles only when `T` implements the
-/// matching trait; a hand-written `Construct` impl calls the ones it implemented, and
-/// [`hooks!`](crate::hooks!) probes all five.
+/// The hooks a [`Construct`] type registers, filled by [`Construct::hooks`]. Each method compiles
+/// only when `T` implements the matching trait; a hand-written `Construct` impl calls the ones it
+/// implemented, and [`hooks!`](crate::hooks!) probes all five. A trait implemented and never
+/// registered here does not run. Calling a method twice registers the hook twice.
+///
+/// ```
+/// use ulo::scope::Singleton;
+/// use ulo::{BoxError, Construct, ConstructError, Dependencies, Hooks, OnModuleInit, Resolver};
+///
+/// pub struct Cache;
+///
+/// impl Construct for Cache {
+///     type Scope = Singleton;
+///
+///     fn dependencies(_d: &mut Dependencies) {}
+///
+///     async fn construct(_r: &Resolver<'_>) -> Result<Self, ConstructError> {
+///         Ok(Cache)
+///     }
+///
+///     fn hooks(h: &mut Hooks<Self>) {
+///         h.on_module_init();
+///     }
+/// }
+///
+/// impl OnModuleInit for Cache {
+///     async fn on_module_init(&self) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+/// }
+/// ```
 pub struct Hooks<T> {
     pub(crate) slots: Vec<TraitHook<T>>,
 }
@@ -82,6 +281,7 @@ impl<T> Hooks<T> {
         Hooks { slots: Vec::new() }
     }
 
+    /// Registers `T`'s [`OnModuleInit`] hook, bounded by its `TIMEOUT`.
     pub fn on_module_init(&mut self)
     where
         T: OnModuleInit,
@@ -93,6 +293,7 @@ impl<T> Hooks<T> {
         });
     }
 
+    /// Registers `T`'s [`OnApplicationBootstrap`] hook, bounded by its `TIMEOUT`.
     pub fn on_application_bootstrap(&mut self)
     where
         T: OnApplicationBootstrap,
@@ -104,6 +305,7 @@ impl<T> Hooks<T> {
         });
     }
 
+    /// Registers `T`'s [`OnModuleDestroy`] hook, bounded by its `TIMEOUT`.
     pub fn on_module_destroy(&mut self)
     where
         T: OnModuleDestroy,
@@ -115,6 +317,7 @@ impl<T> Hooks<T> {
         });
     }
 
+    /// Registers `T`'s [`BeforeApplicationShutdown`] hook, bounded by its `TIMEOUT`.
     pub fn before_application_shutdown(&mut self)
     where
         T: BeforeApplicationShutdown,
@@ -126,6 +329,7 @@ impl<T> Hooks<T> {
         });
     }
 
+    /// Registers `T`'s [`OnApplicationShutdown`] hook, bounded by its `TIMEOUT`.
     pub fn on_application_shutdown(&mut self)
     where
         T: OnApplicationShutdown,
@@ -246,9 +450,13 @@ fn not_run<T>(kind: HookKind, missing: &str) -> BoxError {
     format!("the {kind} hook of `{}` did not run: it was handed no {missing}", short_type_name(type_name::<T>())).into()
 }
 
-/// `Construct::hooks` filled by autoref probing: each of the five hooks registers when the
-/// concrete type implements its trait and is a no-op otherwise. `#[injectable]` emits the same
-/// probes; this macro offers them to a hand-written `Construct` impl that wants all five checked.
+/// Registers every lifecycle hook trait `Self` implements, for the body of a hand-written
+/// [`Construct::hooks`].
+///
+/// The argument is the `&mut Hooks<Self>` that method receives. Each of the five hooks registers
+/// when the concrete type implements its trait and is a no-op otherwise, decided by autoref
+/// probing at compile time, so a hook trait implemented later needs no edit here.
+/// `#[injectable]` and `#[controller]` emit the same probes.
 ///
 /// ```
 /// # struct Cache;

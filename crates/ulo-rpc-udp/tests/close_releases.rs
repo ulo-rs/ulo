@@ -1,6 +1,6 @@
 //! A server's `close` returns with its socket closed, the link still held: its address binds again
 //! at once, and a request a connected caller sends afterwards meets a closed port, which the OS
-//! reports to the caller's next read (F588). A socket left open until the link drops would hold
+//! reports to the caller's next read. A socket left open until the link drops would hold
 //! such a request where nothing reads it, and its caller would meet its own `Timeout`. Planted
 //! break: `close` leaving the writer running.
 

@@ -1,5 +1,6 @@
-//! The RPC extractors: [`Payload<T>`] and [`Inbound<T>`], each consuming the call's payload, a bare
-//! `Bytes` read as `Payload<Bytes>` is, and `CallHeaders` (in `transport`).
+//! The RPC extractors that consume the call's payload: [`Payload<T>`], [`Inbound<T>`] and a bare
+//! `Bytes`, read as `Payload<Bytes>` is. `CallHeaders` and `RpcCx` implement `FromCall` beside
+//! their own types.
 
 use std::any::TypeId;
 use std::error::Error;
@@ -23,15 +24,51 @@ use crate::transport::{Body, Rpc, RpcCx};
 /// The name an extraction failure gives the payload.
 const PAYLOAD: &str = "payload";
 
-/// The call's payload, `d`, decoded by the link's codec: `Payload<NewInvoice>`. `Payload<Bytes>`
-/// is raw bytes, refused in `prepare` on a link reporting `binary: false`. A JSON payload that does
-/// not fit `T` fails as `Mismatched`, answered `unprocessable` as HTTP answers such a body 422,
-/// and one that is not JSON, or CBOR that does not decode as `T`, as `Malformed`, answered
-/// `bad_request`.
+/// The payload of a request or an event, decoded as `T` by the link's codec.
+///
+/// Use it for a call carrying one value; a streamed request is read with [`Inbound<T>`] instead.
+/// A frame with no payload decodes as `null`, which `()` and `Option<U>` accept.
+/// `Payload<Bytes>`, like a bare `Bytes` parameter, takes the raw bytes; it needs a link whose
+/// codec is CBOR, and the server refuses the handler at startup on a JSON link. `Valid<Payload<T>>`
+/// runs `T`'s [`Validate`] check after decoding and fails the call `unprocessable` with the field
+/// violations.
+///
+/// ```
+/// use ulo::{controller, handlers};
+/// use ulo_rpc::Payload;
+///
+/// #[derive(serde::Deserialize)]
+/// struct NewInvoice {
+///     customer: String,
+///     cents: u64,
+/// }
+///
+/// #[controller]
+/// struct Invoices;
+///
+/// #[handlers]
+/// impl Invoices {
+///     #[ulo_rpc::message("invoices.create")]
+///     async fn create(&self, Payload(invoice): Payload<NewInvoice>) -> String {
+///         format!("{} owes {}", invoice.customer, invoice.cents)
+///     }
+/// }
+/// ```
+///
+/// # Errors
+///
+/// A payload that does not decode fails the call before the handler runs, with an
+/// [`ExtractError`] the error handlers see:
+///
+/// - `Mismatched`, answered `unprocessable`, for JSON that parses and does not fit `T`, as HTTP
+///   answers such a body 422;
+/// - `Malformed`, answered `bad_request`, for bytes that are not JSON, and for CBOR that does not
+///   decode as `T`.
 #[derive(Clone, Debug)]
 pub struct Payload<T>(pub T);
 
 impl<T> Payload<T> {
+    /// The decoded value.
     pub fn into_inner(self) -> T {
         self.0
     }
@@ -135,21 +172,60 @@ fn cbor_category(raw: &ciborium::de::Error<std::io::Error>) -> String {
 
 const CBOR_CATEGORY: &str = "it does not decode as the expected type";
 
-/// A streamed request's items, `in` frames until `in_end`, each decoded as `T`: a parameter of
-/// this type makes the handler's shape a streamed request. An item that does not decode yields
-/// `Err` and ends the stream. A request whose items overflow the server's `max_queued_items` ends
-/// the same way, with [`ExtractError::Overflowed`], and one whose items overflow its
-/// `max_queued_bytes` with [`ExtractError::OverflowedBytes`], the items not yet read dropped, on
-/// whatever task reads it; the call is answered `unavailable` with the reason `overflow` whatever
-/// the handler returns. An item over `max_queued_bytes` on its own ends the request with
-/// [`ExtractError::TooLarge`] naming the bound, and the call is answered `bad_request` with the
-/// reason `payload_too_large`, and so does an item the link refused for its size, the TCP link's
-/// `max_frame`, `TooLarge` naming the link's bound. A request still being read on another task
-/// when its call ends before `in_end` yields there the items that had arrived, then
-/// [`ExtractError::Cancelled`] when the caller left, its `cancel` arriving or its link losing it,
-/// and [`ExtractError::CallEnded`] when the server ended the call: its handler answered, its
-/// deadline passed, the drain ended it, or a reply frame failed to send for a fault of the
-/// server's own side, a broker publish among them.
+/// A streamed request's items, each decoded as `T`: a parameter of this type makes the handler's
+/// call shape client-streaming, or bidirectional when the handler also returns a stream. A client
+/// sends one with [`RpcClient::send_stream`](crate::RpcClient::send_stream) or
+/// [`RpcClient::duplex`](crate::RpcClient::duplex).
+///
+/// It is a [`Stream`] of `Result<T, ExtractError>` that ends once the caller sends `in_end`. The
+/// items wait in a queue bounded by the server's
+/// [`max_queued_items`](crate::Server::max_queued_items) and
+/// [`max_queued_bytes`](crate::Server::max_queued_bytes) until the handler reads them, on its own
+/// task or another. `Inbound<Bytes>` takes each item's raw bytes, on a CBOR link only.
+///
+/// ```
+/// use futures_util::StreamExt;
+/// use ulo::{controller, handlers};
+/// use ulo_rpc::{ExtractError, Inbound};
+///
+/// #[derive(serde::Deserialize)]
+/// struct Row {
+///     cents: u64,
+/// }
+///
+/// #[controller]
+/// struct Imports;
+///
+/// #[handlers]
+/// impl Imports {
+///     #[ulo_rpc::message("rows.import")]
+///     async fn import(&self, mut rows: Inbound<Row>) -> Result<u64, ExtractError> {
+///         let mut total = 0;
+///         while let Some(row) = rows.next().await {
+///             total += row?.cents;
+///         }
+///         Ok(total)
+///     }
+/// }
+/// ```
+///
+/// # Errors
+///
+/// A failure yields one `Err` item and ends the stream:
+///
+/// - an item that does not decode as `T`: `Mismatched` or `Malformed`, as [`Payload`] reports them;
+/// - an item arriving with `max_queued_items` items waiting: [`ExtractError::Overflowed`]; one that
+///   would take the bytes waiting past `max_queued_bytes`: [`ExtractError::OverflowedBytes`]. The
+///   unread items are dropped, and the call is answered `unavailable` with the reason `overflow`
+///   whatever the handler returns;
+/// - an item over `max_queued_bytes` on its own, or one the link refused for its size, such as the
+///   TCP link's `max_frame`: [`ExtractError::TooLarge`] naming that bound, and the call is answered
+///   `bad_request` with the reason `payload_too_large`;
+/// - the call ending before `in_end` while another task still reads the stream: that task reads
+///   the items that had arrived, then [`ExtractError::Cancelled`] when the caller left (its
+///   `cancel` arrived or its link lost it), or [`ExtractError::CallEnded`] when the server ended the
+///   call (its handler answered, its deadline passed, the drain ended it, or a reply frame failed
+///   to send through a fault on the server's side).
 pub struct Inbound<T> {
     pub(crate) items: BoxStream<'static, Result<T, ExtractError>>,
 }
@@ -240,7 +316,7 @@ mod tests {
         decode_in::<T>(codec, &data).err().expect("the payload does not decode").is_mismatch()
     }
 
-    /// Q34-38: HTTP's rule on the JSON codec, JSON that does not fit `T` a misfit, a map key that
+    /// HTTP's rule on the JSON codec, JSON that does not fit `T` a misfit, a map key that
     /// is not the number `T` asks for among them, and bytes that are not JSON not one; CBOR's
     /// failures never are. Planted break: `Syntax` read as a misfit whatever the bytes.
     #[test]

@@ -24,6 +24,8 @@ pub struct RuntimeExecutor {
 }
 
 impl RuntimeExecutor {
+    /// An executor spawning on `runtime`, its tasks untracked. A server built on [`Serve`](crate::Serve)
+    /// takes [`Serve::executor`](crate::Serve::executor) instead, so `close_after` reaches them.
     pub fn new(runtime: Arc<dyn Runtime>) -> RuntimeExecutor {
         RuntimeExecutor { runtime, turns: None }
     }
@@ -59,6 +61,8 @@ pub struct RuntimeTimer {
 }
 
 impl RuntimeTimer {
+    /// hyper's timer over `timer`, the app's clock: an `Arc` of the app's runtime, which is a
+    /// [`Timer`](ulo::Timer) too, serves.
     pub fn new(timer: Arc<dyn ulo::Timer>) -> RuntimeTimer {
         RuntimeTimer { timer }
     }

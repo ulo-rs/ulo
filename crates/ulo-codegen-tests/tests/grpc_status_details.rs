@@ -1,7 +1,6 @@
-//! The `google.rpc.Status` an error's details travel in, in `grpc-status-details-bin` (transports
-//! DESIGN §2.4, §6.2): `ErrorInfo`, `BadRequest`, `Help` and `RetryInfo`, a `Json` detail as a
-//! `google.protobuf.Value` in an `Any`, no trailer for an error without details, and the code an
-//! error is sent with. Capability: gRPC `Details` (G19).
+//! The `google.rpc.Status` an error's details travel in, in `grpc-status-details-bin`:
+//! `ErrorInfo`, `BadRequest`, `Help` and `RetryInfo`, a `Json` detail as a `google.protobuf.Value`
+//! in an `Any`, no trailer for an error without details, and the code an error is sent with.
 
 mod support;
 mod wire;

@@ -1,6 +1,6 @@
-//! The test fairing that copies `Routing` from rocket's request-local cache onto a response header
-//! the suite reads, since rocket's `Response` has no extensions and every declared capability is
-//! asserted.
+//! [`RoutingFairing`], which copies `Routing` from rocket's request-local cache onto the response
+//! header the suite reads, since rocket's `Response` carries no extensions for a middleware to read
+//! it from. Behind the `rocket` feature.
 
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::{Request, Response};
@@ -8,9 +8,10 @@ use ulo_http::Routing;
 
 use crate::{ROUTING_HEADER, routing_label};
 
-/// Attach to the host's `Rocket<Build>` in the adapter's conformance host. It reads the
-/// `Option<Routing>` the rocket adapter caches per request and writes [`ROUTING_HEADER`]; a
-/// response the app did not give finds `None` and gets no header.
+/// The fairing a rocket host attaches to its `Rocket<Build>` in its conformance host, in place of
+/// the middleware other hosts write. It reads the `Option<Routing>` the rocket adapter caches per
+/// request and writes [`ROUTING_HEADER`] from it; a response the app did not give finds `None` and
+/// gets no header. Needs the `rocket` feature.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RoutingFairing;
 

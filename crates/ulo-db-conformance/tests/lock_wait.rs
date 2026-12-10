@@ -62,7 +62,7 @@ impl MigrationLock for Fake {
                     Timer::sleep(&<OnTokio as Harness>::runtime(), bound / 2).await;
                     Err(LockTimedOut::new(bound).into())
                 }
-                // The lock's grant lands just inside the bound.
+                // The lock is granted inside the bound.
                 "late" | "late-slow" | "late-bound-slow" => {
                     let wait = match mode.as_str() {
                         "late" => bound - Duration::from_millis(60),
@@ -132,8 +132,8 @@ impl Module for Root {
 /// Runs `fut` on a runtime whose clock is paused: it moves only when every task is waiting on it,
 /// and then to the nearest deadline. Each wait below passes exactly as long as it names, however
 /// loaded the machine is, so the order in which the lock's grant, the migration and each bound fall
-/// is fixed by the numbers in the test and not by scheduling. A real clock left a margin of a few
-/// hundred milliseconds that a loaded runner could spend.
+/// is fixed by the numbers in the test and not by scheduling. A real clock would leave a margin of a
+/// few hundred milliseconds that a loaded runner could spend.
 fn on_a_paused_clock<F: Future>(fut: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -211,7 +211,7 @@ fn a_lock_step_the_store_calls_permanent_is_permanent() {
 }
 
 /// Planted break: the migrations counted against `connect_within` from the lock's request.
-/// The grant lands 60 ms before the bound and the migration takes 100 ms, so a migration counted
+/// The lock is granted 60 ms before the bound and the migration takes 100 ms, so a migration counted
 /// against `connect_within` from the lock's request would be cut.
 #[test]
 fn a_lock_granted_at_the_connect_bound_still_migrates() {

@@ -1,4 +1,4 @@
-//! Replies (transports DESIGN §3.1): any `T: IntoReply<Http>`. `Json<T>`'s reply impl sits beside
+//! Replies: any `T: IntoReply<Http>`. `Json<T>`'s reply impl sits beside
 //! its extractor in `extract::body`, and `Sse<S>`'s in `sse`.
 
 use bytes::Bytes;
@@ -21,6 +21,8 @@ pub struct Created<T> {
 }
 
 impl<T> Created<T> {
+    /// `body` answered 201 with `location` as its `Location`. A location that is not a valid
+    /// header value fails the reply when it is written, before anything reaches the client.
     pub fn at(location: impl Into<String>, body: T) -> Self {
         Created { location: location.into(), body }
     }
@@ -38,10 +40,13 @@ pub struct WithHeaders<T> {
 }
 
 impl<T> WithHeaders<T> {
+    /// `reply` with no header added yet.
     pub fn new(reply: T) -> Self {
         WithHeaders { reply, headers: Vec::new() }
     }
 
+    /// Adds one header line, appended beside any line of that name the reply already carries.
+    /// The name and value are parsed when the reply is written.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self

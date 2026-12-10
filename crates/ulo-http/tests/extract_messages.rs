@@ -1,10 +1,9 @@
-//! An extraction failure names what did not fit and never the value the caller sent (core DESIGN
-//! decision 74): a value of the wrong type, an unknown enum variant, an unknown field, a tuple of
-//! the wrong length, a missing field, a nested path and a syntax error, each holding a planted
-//! value, reach the problem document's `detail`, `Display`, `Debug` and `{:#?}` of the
-//! `ExtractError` and `Debug` of the `CallError` holding it with the path, the kind found and what
-//! was expected, and without the planted value. `Json<T>`, `Form<T>`, `Query<T>` and `Path<T>`
-//! each.
+//! An extraction failure names what did not fit and never the value the caller sent: a value of the
+//! wrong type, an unknown enum variant, an unknown field, a tuple of the wrong length, a missing
+//! field, a nested path and a syntax error, each holding a planted value, reach the problem
+//! document's `detail`, `Display`, `Debug` and `{:#?}` of the `ExtractError` and `Debug` of the
+//! `CallError` holding it with the path, the kind found and what was expected, and without the
+//! planted value. `Json<T>`, `Form<T>`, `Query<T>` and `Path<T>` each.
 
 mod o1_support;
 

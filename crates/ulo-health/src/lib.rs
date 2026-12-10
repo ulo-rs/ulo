@@ -1,9 +1,17 @@
-//! Health (integrations DESIGN §3.1-§3.3).
+//! Health checks with bounds, and the liveness, readiness and startup probes Kubernetes reads.
 //!
 //! A module contributes a [`Check`] with `m.contribute::<dyn Check>()`; [`HealthModule`] reads
 //! `Many<dyn Check>`, runs the checks concurrently under their bounds and answers three probes
-//! with Kubernetes' meanings through [`Readiness`]. A transport crate (`ulo-health-http`,
-//! `ulo-health-grpc`) serves the answers.
+//! with Kubernetes' meanings through [`Readiness`]. A transport crate serves the answers:
+//! `ulo-health-http` as three routes, `ulo-health-grpc` as `grpc.health.v1`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-health = "=0.1.0-alpha.3"
+//! # The HTTP probes; `ulo-health-grpc` for `grpc.health.v1`.
+//! ulo-health-http = "=0.1.0-alpha.3"
+//! ```
 //!
 //! ```
 //! # use std::sync::Arc;
@@ -21,6 +29,8 @@
 //! # }
 //! ```
 //!
+//! [`Check`] has a complete example of a check and the module contributing it.
+//!
 //! A check that does not answer within its bound is down, a probe arriving while a run is in
 //! flight shares that run, and no result is kept between runs, so a probe never reads a stale
 //! "up". The bounds run on the app's `Timer`, which the health module requires.
@@ -34,6 +44,8 @@
 //!
 //! A lazily loaded module cannot contribute a check: `load` refuses the contribution with
 //! `LoadRefusal::Contribution`, since the collection was read at `connect`.
+
+#![warn(missing_docs)]
 
 mod check;
 mod module;

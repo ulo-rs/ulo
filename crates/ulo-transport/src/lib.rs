@@ -1,15 +1,68 @@
-//! The transport-neutral half of every `ulo` transport (transports DESIGN §1, §2): how a handler
-//! parameter is built from a call ([`FromCall`]), how a handler's answer becomes a reply
-//! ([`IntoReply`]), the one error model ([`CallError`], [`ErrorKind`], [`Classify`], [`Details`]),
-//! extraction failures ([`ExtractError`]) and decode failures described without their input
-//! ([`decode_json`], [`Misfit`]), declarative validation ([`Valid`], [`Validate`]),
-//! declared metadata ([`Metadata`]), load shedding ([`Admission`]), the count a server setting
-//! bounds ([`Count`]), call spans ([`span`]), stream-end tracking ([`Tracked`]), the tasks a
-//! server spawns ([`TaskSet`]), how long a link's connection outlives `close` ([`CUT_GRACE`]), the one way a server builds its `prepare` failure
-//! ([`prepare`]), and the runtime-free primitives a link or host is built from ([`sync`]).
+//! The transport-neutral half of every `ulo` transport: how a handler parameter is built from a
+//! call, how a handler's answer becomes a reply, the one error model every transport renders, and
+//! the runtime-free kit a transport, link or host is built from. Each transport says only how
+//! these look on its wire.
 //!
-//! Each transport says only how these look on its wire. A transport's `Cx` implements
-//! `AsRef<ExecutionRef>`, which is how the impls here reach the call's execution.
+//! An application seldom names this crate: `ulo-http`, `ulo-rpc`, `ulo-ws` and `ulo-grpc` each
+//! re-export what a handler writes from it ([`CallError`], [`ErrorKind`], [`Classify`],
+//! [`Valid`], [`Validate`] and the two derives). A crate that writes a transport, an extractor, a
+//! link or a host depends on it directly:
+//!
+//! ```toml
+//! [dependencies]
+//! ulo-transport = "=0.1.0-alpha.3"
+//! ```
+//!
+//! A pre-release is pinned with `=`: Cargo takes a later pre-release of the same version for a
+//! requirement on an earlier one, and a pre-release may break the API.
+//!
+//! # Cargo features
+//!
+//! - `validator`: the `validator_bridge` module, which reads rules written for the `validator`
+//!   crate as [`FieldViolation`]s. Off by default.
+//!
+//! # Where to start
+//!
+//! - Errors: a domain error derives [`Classify`] and converts into a [`CallError`] with `?`;
+//!   [`CallError::from_boxed`] maps any boxed error to a kind; [`Details`] carries typed detail.
+//! - Parameters: a transport implements [`FromCall`] for its extractors and fails with an
+//!   [`ExtractError`]; [`decode_json`] and [`DecodeFailure`] decode a body without echoing it;
+//!   [`Valid`] validates any extractor whose value implements [`Validate`].
+//! - Replies: a transport implements [`IntoReply`] for what its handlers may return.
+//! - Serving: [`Admission`] sheds load over an in-flight bound, [`Count`] spells that bound,
+//!   [`span::call`] opens the call's span, [`Tracked`] reports how a streamed reply ended,
+//!   [`TaskSet`] and [`Turns`] own the tasks a server spawns, [`prepare`] builds a server's
+//!   configuration refusal, and [`CUT_GRACE`] bounds how long a link's connection outlives `close`.
+//! - Links and hosts: [`sync::ordered`] and [`sync::Watch`], which need no runtime.
+//!
+//! A transport's `Cx` implements `AsRef<ExecutionRef>`, which is how the impls here, [`Injected`]
+//! among them, reach the call's execution.
+//!
+//! ```
+//! use ulo_transport::{CallError, Classify, ErrorKind};
+//!
+//! #[derive(Debug, Classify)]
+//! #[classify(not_found)]
+//! struct NoSuchTenant;
+//! # impl std::fmt::Display for NoSuchTenant {
+//! #     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("no such tenant") }
+//! # }
+//! # impl std::error::Error for NoSuchTenant {}
+//!
+//! fn tenant(name: &str) -> Result<u32, CallError> {
+//!     match name {
+//!         "acme" => Ok(7),
+//!         _ => Err(NoSuchTenant)?,
+//!     }
+//! }
+//!
+//! let error = tenant("globex").unwrap_err();
+//! assert_eq!(error.kind(), ErrorKind::NotFound);
+//! assert_eq!(error.message(), "no such tenant");
+//! assert!(error.source_as::<NoSuchTenant>().is_some());
+//! ```
+
+#![warn(missing_docs)]
 
 mod admission;
 mod count;
@@ -37,9 +90,9 @@ pub mod sync;
 #[doc(hidden)]
 pub mod __private;
 
-/// What `#[derive(Classify)]` and `#[derive(Validate)]` call, under the same name in every crate
-/// that re-exports the derives, so the generated code reaches it through whichever one the
-/// deriving crate depends on.
+/// What the code `#[derive(Classify)]` and `#[derive(Validate)]` generate calls. `ulo-http`,
+/// `ulo-rpc`, `ulo-ws` and `ulo-grpc` re-export it under the same name, so the generated code
+/// reaches it through whichever of them the deriving crate depends on. Not part of the public API.
 #[doc(hidden)]
 pub mod __derive {
     pub use crate::ErrorBounds;

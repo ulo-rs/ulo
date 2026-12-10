@@ -1,3 +1,8 @@
+//! The interop server: [`ulo_grpc_interop::TestService`] on `HOST:PORT` (default
+//! `127.0.0.1:10000`), gzip offered on replies, reflection off, and TLS when `TLS_CERT` and
+//! `TLS_KEY` both name PEM files. `ulo-grpc-interop certs DIR` writes a test CA and a server
+//! certificate into `DIR` instead of serving.
+
 use std::path::Path;
 
 use ulo_grpc::{Encoding, Server};

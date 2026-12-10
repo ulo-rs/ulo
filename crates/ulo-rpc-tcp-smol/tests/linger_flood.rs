@@ -1,4 +1,4 @@
-//! The linger a server's `close` leaves on each connection (F484) reads and discards what the peer
+//! The linger a server's `close` leaves on each connection reads and discards what the peer
 //! still sends until the peer closes its half or `CUT_GRACE` passes. Its loop must hand the
 //! executor a turn every `READS_PER_TURN` reads: on smol a read answers at once while the bytes keep
 //! arriving, so a loop that awaits nothing else would hold its thread, and the grace's deadline,

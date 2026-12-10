@@ -1,11 +1,11 @@
 //! An application's own `UpgradeHandler` answering 101 to an HTTP/1.x request carrying
 //! `Transfer-Encoding`, whatever protocol it switches to, has the 101 replaced by the 400 problem
 //! document with `Connection: close`, and the request's upgrade future does not yield the
-//! connection (RFC 9112 §6.1, transports DESIGN decision 338, F702). The head check refuses only a
-//! WebSocket handshake carrying it, so a request whose upgrade is never answered 101 keeps its
-//! framing: `curl --http2` sends `Upgrade: h2c` on a chunked `POST` upload, and the route, or the
-//! upgrade handler declining the switch, answers it as before. The wire is held by the HTTP
-//! conformance scenario `handshake_with_transfer_encoding_refused` on every host.
+//! connection (RFC 9112 §6.1). The head check refuses only a WebSocket handshake carrying it, so a
+//! request whose upgrade is never answered 101 keeps its framing: `curl --http2` sends `Upgrade:
+//! h2c` on a chunked `POST` upload, and the route, or the upgrade handler declining the switch,
+//! answers it. The wire is held by the HTTP conformance scenario
+//! `handshake_with_transfer_encoding_refused` on every host.
 
 mod o1_support;
 

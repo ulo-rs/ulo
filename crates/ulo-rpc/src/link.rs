@@ -1,5 +1,6 @@
-//! The link SPI, written without macros (transports DESIGN §5.3): what each RPC transport crate
-//! implements once, TCP, UDP, NATS, Redis, RabbitMQ, MQTT and Kafka.
+//! The link SPI: what each RPC transport crate implements once, TCP, UDP, NATS, Redis, RabbitMQ,
+//! MQTT and Kafka. Start from [`Link`]. An application picks a link crate and never implements
+//! this.
 //!
 //! A link moves frames. `ulo_rpc::Server<L>` drives its server side, [`Link::listen`], and
 //! [`RpcClient`](crate::RpcClient) its client side, [`Link::connect`]; routing, execution, the
@@ -49,7 +50,49 @@ use crate::frame::Frame;
 pub use crate::held::ClientProbe;
 pub use crate::held::{CANCEL_HOLD, HoldUntil};
 
-/// One RPC transport's frame carriage.
+/// One RPC transport's frame carriage: the trait a link crate implements, once, for both sides.
+///
+/// [`Server<L>`](crate::Server) drives the server side through [`listen`](Self::listen), and
+/// [`RpcClient`](crate::RpcClient) the client side through [`connect`](Self::connect). The link
+/// moves [`Frame`]s and reports what it can do in [`capabilities`](Self::capabilities); routing,
+/// executions, deadlines and cancellation are `ulo-rpc`'s. The calls arrive in this order on a
+/// server: `prepare`, `max_inflight` and `subscribable` before any I/O, then `listen`, then
+/// `drain` and `close` at shutdown. `ulo-rpc-conformance` holds a link to its declared
+/// capabilities.
+///
+/// The smallest link, which accepts no call:
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use ulo::{BoxError, Runtime};
+/// use ulo_rpc::link::Inbound;
+/// use ulo_rpc::{Capabilities, DeliveryMode, Link, Outbound, Subscription};
+///
+/// struct Closed;
+///
+/// impl Link for Closed {
+///     const NAME: &'static str = "closed";
+///
+///     fn capabilities(&self) -> Capabilities {
+///         Capabilities::new(DeliveryMode::Addressed).without_every_instance("a caller addresses one server")
+///     }
+///
+///     async fn listen(&self, _subscriptions: &[Subscription]) -> Result<Inbound, BoxError> {
+///         Ok(Box::pin(futures_util::stream::empty()))
+///     }
+///
+///     async fn connect(&self, _runtime: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
+///         Err("this link has no client side".into())
+///     }
+///
+///     async fn drain(&self) {}
+///
+///     async fn close(&self) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+/// }
+/// ```
 ///
 /// **A lost caller.** A link that learns a caller left with calls in flight delivers `cancel` for
 /// each with no reply path ([`Delivery::reply`] `None`), and from then on must fail each reply send
@@ -65,6 +108,8 @@ pub trait Link: Send + Sync + 'static {
     /// The link's name, `LinkInfo::name` and a `Configure` error's: `tcp`, `nats`, ...
     const NAME: &'static str;
 
+    /// What the link carries and how it delivers, read by the server when it prepares and by the
+    /// client when it is built.
     fn capabilities(&self) -> Capabilities;
 
     /// What can fail before any I/O: endpoint text, `Tls`, a broker URL. Called from
@@ -144,21 +189,20 @@ pub trait Link: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// The broker the link was configured with, already redacted: its URL written through
-    /// `ulo::secrets::setting_url`, so no userinfo, query or fragment is in it, nor any text that
-    /// could precede an `@` of the URL, or, for a link whose setting is a list (NATS servers, Kafka
-    /// brokers), written through `ulo::secrets::setting_url_list`, which also reports an element
-    /// that could continue a password or a query of the element before it as `[unreadable]`: an
-    /// element holding no `@` is `[unreadable]` when any later element holds one, so the first host
-    /// of `nats://a:4222,nats://u:p@b:4222` is not reported, nor, scheme included, any element
-    /// after one holding a `?` or `#`, so no part of a query or fragment is; a list whose servers
-    /// each carry credentials of their own and no query reads in full. What still prints is part
-    /// of a password, one opening with a scheme token after a comma and one holding an `@` and
-    /// then `,//`, each as `ulo::secrets::setting_url_list` states. A link whose
-    /// setting is one URL redacts it whole, since a comma may sit inside its password. A server binding no address names itself by it in its shed log's `server`
-    /// field, after [`NAME`](Self::NAME), as it is answered. `None` leaves the field at `NAME`
-    /// alone, so a link wrapping another forwards it as it forwards `bound`; a link answering
-    /// [`bound`](Self::bound) is named by its addresses instead.
+    /// The broker the link was configured with, already redacted; `None` by default.
+    ///
+    /// A server binding no address names itself by it in its shed log's `server` field, after
+    /// [`NAME`](Self::NAME). `None` leaves the field at `NAME` alone, and a link answering
+    /// [`bound`](Self::bound) is named by its addresses instead. A link wrapping another forwards
+    /// it, as it forwards `bound`.
+    ///
+    /// A link whose setting is one URL writes it through [`ulo::secrets::setting_url`], which
+    /// leaves out the userinfo, the query, the fragment and any text that could precede an `@`. It
+    /// is redacted as one URL, never split at a comma, since a comma may sit inside its password.
+    /// A link whose setting is a list
+    /// (NATS servers, Kafka brokers) writes it through [`ulo::secrets::setting_url_list`], which
+    /// also reports as `[unreadable]` an element that could continue a password or a query of the
+    /// element before it; its documentation states what can still print.
     fn endpoint(&self) -> Option<String> {
         None
     }
@@ -183,10 +227,13 @@ pub type Inbound = BoxStream<'static, Delivery>;
 /// which the server answers as an item over its own byte bound, `bad_request` with
 /// `payload_too_large`.
 pub struct Delivery {
+    /// The frame that arrived.
     pub frame: Frame,
     /// `None` for an event. A link may attach one to an event to carry the caller's address
     /// ([`ReplyPath::peer`]), which the server reads for `LinkInfo::peer` and never replies on.
     pub reply: Option<ReplyPath>,
+    /// How the server settles the delivery; [`Ack::none`] for a link whose broker acknowledges
+    /// nothing.
     pub ack: Ack,
 }
 
@@ -200,6 +247,7 @@ pub struct ReplyPath {
 }
 
 impl ReplyPath {
+    /// A reply path whose [`send`](Self::send) calls `send` for each frame.
     pub fn new<F>(send: F) -> Self
     where
         F: Fn(Frame) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync + 'static,
@@ -258,12 +306,14 @@ impl Ack {
         Ack { settle: Mutex::new(None) }
     }
 
+    /// Accepts the delivery: the settle function [`new`](Self::new) took runs with `true`.
     pub fn ack(self) {
         self.settle(true);
     }
 
-    /// AMQP `basic.reject` with `requeue = false`, which routes to a dead-letter exchange when one
-    /// is configured; Kafka commits the offset.
+    /// Rejects the delivery without requeue: the settle function runs with `false`. On AMQP that is
+    /// `basic.reject` with `requeue = false`, which routes to a dead-letter exchange when one is
+    /// configured; Kafka commits the offset.
     pub fn reject(self) {
         self.settle(false);
     }
@@ -299,7 +349,11 @@ pub(crate) type SendFrame = Box<dyn Fn(Pattern, Frame, Option<ReplyTo>) -> BoxFu
 /// `open` and then sent in their own order, a `cancel` alone. The same holds for a server's
 /// [`ReplyPath`]s.
 pub struct Outbound {
+    /// Publishes a frame on a pattern: called with the pattern, the frame, and the reply's
+    /// correlation for a `req` or an `open`, `None` for every other frame.
     pub send: SendFrame,
+    /// Every reply-lane frame for this client, `res`, `err`, `item`, `end` and `goaway`. Its end is
+    /// a lost connection: every call waiting on it fails `Unavailable`.
     pub replies: BoxStream<'static, Frame>,
 }
 
@@ -307,6 +361,7 @@ pub struct Outbound {
 /// TCP and UDP, an `_INBOX` subject, `correlation_id`, Correlation Data, a reply header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReplyTo {
+    /// The client's id for the call, which every reply frame for it carries.
     pub id: u64,
 }
 
@@ -316,10 +371,12 @@ pub struct ReplyTo {
 pub struct Pattern(Arc<str>);
 
 impl Pattern {
+    /// A pattern from its text, unchecked.
     pub fn new(pattern: impl Into<Arc<str>>) -> Self {
         Pattern(pattern.into())
     }
 
+    /// The pattern's text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -357,11 +414,14 @@ impl From<String> for Pattern {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Subscription {
+    /// The pattern to listen on.
     pub pattern: Pattern,
+    /// How many listening instances each message on it reaches.
     pub instances: Instances,
 }
 
 impl Subscription {
+    /// A subscription to `pattern` reaching `instances`.
     pub fn new(pattern: impl Into<Pattern>, instances: Instances) -> Self {
         Subscription { pattern: pattern.into(), instances }
     }
@@ -394,14 +454,14 @@ pub enum Instances {
     Every,
 }
 
-/// What a link can do and how it is configured, read by `Server::prepare` and by the client, and
-/// asserted by the conformance suite in both directions. Built from [`Capabilities::new`] and its
+/// What a link can do and how it is configured, read by `Server::prepare` and by the client, the
+/// abilities asserted by the conformance suite in both directions. Built from [`Capabilities::new`] and its
 /// setters, since the struct is `#[non_exhaustive]`.
 ///
-/// The public fields report the link's configuration: `binary`, `max_frame`, `ordering`, `shapes`
-/// and `delivery` say what the link is set up to speak and how it delivers, and change how the
-/// server and client behave on it. `delivery` is given to `new`, and each of the others has a
-/// setter of its own name taking the value; `binary` is `false` from `new`, a JSON link, and
+/// The public fields report the link's configuration. `binary`, `shapes` and `delivery` change
+/// how the server and the client behave on the link; `max_frame` and `ordering` describe it, and
+/// the link enforces its own frame limit. `delivery` is given to `new`, and each of the others has
+/// a setter of its own name taking the value; `binary` is `false` from `new`, a JSON link, and
 /// [`codec`](Self::codec) sets it from the link's codec.
 ///
 /// Every ability named by a `bool` accessor is `true` from `new`, the strict reading, so a link
@@ -429,11 +489,18 @@ pub struct Capabilities {
     /// reply item type, is `Bytes`. A streamed request of another type that writes raw bytes in an
     /// item fails at that item, after its `open`.
     pub binary: bool,
-    /// The largest frame the link carries, `None` for no limit of its own.
+    /// The largest frame the link carries, `None` for no limit of its own. Neither the server nor
+    /// the client reads it: the link enforces its own limit, failing a send with
+    /// [`FrameTooLarge`]. The conformance suite sends a payload one byte over it and expects
+    /// `payload_too_large`.
     pub max_frame: Option<u64>,
+    /// The delivery order the link keeps, as a description: neither the server, the client nor the
+    /// conformance suite reads it.
     pub ordering: Ordering,
     /// The call shapes the link carries; a handler of another shape is refused in `prepare`.
     pub shapes: &'static [Shape],
+    /// How a request reaches server instances listening on one pattern. On any mode but
+    /// `Addressed`, the server records the link's name as `messaging.system` on each call's span.
     pub delivery: DeliveryMode,
     native_backpressure: Absent,
     miss_signal: Absent,
@@ -493,18 +560,23 @@ impl Capabilities {
         }
     }
 
+    /// Sets [`binary`](Self#structfield.binary); [`codec`](Self::codec) sets it from a codec.
     pub const fn binary(self, binary: bool) -> Self {
         Capabilities { binary, ..self }
     }
 
+    /// Sets [`max_frame`](Self#structfield.max_frame).
     pub const fn max_frame(self, max_frame: Option<u64>) -> Self {
         Capabilities { max_frame, ..self }
     }
 
+    /// Sets [`ordering`](Self#structfield.ordering).
     pub const fn ordering(self, ordering: Ordering) -> Self {
         Capabilities { ordering, ..self }
     }
 
+    /// Sets [`shapes`](Self#structfield.shapes): [`ALL_SHAPES`] unset, [`UNARY_ONLY`] for a link
+    /// that carries no stream.
     pub const fn shapes(self, shapes: &'static [Shape]) -> Self {
         Capabilities { shapes, ..self }
     }
@@ -530,10 +602,12 @@ impl Capabilities {
         self.native_backpressure.is_none()
     }
 
+    /// Declares the link without [`native_backpressure`](Self::native_backpressure), `reason` saying why.
     pub const fn without_native_backpressure(self, reason: &'static str) -> Self {
         Capabilities { native_backpressure: Some(reason), ..self }
     }
 
+    /// Why the link is without [`native_backpressure`](Self::native_backpressure); `None` when it has it.
     pub const fn why_not_native_backpressure(&self) -> Option<&'static str> {
         self.native_backpressure
     }
@@ -544,10 +618,12 @@ impl Capabilities {
         self.miss_signal.is_none()
     }
 
+    /// Declares the link without [`miss_signal`](Self::miss_signal), `reason` saying why.
     pub const fn without_miss_signal(self, reason: &'static str) -> Self {
         Capabilities { miss_signal: Some(reason), ..self }
     }
 
+    /// Why the link is without [`miss_signal`](Self::miss_signal); `None` when it has it.
     pub const fn why_not_miss_signal(&self) -> Option<&'static str> {
         self.miss_signal
     }
@@ -560,10 +636,12 @@ impl Capabilities {
         self.unserved_hold.is_none()
     }
 
+    /// Declares the link without [`unserved_hold`](Self::unserved_hold), `reason` saying why.
     pub const fn without_unserved_hold(self, reason: &'static str) -> Self {
         Capabilities { unserved_hold: Some(reason), ..self }
     }
 
+    /// Why the link is without [`unserved_hold`](Self::unserved_hold); `None` when it has it.
     pub const fn why_not_unserved_hold(&self) -> Option<&'static str> {
         self.unserved_hold
     }
@@ -576,10 +654,12 @@ impl Capabilities {
         self.durable_replies.is_none()
     }
 
+    /// Declares the link without [`durable_replies`](Self::durable_replies), `reason` saying why.
     pub const fn without_durable_replies(self, reason: &'static str) -> Self {
         Capabilities { durable_replies: Some(reason), ..self }
     }
 
+    /// Why the link is without [`durable_replies`](Self::durable_replies); `None` when it has it.
     pub const fn why_not_durable_replies(&self) -> Option<&'static str> {
         self.durable_replies
     }
@@ -595,10 +675,12 @@ impl Capabilities {
         self.confirmed_drain.is_none()
     }
 
+    /// Declares the link without [`confirmed_drain`](Self::confirmed_drain), `reason` saying why.
     pub const fn without_confirmed_drain(self, reason: &'static str) -> Self {
         Capabilities { confirmed_drain: Some(reason), ..self }
     }
 
+    /// Why the link is without [`confirmed_drain`](Self::confirmed_drain); `None` when it has it.
     pub const fn why_not_confirmed_drain(&self) -> Option<&'static str> {
         self.confirmed_drain
     }
@@ -612,10 +694,12 @@ impl Capabilities {
         self.ordered_control.is_none()
     }
 
+    /// Declares the link without [`ordered_control`](Self::ordered_control), `reason` saying why.
     pub const fn without_ordered_control(self, reason: &'static str) -> Self {
         Capabilities { ordered_control: Some(reason), ..self }
     }
 
+    /// Why the link is without [`ordered_control`](Self::ordered_control); `None` when it has it.
     pub const fn why_not_ordered_control(&self) -> Option<&'static str> {
         self.ordered_control
     }
@@ -643,10 +727,12 @@ impl Capabilities {
         self.single_delivery.is_none()
     }
 
+    /// Declares the link without [`single_delivery`](Self::single_delivery), `reason` saying why.
     pub const fn without_single_delivery(self, reason: &'static str) -> Self {
         Capabilities { single_delivery: Some(reason), ..self }
     }
 
+    /// Why the link is without [`single_delivery`](Self::single_delivery); `None` when it has it.
     pub const fn why_not_single_delivery(&self) -> Option<&'static str> {
         self.single_delivery
     }
@@ -668,10 +754,12 @@ impl Capabilities {
         self.every_instance.is_none()
     }
 
+    /// Declares the link without [`every_instance`](Self::every_instance), `reason` saying why.
     pub const fn without_every_instance(self, reason: &'static str) -> Self {
         Capabilities { every_instance: Some(reason), ..self }
     }
 
+    /// Why the link is without [`every_instance`](Self::every_instance); `None` when it has it.
     pub const fn why_not_every_instance(&self) -> Option<&'static str> {
         self.every_instance
     }
@@ -749,6 +837,7 @@ pub enum Ordering {
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct NoDestination {
+    /// The pattern the request named.
     pub pattern: String,
 }
 
@@ -777,6 +866,7 @@ impl Error for NoDestination {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct NoTimer {
+    /// The transport's name as it reads in prose.
     pub link: &'static str,
 }
 
@@ -866,6 +956,7 @@ impl Error for ConnectTimedOut {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct Misconfigured {
+    /// What is misconfigured, the text the error displays.
     pub source: BoxError,
 }
 
@@ -904,6 +995,7 @@ pub struct CallerGone {
 }
 
 impl CallerGone {
+    /// `why` is what the link saw, as it reads in a log line.
     pub const fn new(why: &'static str) -> Self {
         CallerGone { why }
     }
@@ -924,7 +1016,9 @@ impl Error for CallerGone {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct FrameTooLarge {
+    /// The frame's size in bytes.
     pub size: u64,
+    /// The link's limit in bytes.
     pub limit: u64,
 }
 
@@ -966,6 +1060,7 @@ pub struct NameTooLong {
     /// What the name is, as it reads in prose: `"request pattern"` for a `req`, `"stream pattern"`
     /// for a streamed request's `open`, `"event pattern"`, `"header name"`.
     pub what: &'static str,
+    /// The name as the frame carried it.
     pub name: String,
     /// The longest such name the link carries, in bytes.
     pub limit: u64,
@@ -1007,6 +1102,7 @@ impl Error for NameTooLong {}
 pub struct NameInvalid {
     /// What the name is, as [`NameTooLong::what`] reads.
     pub what: &'static str,
+    /// The name as the frame carried it.
     pub name: String,
     /// What a name the link carries is made of, as it reads in prose.
     pub allowed: &'static str,
@@ -1037,7 +1133,9 @@ impl Error for NameInvalid {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct FrameUnencodable {
+    /// The codec that refused the frame.
     pub codec: Codec,
+    /// The encoder's error.
     pub source: BoxError,
 }
 
@@ -1404,10 +1502,12 @@ pub struct PlantedPanic {
 
 #[cfg(feature = "conformance-probe")]
 impl PlantedPanic {
+    /// A panic with `message` in each watched task named `task`, armed by [`fire`](Self::fire).
     pub fn new(task: &'static str, message: &'static str) -> Self {
         PlantedPanic { task, message, fired: Arc::new(ulo_transport::sync::Watch::new(false)) }
     }
 
+    /// Makes each planted task panic, at once or at its first poll.
     pub fn fire(&self) {
         self.fired.modify(|fired| *fired = true);
     }

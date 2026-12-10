@@ -1,57 +1,139 @@
-//! The NATS link for `ulo-rpc` (transports DESIGN §5.3): the payload as the message body with
-//! NATS headers, replies on the `_INBOX` subject, stream items on the inbox. At-most-once;
-//! ordered per publisher and subject; the maximum payload read from the server's `INFO`;
-//! `Competing` through a queue group, the application's root module's full type path unless
-//! `.group(..)` names one, and an event declared `every_instance` through a plain subscription,
-//! which reaches every instance; no-responders maps to `Unavailable`, and so does a call waiting when
-//! the client's connection drops, since async-nats resubscribes the inbox but what was published
-//! to it meanwhile is gone; the drain is NATS's drain protocol, which async-nats ends without
-//! waiting for the server to stop routing, so a request routed to the draining instance in between
-//! can be lost and its caller sees its own `Timeout` (declared without `confirmed_drain`); `tls://` selects
-//! TLS, and a `nats://` server requiring it upgrades the connection, either trusting the platform's
-//! root certificates. The process reads them once while any link holds them and writes them to one
-//! PEM file in the OS temp directory, removed once the last link and connection holding it have
-//! dropped it; a process killed first leaves that one file, uniquely named and holding public
-//! data. A server's `listen` waits for the load on either scheme, and so does a `tls://` client's
-//! connect, each for at most [`Nats::roots_timeout`], 30 s by default, timed on the clock that
-//! times its `connect_within`; a `nats://` client does not wait.
-//! async-nats reconnects a connection with the options it was made with, so a connection made
-//! without the file, a `nats://` client's made before the load ends or a `nats://` server's whose
-//! load outlasted the bound, has none at its reconnects either, and if its server upgrades it,
-//! async-nats reads the platform's store on the thread polling it. A `tls://` link whose load
-//! outlasts the bound is refused. A `nats://` link whose load fails connects without the file.
-//! A server's `listen` and a client's connect then wait for the NATS server at most
-//! [`Nats::connect_within`], 30 s unset, its `INFO` included, and a wait that runs out fails with
-//! [`ConnectTimedOut`].
+//! The NATS link for `ulo-rpc`: [`Nats`] carries an application's RPC calls over a NATS server,
+//! each pattern a subject. Hand it to [`ulo_rpc::Server::new`] to serve the app's handlers, or to
+//! [`ulo_rpc::RpcClientModule::for_root`] or [`ulo_rpc::RpcClient::new`] to call them.
 //!
-//! The crate is tokio-bound: the link spawns through `ulo-runtime-tokio`, so it is built inside a tokio
-//! runtime or given one with `with_handle`.
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-rpc = "=0.1.0-alpha.3"
+//! ulo-rpc-nats = "=0.1.0-alpha.3"
+//! ```
 //!
-//! A server's `close` answers every call it still holds `unavailable` with the shutdown phrase in
-//! its first poll, and drops a reply sent after it. A reply finding async-nats's command channel
-//! full waits for room, so a long streamed reply is paced by the connection, and one still waiting
-//! when `close` runs is dropped. An answer of `close`'s own that finds the channel full waits for
-//! room too, so it reaches the caller only if the `close` is not cut first. A request arriving
-//! once `close` has answered the calls it held is refused `unavailable` rather than held. A task
-//! holds the server's connection for up to two seconds on the app's clock after `close`, completed
-//! or cut, until what was queued before then is written, since async-nats discards what it has not
-//! written once its last handle drops. Against a server that stopped reading, the connection
-//! outlives the task until the server reads again, the connection is reported lost, or the process
-//! exits: async-nats's connection task does not see its last handle go while its writes are held.
+//! The crate has no cargo feature for applications: `integration` and `conformance-probe` build its
+//! own test suite. TLS is always compiled in. The crate is tokio-bound: the link spawns its
+//! connections and tasks through `ulo-runtime-tokio`, so it is built inside a tokio runtime or
+//! given one with [`Nats::with_handle`].
 //!
 //! ```
-//! # fn f(app: ulo::App<ulo::Connected>) {
-//! app.bind(ulo_rpc::Server::new(ulo_rpc_nats::Nats::url("nats://bus:4222")));
+//! use ulo::module;
+//! use ulo_rpc::{RpcClientModule, Server};
+//! use ulo_rpc_nats::Nats;
+//!
+//! // Serving: every handler the app mounts, each pattern subscribed as a subject.
+//! # fn serve(app: ulo::App<ulo::Connected>) {
+//! app.bind(Server::new(Nats::url("nats://bus:4222")));
 //! # }
+//!
+//! // Calling: an `RpcClient` over the same NATS server, injected where this module is imported.
+//! #[module(imports = [RpcClientModule::for_root(Nats::url("nats://bus:4222"))])]
+//! pub struct BillingClientModule;
 //! ```
 //!
-//! On the wire a request is the payload published on the pattern's subject with a reply subject,
-//! an event the same without one, so `nats req invoices.create '{..}'` reaches a handler. Each
-//! reply message carries one envelope frame, `res`, `err`, `item` or `end`. A streamed request
-//! opens with an empty body and the header `ulo-t: open`; the server answers it on the reply
-//! subject with `ulo-t: opened` before the caller sends anything more, and the request's items,
-//! its end and every `cancel` travel on `ulo.rpc.control`, which every server instance reads, with
-//! the call's reply subject as their reply subject.
+//! # Delivery
+//!
+//! - At most once. NATS core stores no message: a request published while no instance subscribes
+//!   its subject reaches no one, and nothing acknowledges a request to NATS, so a server process
+//!   that dies while handling one leaves its caller to its own `Timeout`.
+//! - Ordered per publisher and subject.
+//! - A request, and an event left at its default, reaches one instance: a server subscribes each
+//!   pattern in a queue group, the application's root module's full type path unless
+//!   [`Nats::group`] names one. An event whose handler is declared `every_instance` is a plain
+//!   subscription and reaches every instance.
+//! - A frame is at most the server's `max_payload`, read from its `INFO`, 1 MiB on a NATS server
+//!   left at its default. The client refuses a larger request, event or streamed item before
+//!   publishing it, as `BadRequest` with `reason: "payload_too_large"`.
+//! - Over [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, a server answers a request `Unavailable` with a
+//!   `RetryAfter` detail: NATS pushes each message as it is published, and the link holds none
+//!   back.
+//!
+//! # When nothing handles a pattern
+//!
+//! - A request or streamed request on a subject no server subscribes is answered by NATS's
+//!   no-responders status, which the client reports as `Unavailable` with
+//!   `reason: "no_destination"`.
+//! - An event on such a subject is dropped, and the emit succeeds.
+//! - A server routes by the exact subject. A handler pattern holding a NATS wildcard, `*` or `>`,
+//!   subscribes to every subject it matches, and a request on any subject other than the pattern
+//!   as written is answered `Unavailable` with `reason: "pattern_unhandled"` unless a global error
+//!   handler claims it.
+//! - A request reaching a draining server can be lost: async-nats stops reading a drained
+//!   subscription before the NATS server has stopped routing to it, and its caller sees its own
+//!   `Timeout`.
+//!
+//! # Reconnects
+//!
+//! async-nats reconnects a lost connection with no limit on attempts, restoring its subscriptions.
+//!
+//! - A server keeps serving across the outage. A request published meanwhile reached another
+//!   instance of its queue group, or no one.
+//! - A client fails every call waiting on the lost connection `Unavailable`: the reply inbox is
+//!   resubscribed, but what was published to it meanwhile is gone. The next call opens a new
+//!   connection.
+//! - The first connection is tried once against each server in the url: a server's `bind` fails
+//!   when none answers, and a client's call fails `Unavailable`. A connection that is accepted
+//!   and never answered is bounded by [`Nats::connect_within`], 30 s unset, and fails with
+//!   [`ConnectTimedOut`].
+//!
+//! # What the NATS server needs
+//!
+//! - Message headers, which NATS servers support from 2.2: call headers, the frame kind and
+//!   no-responders travel in them.
+//! - Subject permissions, where the account sets them. A server's connection subscribes to each
+//!   pattern's subject and to `ulo.rpc.control`, publishes to the callers' `_INBOX.` subjects, and
+//!   at `close` subscribes and publishes to an `_INBOX.` subject of its own. A client's connection
+//!   publishes to the patterns' subjects and `ulo.rpc.control`, and subscribes to `_INBOX.`
+//!   subjects of its own.
+//! - No authentication: the link has no credentials setting, and async-nats does not send a user
+//!   or password written in the url's userinfo.
+//! - JetStream is not used.
+//!
+//! # TLS
+//!
+//! `tls://` requires TLS. On `nats://` async-nats upgrades the connection when the server's `INFO`
+//! requires TLS. Either trusts the platform's root certificates: the process reads them once while
+//! any link holds them, off the runtime's workers, and writes them to one PEM file in the OS temp
+//! directory, removed once the last link and connection holding it have dropped it. A process
+//! killed before then leaves that one file, uniquely named and holding public data.
+//!
+//! A server's `bind` waits for that load on either scheme, and a `tls://` client's connect waits for
+//! it too, each for at most [`Nats::roots_timeout`], 30 s unset. A `nats://` client does not wait.
+//! A `tls://` link whose load fails or outlasts the bound is refused; a `nats://` link connects
+//! without the file. async-nats reconnects a connection with the options it was made with, so a
+//! connection made without the file has none at its reconnects either, and if its server upgrades
+//! it, async-nats reads the platform's store on the thread polling it.
+//!
+//! A process linking more than one rustls crypto provider must install one with
+//! `CryptoProvider::install_default` before the app starts, or every `tls://` link is refused.
+//!
+//! # Shutdown
+//!
+//! The drain unsubscribes through NATS's drain protocol. A server's `close` answers every call it
+//! still holds `Unavailable` with the shutdown phrase in its first poll, and drops a reply sent
+//! after it. A request arriving once `close` has answered the calls it held is refused
+//! `Unavailable` rather than held.
+//!
+//! A reply finding async-nats's command channel full waits for room, so a long streamed reply is
+//! paced by the connection, and one still waiting when `close` runs is dropped. An answer of
+//! `close`'s own that finds the channel full waits for room too, and reaches the caller only if
+//! the `close` is not cut first.
+//!
+//! After `close`, completed or cut, a task holds the server's connection for up to two seconds on
+//! the app's clock until what was queued before then is written: async-nats discards what it has
+//! not written once its last handle drops. Against a NATS server that stopped reading, the
+//! connection outlives that task until the server reads again, the connection is reported lost,
+//! or the process exits.
+//!
+//! # Wire format
+//!
+//! A request is the payload published on the pattern's subject with a reply subject, an event the
+//! same without one, so `nats req invoices.create '{..}'` reaches a handler. Each reply message
+//! carries one envelope frame, `res`, `err`, `item` or `end`. A streamed request opens with an
+//! empty body and the header `ulo-t: open`; the server answers it on the reply subject with
+//! `ulo-t: opened` before the caller sends anything more, and the request's items, its end and
+//! every `cancel` travel on `ulo.rpc.control`, which every server instance subscribes to, with the
+//! call's reply subject as their reply subject.
+
+#![warn(missing_docs)]
 
 mod link;
 

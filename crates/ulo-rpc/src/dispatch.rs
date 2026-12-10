@@ -1,4 +1,4 @@
-//! Per-delivery execution (transports DESIGN §5.2): one execution per call, `deadline-ms` as its
+//! Per-delivery execution: one execution per call, `deadline-ms` as its
 //! deadline, a `deadline-ms` the server cannot read refused before any execution opens, a spent
 //! one, zero, answered `timeout` before any execution opens and with no error handler offered it,
 //! `cancel` as `ClientCancelled`, a link's `in_too_large` as the byte bound's refusal, the four
@@ -883,7 +883,7 @@ fn traced(shared: &Shared, headers: &CallHeaders, opts: ExecOptions) -> ExecOpti
 }
 
 /// A request's span is a server's; an event's handler is a consumer of the emitter's span, as
-/// OpenTelemetry's messaging conventions model it (integrations §6.2).
+/// OpenTelemetry's messaging conventions model it.
 fn call_span(shared: &Shared, exec: &Execution, arrived: Arrived, pattern: &str, handler: Option<&MountedHandler<Rpc>>) -> Span {
     let name = handler.map(|handler| format!("{}::{}", handler.controller(), handler.name()));
     let kind = if arrived == Arrived::Evt { span::Kind::Consumer } else { span::Kind::Server };

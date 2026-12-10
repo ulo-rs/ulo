@@ -2,13 +2,28 @@ use serde::Deserialize;
 use ulo::Secret;
 use ulo_config::Problems;
 
-/// MongoDB options. `Debug` prints the URI redacted.
+/// The options of [`Mongo`](crate::Mongo). `Debug` prints the URI redacted.
+///
+/// `validate` refuses a scheme other than `mongodb://` or `mongodb+srv://`, a URI naming no host
+/// or an empty one, and a `mongodb+srv://` URI naming more than one. It does no lookup.
+///
+/// ```toml
+/// [mongo]
+/// uri = "mongodb://app:secret@db:27017/?authSource=admin"
+/// max_pool_size = 20
+/// app_name = "orders"
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct MongoOptions {
-    /// `mongodb://` or `mongodb+srv://`, MongoDB's connection-string specification.
+    /// `mongodb://` or `mongodb+srv://`, MongoDB's connection-string specification. The scheme
+    /// is compared case-sensitively. Its password is registered as a secret, as written and
+    /// percent-decoded.
     pub uri: Secret<String>,
+    /// The driver's `maxPoolSize`; set, it overrides the URI's.
     pub max_pool_size: Option<u32>,
+    /// The driver's `minPoolSize`; set, it overrides the URI's.
     pub min_pool_size: Option<u32>,
+    /// The `appName` the driver sends in its handshake; set, it overrides the URI's.
     pub app_name: Option<String>,
 }
 

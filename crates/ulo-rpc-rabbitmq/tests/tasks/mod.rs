@@ -1,4 +1,4 @@
-//! F585: a panic in one of the link's own tasks, planted through `panic_in`, ends a server as a
+//! A panic in one of the link's own tasks, planted through `panic_in`, ends a server as a
 //! transport failure and fails a waiting client call, each holding the panic redacted; and the
 //! link's tasks end with their owner, closed or dropped, counted on a runtime of the link's own.
 

@@ -24,8 +24,9 @@ use crate::convert;
 const FLUSH: Duration = Duration::from_millis(500);
 
 /// The hyper backend on listener `L`, the runtime's sockets: `ulo_listener_tokio::TokioListener`
-/// for [`Hyper`](crate::Hyper), `ulo_listener_smol::SmolListener` on smol. `Default`, so
-/// `ulo_http::Server::<HyperOn<L>>::new(endpoint)` builds it.
+/// for `Hyper`, `ulo_listener_smol::SmolListener` on smol. `Default`, so
+/// `ulo_http::Server::<HyperOn<L>>::new(endpoint)` builds it; an application names it only to
+/// keep a [`read_count`](Self::read_count) handle, and otherwise writes [`ServerOn`](crate::ServerOn).
 ///
 /// `ulo-server-hyper` accepts on every listener, one task per connection spawned through the app's
 /// runtime, and hands each connection here after its TLS handshake, where hyper's connection
@@ -47,7 +48,8 @@ impl<L: Listener> Default for HyperOn<L> {
 impl<L: Listener> HyperOn<L> {
     /// How many connections the backend has read from, through a clone taken before the server
     /// moves into the app: each counted at its first read, after its TLS handshake where the
-    /// server has TLS.
+    /// server has TLS. A test reads it to know a request has reached the server before acting on
+    /// it.
     ///
     /// ```
     /// # use ulo::{App, Connected};
@@ -172,8 +174,8 @@ impl<L: Listener> Backend for HyperOn<L> {
 
 /// Polls the connection `$conn` to its end, starting its graceful shutdown once `$draining`
 /// resolves: HTTP/2 sends GOAWAY, and HTTP/1.1 closes an idle connection and answers an in-flight
-/// request with `Connection: close`. A macro rather than a function, since the two connection
-/// types share the method but no trait hyper exports.
+/// request with `Connection: close`. A macro rather than a function: the two connection types
+/// share the method but no trait hyper exports.
 macro_rules! drive {
     ($conn:expr, $draining:ident, $peer:ident) => {{
         let mut conn = pin!($conn);

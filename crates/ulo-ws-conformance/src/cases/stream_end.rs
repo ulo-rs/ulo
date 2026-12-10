@@ -25,6 +25,8 @@ async fn call<H: Host>(app: &Served<H>, event: &'static str, frames: usize) -> (
     (written, reports)
 }
 
+/// A stream answer written to its end, two items and the `complete` frame, reports `Completed` to
+/// `on_stream_end` before its execution ends.
 pub async fn written<H: Host>() {
     let app = Served::<H>::start().await;
     let (frames, reports) = call(&app, WRITTEN, 3).await;
@@ -34,6 +36,8 @@ pub async fn written<H: Host>() {
     app.stop().await;
 }
 
+/// A stream an interceptor drops and answers one frame in place of reports nothing to
+/// `on_stream_end`: the execution ends with no outcome recorded.
 pub async fn discarded<H: Host>() {
     let app = Served::<H>::start().await;
     let (frames, reports) = call(&app, DISCARDED, 1).await;

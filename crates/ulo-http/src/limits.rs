@@ -10,10 +10,18 @@ pub const KB: u64 = 1024;
 /// 1024 × 1024 bytes, for `.max_body(2 * MB)`.
 pub const MB: u64 = 1024 * 1024;
 
-/// A route's body limit, overriding the server's `.max_body(..)`:
-/// `#[meta(MaxBody(50 * MB))]`. A body over it fails with 413 before deserialization.
+/// A route's body limit in bytes, overriding the server's `.max_body(..)`, 2 MiB unset:
+/// `#[meta(MaxBody(50 * MB))]`.
 ///
-/// HTTP metadata: written on a handler of another transport, it fails to compile there (X24).
+/// The body extractors enforce it. A `Content-Length` over it is refused with 413 before any of the
+/// body is read; `Json`, `Form` and `Bytes` also count what they read and fail with 413 the moment
+/// it passes, before deserialization. `BodyStream` and `Multipart` count as the handler reads, and
+/// end with a `TooLarge` error there. The limit binds the body extractors alone. A body a guard or
+/// interceptor reads through [`HttpCx::take_body`](crate::HttpCx::take_body), or a middleware reads
+/// from [`Request::body`](crate::Request::body), is read whole whatever its size: code reading it
+/// there counts the bytes itself.
+///
+/// HTTP metadata: written on a handler of another transport, it fails to compile there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxBody(pub u64);
 
@@ -48,7 +56,7 @@ impl TransportMetadata for MaxBody {
 /// `Timeout::after(Duration::ZERO)` is refused in `prepare`, once per declaration, naming every
 /// route that runs with it. A zero that every handler under it replaces is not refused.
 ///
-/// HTTP metadata: written on a handler of another transport, it fails to compile there (X24).
+/// HTTP metadata: written on a handler of another transport, it fails to compile there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeout(pub Bound);
 

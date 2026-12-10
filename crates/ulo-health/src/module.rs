@@ -1,3 +1,5 @@
+//! [`HealthModule`], which reads the checks and binds [`Readiness`].
+
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
@@ -8,10 +10,10 @@ use crate::check::Check;
 use crate::readiness::Readiness;
 use crate::run::Runner;
 
-/// What the before-shutdown hook's bound allows beyond the lag (integrations DESIGN §3.2).
+/// What the before-shutdown hook's bound allows beyond the lag.
 const LAG_MARGIN: Duration = Duration::from_secs(1);
 
-/// The module that reads `Many<dyn Check>`, binds [`Readiness`](crate::Readiness) and exports it.
+/// The module that reads `Many<dyn Check>`, binds [`Readiness`] and exports it.
 ///
 /// Import it once, from any module: its export is global, so `ulo-health-http`, `ulo-health-grpc`
 /// and the application read `Dep<Readiness>` without importing it again. It reads `Dep<dyn Timer>`,
@@ -32,6 +34,7 @@ pub struct HealthModule {
 }
 
 impl HealthModule {
+    /// The module with no lag.
     pub fn new() -> Self {
         HealthModule { lag: Duration::ZERO }
     }

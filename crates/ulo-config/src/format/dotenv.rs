@@ -1,4 +1,4 @@
-//! The `.env` subset (integrations DESIGN §2.1): `KEY=VALUE` with an optional `export ` prefix,
+//! The `.env` subset `DotEnv` reads: `KEY=VALUE` with an optional `export ` prefix,
 //! single quotes literal, `\n`, `\"` and `\\` in double quotes, `#` at the start of a line or after
 //! whitespace in an unquoted value, no expansion and no multi-line values.
 

@@ -10,7 +10,8 @@ use quote::{quote, quote_spanned};
 use syn::Ident;
 
 /// The path generated code names the core by. The macros are used through `ulo`'s re-exports,
-/// so `::ulo` resolves wherever they expand.
+/// so `::ulo` resolves wherever they expand; a crate depending on `ulo` under another name
+/// aliases it at its root, `extern crate framework as ulo;`.
 pub(crate) fn ulo() -> TokenStream {
     ulo_at(Span::call_site())
 }

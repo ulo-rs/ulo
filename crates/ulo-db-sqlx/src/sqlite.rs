@@ -23,7 +23,11 @@ const LAST_ATTEMPT_MARGIN: Duration = Duration::from_millis(10);
 
 const SIDECAR_SUFFIX: &str = ".ulo-migrate.lock";
 
-/// The SQLite store; the client is `sqlx::SqlitePool`.
+/// The SQLite store; the client is `sqlx::SqlitePool`, configured by [`SqliteOptions`].
+///
+/// `create` parses the URL and builds a lazy pool. An in-memory database's pool never retires
+/// its connections, since the data lives only while one is open. The migration lock is an OS lock
+/// on `<database file>.ulo-migrate.lock`, which in-memory and temporary databases skip.
 pub struct Sqlite;
 
 impl Store for Sqlite {
@@ -83,8 +87,9 @@ fn is_in_memory(url: &str) -> bool {
     database == ":memory:" || params.split('&').any(|p| p == "mode=memory")
 }
 
-/// The locked `<file>.ulo-migrate.lock`, released on drop; `None` for an in-memory database, which
-/// needs none. `std::fs::File::lock` is stable from Rust 1.89.
+/// The held lock on `<file>.ulo-migrate.lock`, released on drop. An in-memory or temporary
+/// database takes no lock, and its guard holds nothing.
+// `std::fs::File::lock` is stable from Rust 1.89.
 pub struct SqliteLock {
     file: Option<File>,
 }

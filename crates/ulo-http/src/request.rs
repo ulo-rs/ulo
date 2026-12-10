@@ -18,8 +18,12 @@ use crate::body::HttpBody;
 /// [`Middleware`](crate::Middleware) receives: the `http` crate's request parts, the body, the
 /// connection, and the upgrade future when the backend can hand one over.
 pub struct Request {
+    /// Method, target, version, headers and extensions. A pre-dispatch entry may rewrite the
+    /// target through [`set_path`](Self::set_path).
     pub head: Parts,
+    /// The body, unread.
     pub body: HttpBody,
+    /// The connection the request arrived on.
     pub conn: ConnInfo,
     /// Resolves to the connection's I/O once the response with status 101 has been written, and
     /// to an error when the request is answered with any other status: the service passes a 101
@@ -30,14 +34,18 @@ pub struct Request {
 }
 
 impl Request {
+    /// The request method.
     pub fn method(&self) -> &Method {
         &self.head.method
     }
 
+    /// The request path without the query, as it stands: after [`set_path`](Self::set_path) when
+    /// an entry before this one rewrote it.
     pub fn path(&self) -> &str {
         self.head.uri.path()
     }
 
+    /// The request headers.
     pub fn headers(&self) -> &HeaderMap {
         &self.head.headers
     }
@@ -61,39 +69,54 @@ impl Request {
     }
 }
 
-/// The connection a request arrived on.
+/// The connection a request arrived on, as the backend reports it. Built with
+/// [`new`](Self::new) and the setters, since the struct is `#[non_exhaustive]`.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct ConnInfo {
+    /// The address of the immediate peer, a proxy's when one sits in front; `None` when the backend
+    /// or host reports none. The client's address behind proxies is
+    /// [`HttpCx::client_ip`](crate::HttpCx::client_ip).
     pub peer: Option<SocketAddr>,
+    /// The local address the connection was accepted on; `None` when the backend or host reports
+    /// none.
     pub local: Option<SocketAddr>,
+    /// What the TLS handshake settled; `None` on a plain-text connection.
     pub tls: Option<TlsInfo>,
+    /// The HTTP version of the request.
     pub version: http::Version,
 }
 
 impl ConnInfo {
+    /// A connection with no addresses and no TLS.
     pub fn new(version: http::Version) -> Self {
         ConnInfo { peer: None, local: None, tls: None, version }
     }
 
+    /// Sets [`peer`](Self::peer).
     pub fn peer(self, peer: SocketAddr) -> Self {
         ConnInfo { peer: Some(peer), ..self }
     }
 
+    /// Sets [`local`](Self::local).
     pub fn local(self, local: SocketAddr) -> Self {
         ConnInfo { local: Some(local), ..self }
     }
 
+    /// Sets [`tls`](Self::tls).
     pub fn tls(self, tls: TlsInfo) -> Self {
         ConnInfo { tls: Some(tls), ..self }
     }
 }
 
-/// What the TLS handshake settled.
+/// What the TLS handshake settled. Built with [`new`](Self::new) and the setters, since the struct
+/// is `#[non_exhaustive]`.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default)]
 pub struct TlsInfo {
+    /// The ALPN protocol the handshake chose, such as `b"h2"`; `None` when none was negotiated.
     pub alpn: Option<Vec<u8>>,
+    /// The server name the client sent in SNI; `None` when it sent none.
     pub server_name: Option<String>,
     /// The certificate chain the client presented, as the TLS session holds it once the server's
     /// client verifier accepted it: `None` when the client presented none or the server verifies
@@ -107,18 +130,22 @@ pub struct TlsInfo {
 }
 
 impl TlsInfo {
+    /// A handshake that settled nothing: every field `None`.
     pub fn new() -> Self {
         TlsInfo::default()
     }
 
+    /// Sets [`alpn`](Self::alpn).
     pub fn alpn(self, alpn: Vec<u8>) -> Self {
         TlsInfo { alpn: Some(alpn), ..self }
     }
 
+    /// Sets [`server_name`](Self::server_name).
     pub fn server_name(self, name: impl Into<String>) -> Self {
         TlsInfo { server_name: Some(name.into()), ..self }
     }
 
+    /// Sets [`peer_certificates`](Self::peer_certificates).
     pub fn peer_certificates(self, chain: impl Into<PeerCertificates>) -> Self {
         TlsInfo { peer_certificates: Some(chain.into()), ..self }
     }
@@ -151,10 +178,12 @@ impl PeerCertificates {
         self.0.iter().map(Vec::as_slice)
     }
 
+    /// The number of certificates in the chain.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the chain holds no certificate.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -173,12 +202,16 @@ impl fmt::Debug for PeerCertificates {
     }
 }
 
-/// The backend's per-request upgrade future (transports DESIGN §3.5, §3.7).
+/// The backend's per-request upgrade future, carried in [`Request::upgrade`]: it resolves to the
+/// connection's I/O once a 101 response has been written. A backend builds it from its own
+/// server's upgrade future; an [`UpgradeHandler`](crate::UpgradeHandler) awaits it.
 pub struct OnUpgrade {
     inner: BoxFuture<'static, Result<Upgraded, BoxError>>,
 }
 
 impl OnUpgrade {
+    /// Wraps the backend's future, which resolves to the upgraded I/O or to the error that
+    /// prevented the upgrade.
     pub fn new(fut: impl Future<Output = Result<Upgraded, BoxError>> + Send + 'static) -> Self {
         OnUpgrade { inner: Box::pin(fut) }
     }

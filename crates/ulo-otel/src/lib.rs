@@ -1,17 +1,28 @@
-//! OpenTelemetry export for the spans the transports already open (integrations DESIGN §6.4).
+//! OpenTelemetry export for the spans ulo's transports open: a `tracing` layer for the
+//! application's subscriber, and a module that parents each call's span on the caller's trace and
+//! flushes the export at shutdown. How spans leave the process is an [`Exporter`];
+//! `ulo-otel-otlp` supplies OTLP over HTTP.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-otel = "=0.1.0-alpha.3"
+//! ulo-otel-otlp = "=0.1.0-alpha.3"
+//! tracing-subscriber = "0.3"
+//! ```
 //!
 //! ```
 //! use tracing_subscriber::filter::LevelFilter;
 //! use tracing_subscriber::layer::SubscriberExt;
+//! use tracing_subscriber::util::SubscriberInitExt;
 //! use ulo_otel::config::Env;
 //! use ulo_otel::{Exporter, Otel, OtelOptions};
 //!
 //! // `exporter` is `ulo_otel_otlp::OtlpExporter::http()` against a collector.
 //! fn install(exporter: impl Exporter) -> Result<Otel, ulo::BoxError> {
 //!     let otel = Otel::new(OtelOptions::from_env(&Env::process())?, exporter)?;
-//!     // h2 and hyper open trace-level spans: without the filter one request through the
-//!     // example chain exported 170 spans.
-//!     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(LevelFilter::INFO).with(otel.layer()))?;
+//!     // h2 and hyper open trace-level spans; the filter keeps them out of the export.
+//!     tracing_subscriber::registry().with(LevelFilter::INFO).with(otel.layer()).try_init()?;
 //!     Ok(otel)
 //! }
 //! // in the root module: m.import(otel.module());
@@ -38,10 +49,12 @@
 //! reads the `OTEL_EXPORTER_OTLP_*` names, straight from the process environment. Only variables
 //! the OpenTelemetry specification defines are read that way by ulo's code and the crates it
 //! calls for OpenTelemetry (the HTTP client's proxy variables are the one other read; see
-//! `ulo-otel-otlp`). A value ulo passes explicitly (the service
-//! name, the sampler, the endpoint, the timeout) wins over the environment's; request headers are
-//! the exception, where the environment's entries are merged over the options' (see
-//! `ulo-otel-otlp`).
+//! `ulo-otel-otlp`). A value ulo passes explicitly (the service name, the sampler, the endpoint,
+//! the timeout) wins over the environment's. Request headers win per name: a header the options
+//! name replaces the environment's header of that name, and the environment's other headers are
+//! still sent.
+
+#![warn(missing_docs)]
 
 mod exporter;
 mod flush;

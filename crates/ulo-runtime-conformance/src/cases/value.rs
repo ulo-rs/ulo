@@ -7,6 +7,7 @@ use ulo::{Runtime, TaskEnd, spawn_with};
 
 use super::{PANIC_MESSAGE, assert_panicked_with_the_message, within};
 
+/// A task's handle answers the value its future returned.
 pub async fn answered<R: Runtime>(rt: R) {
     let task = spawn_with(&rt, async { 7_u32 });
     let answer = within(&rt, task).await;
@@ -22,6 +23,7 @@ pub async fn taken<R: Runtime>(rt: R) {
     assert!(matches!(again, Some(Err(TaskEnd::Finished))), "the handle polled after its value was taken: {again:?}");
 }
 
+/// A task aborted while it waits at an await answers `Err(TaskEnd::Aborted)`.
 pub async fn aborted<R: Runtime>(rt: R) {
     let (report, started) = oneshot::channel::<()>();
     let task = spawn_with(&rt, async move {
@@ -37,6 +39,8 @@ pub async fn aborted<R: Runtime>(rt: R) {
     assert!(matches!(answer, Some(Err(TaskEnd::Aborted))), "a task aborted at an await: {answer:?}");
 }
 
+/// A task whose future panics answers `Err(TaskEnd::Panicked)`, carrying the panic's message with
+/// the userinfo of the URL in it, user and password, replaced by `[redacted]`.
 pub async fn panicked<R: Runtime>(rt: R) {
     let task = spawn_with(&rt, async {
         if true {

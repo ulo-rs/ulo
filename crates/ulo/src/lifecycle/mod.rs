@@ -1,5 +1,6 @@
-//! The lifecycle: the phase machine, the bounded runner every hook, construction and readiness
-//! check goes through, the connect walk and the shutdown sequence (§9).
+//! The lifecycle: the phase machine ([`phase`]), the bounded runner every hook, construction and
+//! readiness check goes through ([`run`]), the connect walk ([`connect`]) and the shutdown
+//! sequence ([`shutdown`]). `App` and `AppHandle` drive them; nothing here is public.
 
 pub(crate) mod connect;
 pub(crate) mod phase;

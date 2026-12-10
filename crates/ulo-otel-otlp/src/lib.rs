@@ -1,11 +1,27 @@
-//! OTLP export over HTTP with protobuf (integrations DESIGN §6.4), the exporter `ulo-otel` takes.
+//! OTLP export over HTTP with protobuf: [`OtlpExporter`], the [`Exporter`](ulo_otel::Exporter)
+//! `ulo-otel` builds its span export from. The `ulo-otel` crate documentation shows the layer and
+//! module this feeds.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-otel = "=0.1.0-alpha.3"
+//! ulo-otel-otlp = "=0.1.0-alpha.3"
+//! ```
 //!
 //! ```
-//! # use ulo_otel::OtelOptions;
-//! # fn f(options: OtelOptions) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-//! let otel = ulo_otel::Otel::new(options, ulo_otel_otlp::OtlpExporter::http())?;
-//! # Ok(())
-//! # }
+//! use ulo_otel::config::Env;
+//! use ulo_otel::{Otel, OtelOptions};
+//! use ulo_otel_otlp::OtlpExporter;
+//!
+//! let env = Env::from_map([
+//!     ("OTEL_SERVICE_NAME", "orders"),
+//!     ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318"),
+//! ]);
+//! // Spans go to http://collector:4318/v1/traces.
+//! let otel = Otel::new(OtelOptions::from_env(&env)?, OtlpExporter::http())?;
+//! # drop(otel);
+//! # Ok::<(), ulo::BoxError>(())
 //! ```
 //!
 //! The HTTP client is the crate's own over `ureq` (feature `ureq`, on by default), blocking inside
@@ -37,7 +53,8 @@
 //! and the headers. A header the options name replaces one of the same name from
 //! `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, because each client, the
 //! `ureq` one and reqwest's, applies the options' headers
-//! after the exporter has set the environment's. The batch processor's `OTEL_BSP_*` and the
+//! after the exporter has set the environment's, and the environment's other headers are still
+//! sent. The batch processor's `OTEL_BSP_*` and the
 //! `OTEL_SPAN_*_LIMIT` names are read by the SDK; the options carry no value for them.
 //!
 //! One read is not an OpenTelemetry variable: the client takes its proxy from the environment
@@ -46,6 +63,8 @@
 //! system proxy settings are not read by either client. [`OtlpExporter::proxy`] names one
 //! explicitly and [`OtlpExporter::no_proxy`] turns proxies off, each whatever the environment says,
 //! with either client.
+
+#![warn(missing_docs)]
 
 #[cfg(not(any(feature = "ureq", feature = "reqwest-blocking")))]
 compile_error!("`ulo-otel-otlp` needs an HTTP client: enable the `ureq` feature (on by default) or `reqwest-blocking`");

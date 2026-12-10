@@ -1,10 +1,10 @@
-//! Startup failures come back as typed values, one variant per phase (section 10.2).
+//! Startup failures come back as typed values, one variant per phase.
 //!
-//! Capabilities pinned: 45 (nothing panics or exits: `wire`, `connect` and `listen` each answer a
-//! `StartupError` variant a caller matches, never text) and the listen rows of section 3:
-//! `prepare` runs on every server and its failures are collected before any server binds, a
-//! `prepare` that panics is one of those failures, and a bind failure closes the servers already
-//! bound. `is_permanent` is read here by phase.
+//! Pinned here: nothing panics or exits, since `wire`, `connect` and `listen` each answer a
+//! `StartupError` variant a caller matches, never text; `prepare` runs on every server and its
+//! failures are collected before any server binds, a `prepare` that panics is one of those
+//! failures, and a bind failure closes the servers already bound. `is_permanent` is read here by
+//! phase.
 //!
 //! Panics in a constructor, a hook and a readiness attempt reach the caller as
 //! `FailureReason::Panicked` inside `Connect`; those are in `construct_errors.rs`, `hooks.rs` and

@@ -1,5 +1,4 @@
-//! The one middleware stage, pre-dispatch, declared in module metadata (transports DESIGN §3.3,
-//! §3.4).
+//! The one middleware stage, pre-dispatch, declared in module metadata.
 //!
 //! It runs in two sub-steps, because a path rewrite has to happen before route matching while a
 //! scoped entry's failure is offered to the matched handler's error handlers:
@@ -21,7 +20,7 @@
 //! before guards and can set `CurrentUser`; logging or transforming a module's responses is an
 //! interceptor; rejecting a request is a guard.
 //!
-//! One stage type serves HTTP and gRPC (X23): `PreDispatch` is HTTP's and `PreDispatch<Grpc>`
+//! One stage type serves HTTP and gRPC: `PreDispatch` is HTTP's and `PreDispatch<Grpc>`
 //! gRPC's, each a distinct metadata key its own server reads. A transport other than `ulo-http`
 //! runs its stage through [`Stage`], handing each run a [`StageHost`] that renders a failure on
 //! its wire.
@@ -772,8 +771,12 @@ pub type Rest = Box<dyn FnOnce(Request) -> BoxFuture<'static, Response> + Send>;
 /// allows: the global ones before routing, the matched handler's tiers then the global ones
 /// after. gRPC answers a status in the response's headers; HTTP a problem document.
 pub trait StageHost: Send + Sync + 'static {
+    /// The app, whose panic catch every entry runs inside.
     fn app(&self) -> &AppHandle;
+    /// The request's execution, through which a by-type entry is resolved.
     fn exec(&self) -> &ExecutionRef;
+    /// The response in place of an entry that failed with `err`, its `Err` or its panic as
+    /// `PanicRecovered`, after the error handlers its position allows have been offered it.
     fn fail(&self, err: BoxError) -> BoxFuture<'_, Response>;
 
     /// The methods the route matching `path` declares, in declaration order, which a `Cors`

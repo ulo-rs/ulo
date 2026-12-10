@@ -1,5 +1,11 @@
 //! Injection points: the one rule every field, constructor parameter, factory parameter and
-//! closure parameter follows (§3.2, §5).
+//! closure parameter follows. Its type is a [`FromContainer`], which says what it reads
+//! ([`FromContainer::describe`]) and reads it ([`FromContainer::from_container`]).
+//!
+//! [`Dep`], [`Many`] and [`Ext`] are the core's own injection points, beside `Option<S>`,
+//! `ModuleRef` and `ExecutionRef`. [`Requirement`] is one injection point's description, and
+//! [`Dependencies`] the list of them a binding or a closure declares, which the wiring pass reads
+//! as the binding's edges.
 
 mod dep;
 mod ext;
@@ -18,13 +24,46 @@ pub use dep::Dep;
 pub use ext::Ext;
 pub use many::Many;
 
-/// How every injection point is read. Its type decides what it reads: the container reads
-/// `T @ Q` for `Dep<T, Q>`, whichever identifier or alias the user wrote.
+/// A type an injection point may have: a field of an `#[injectable]` type, a constructor or
+/// factory parameter, a hook or check closure's parameter. Its type decides what it reads: the
+/// container reads `T @ Q` for `Dep<T, Q>`, whichever identifier or alias the user wrote.
 ///
 /// The core implements it for [`Dep`], [`Many`], [`Ext`], `Option<S>`,
 /// [`ModuleRef`](crate::ModuleRef) and [`ExecutionRef`](crate::ExecutionRef). An integration
 /// crate adds its own, as `ulo-ws` does with `Session<T>`, by describing the keys it reads and
-/// reading them through the [`Resolver`].
+/// reading them through the [`Resolver`]. The two must agree: a read `describe` did not declare is
+/// refused while a [`Construct`](crate::Construct) type is being built, and a key it declares but
+/// never reads is still required by `wire()`.
+///
+/// A type used as a field of an `#[injectable]` type also implements
+/// [`AllowedIn`](crate::AllowedIn) for each scope that may read it.
+///
+/// ```
+/// use ulo::scope::Scope;
+/// use ulo::{AllowedIn, Dep, FromContainer, Key, LookupError, Requirement, Resolver};
+///
+/// struct Clock;
+/// struct Config;
+///
+/// /// Two bindings read as one parameter.
+/// struct Env {
+///     clock: Dep<Clock>,
+///     config: Dep<Config>,
+/// }
+///
+/// impl FromContainer for Env {
+///     fn describe(req: &mut Requirement) {
+///         req.dep(Key::of::<Clock, ()>());
+///         req.dep(Key::of::<Config, ()>());
+///     }
+///
+///     async fn from_container(r: &Resolver<'_>) -> Result<Self, LookupError> {
+///         Ok(Env { clock: r.dep().await?, config: r.dep().await? })
+///     }
+/// }
+///
+/// impl<S: Scope> AllowedIn<S> for Env {}
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be obtained from the container",
     label = "the container cannot provide this",
@@ -32,10 +71,18 @@ pub use many::Many;
     note = "or set it inside the #[construct] fn / mark the field #[construct(default)]"
 )]
 pub trait FromContainer: Sized + Send + 'static {
-    /// Static description used by the wiring pass: key, kind, optional, needs-execution.
+    /// Writes what this injection point reads into `req`, one call per key: a single binding, a
+    /// collection, an extension, the execution or the module. Called at registration; the wiring
+    /// pass checks each read against the reading module's visibility and decides from them
+    /// whether the reader needs an execution.
     fn describe(req: &mut Requirement);
 
-    /// Read the value from the container.
+    /// Reads the value through `r`, which applies the reading module's visibility and carries the
+    /// current execution, if any.
+    ///
+    /// # Errors
+    ///
+    /// The [`LookupError`] of the first read that fails, unchanged.
     fn from_container(r: &Resolver<'_>) -> impl Future<Output = Result<Self, LookupError>> + Send;
 }
 
@@ -43,14 +90,16 @@ pub trait FromContainer: Sized + Send + 'static {
 /// wiring pass against the visibility of the module the injection point belongs to.
 ///
 /// An injection point may read several keys. An execution input is described with
-/// [`Requirement::dep`]: the graph knows which keys are inputs (§6.4).
+/// [`Requirement::dep`]: the graph knows which keys are inputs.
 #[derive(Clone, Default)]
 pub struct Requirement {
     pub(crate) reads: Vec<Read>,
 }
 
 impl Requirement {
-    /// A single binding, or an execution input, under `key`.
+    /// Declares a read of the single binding, or the execution input, under `key`. `wire()`
+    /// refuses the reader as [`WiringError::Missing`](crate::WiringError::Missing) when its module
+    /// sees no binding or input under `key`.
     pub fn dep(&mut self, key: Key) {
         self.reads.push(Read { kind: ReadKind::Single(key), optional: false, import: None });
     }
@@ -63,28 +112,31 @@ impl Requirement {
         self.reads.push(Read { kind: ReadKind::Single(key), optional: false, import: Some(import) });
     }
 
-    /// Every contribution to the collection under `key`, from every module (§8.2).
+    /// Declares a read of every contribution to the collection under `key`, from every module. A
+    /// collection nothing contributes to is no error.
     pub fn many(&mut self, key: Key) {
         self.reads.push(Read { kind: ReadKind::Collection(key), optional: false, import: None });
     }
 
-    /// The extension `T` of the current execution. Needs an execution.
+    /// Declares a read of the extension `T` of the current execution. The reader needs an
+    /// execution.
     pub fn ext<T: 'static>(&mut self) {
         self.reads.push(Read { kind: ReadKind::Extension(std::any::TypeId::of::<T>()), optional: false, import: None });
     }
 
-    /// The current execution itself. Needs an execution.
+    /// Declares a read of the current execution itself. The reader needs an execution.
     pub fn execution(&mut self) {
         self.reads.push(Read { kind: ReadKind::Execution, optional: false, import: None });
     }
 
-    /// The enclosing module.
+    /// Declares a read of a handle to the reader's own module. Always satisfied.
     pub fn module(&mut self) {
         self.reads.push(Read { kind: ReadKind::Module, optional: false, import: None });
     }
 
-    /// Everything `S` reads, marked optional: a key no module binds is not a wiring error, and
-    /// the read answers `None` where `S` would fail with `LookupError::NotFound`.
+    /// Declares everything `S` reads, marked optional: a key no module binds is not a wiring
+    /// error, and the read answers `None` where `S` would fail with `LookupError::NotFound`. What
+    /// `Option<S>` describes.
     pub fn optional<S: FromContainer>(&mut self) {
         let start = self.reads.len();
         S::describe(self);
@@ -117,6 +169,10 @@ pub(crate) enum ReadKind {
 /// enhancer closure: what [`Construct::dependencies`](crate::Construct::dependencies) and the
 /// factory traits fill in, and what the wiring pass resolves. The wiring pass learns what a
 /// binding reads from this list alone.
+///
+/// Each entry is one injection point with the label a report prints for it: [`field`](Self::field),
+/// [`param`](Self::param) or, by position, [`add`](Self::add). The order is the order written,
+/// which the reports follow.
 #[derive(Clone, Default)]
 pub struct Dependencies {
     pub(crate) list: Vec<DependencyRecord>,

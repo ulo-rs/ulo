@@ -1,11 +1,11 @@
-//! W3C Trace Context on the execution (integrations §6.1, I5, I7): the context a call carries,
-//! parsed and written by the rules of W3C Trace Context Level 1, the Recommendation, with no
-//! OpenTelemetry dependency, no clock and no randomness. Generating IDs belongs to a tracer, which
-//! reaches an execution through [`TraceSource`].
+//! W3C Trace Context on the execution: the context a call carries, parsed and written by the
+//! rules of W3C Trace Context Level 1, the Recommendation, with no OpenTelemetry dependency, no
+//! clock and no randomness. Generating IDs belongs to a tracer, which reaches an execution through
+//! [`TraceSource`].
 //!
-//! Section numbers below are the Recommendation's: the `traceparent` grammar and its
-//! forward-compatible versions in §3.2, `tracestate`'s in §3.3, the pass-through rule in §3.4 and
-//! the mutation rules in §3.5.
+//! Section numbers below are the Recommendation's (<https://www.w3.org/TR/trace-context/>): the
+//! `traceparent` grammar and its forward-compatible versions in §3.2, `tracestate`'s in §3.3, the
+//! pass-through rule in §3.4 and the mutation rules in §3.5.
 
 use std::fmt;
 
@@ -22,33 +22,52 @@ const LONG_ENTRY: usize = 128;
 /// Version `00`'s length, and the shortest any version may be.
 const LEN_00: usize = 55;
 
-/// Whether the app reads and writes W3C trace headers, set with `AppBuilder::trace`.
-///
-/// `On`, the default, propagates without a tracer: with no [`TraceSource`] bound, an incoming
-/// context is forwarded exactly as received, so a ulo service never breaks a trace that crosses
-/// it. `Off` reads and writes nothing: `Execution::open` drops a context a transport passed in,
-/// no source is called, and `traceparent` and `tracestate` are ordinary headers to every client.
+/// Whether the app reads and writes W3C trace headers, set with
+/// [`AppBuilder::trace`](crate::AppBuilder::trace) and read back with
+/// [`AppHandle::trace_mode`](crate::AppHandle::trace_mode).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TraceMode {
+    /// The default. Propagates without a tracer: with no [`TraceSource`] bound, an incoming
+    /// context is forwarded exactly as received, so a ulo service never breaks a trace that
+    /// crosses it. With one bound, each call's span becomes a child of the incoming context.
     #[default]
     On,
+    /// Reads and writes nothing: `Execution::open` drops a context a transport passed in, no
+    /// source is resolved or called, and `traceparent` and `tracestate` are ordinary headers to
+    /// every client.
     Off,
 }
 
-/// Where an execution's context came from, which decides how a client writes it out (§6.3).
+/// Where an execution's context came from, which decides how a client writes it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TraceOrigin {
     /// Seeded through `ExecOptions::trace`: extracted by a transport, or handed to a standalone
     /// execution. Forwarded as received, both headers' text, and a caller's own `tracestate` on a
-    /// call forwarding it is refused, since only a participant may modify the list (§3.4).
+    /// call forwarding it is refused, since only a participant may modify the list (W3C Trace
+    /// Context §3.4).
     Received,
     /// Written through `Execution::set_trace`, the answer of a [`TraceSource`]: originated or
     /// modified here. Written out as version `00` with the sampled flag as its one flag, and a
-    /// caller's `tracestate` entries are merged into it by §3.5.
+    /// caller's `tracestate` entries are merged into it by W3C Trace Context §3.5.
     Originated,
 }
 
 /// A trace context: a trace ID, a span ID, the flags as bits and the trace state.
+///
+/// A transport builds one with [`extract`](Self::extract) from a call's headers and seeds it with
+/// [`ExecOptions::trace`](crate::ExecOptions::trace); a [`TraceSource`] builds one with
+/// [`new`](Self::new); a client reads [`traceparent`](Self::traceparent) and
+/// [`tracestate`](Self::tracestate) to write the next hop's headers.
+///
+/// ```
+/// use ulo::TraceContext;
+///
+/// let header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+/// let ctx = TraceContext::extract([header], ["vendor=x"]).expect("a valid traceparent");
+/// assert!(ctx.sampled());
+/// assert_eq!(ctx.traceparent(), header);
+/// assert_eq!(ctx.tracestate().as_deref(), Some("vendor=x"));
+/// ```
 ///
 /// A context [`extract`](Self::extract)ed from headers keeps both headers' text as received
 /// beside the parsed fields. A `Received` context with that text is written out as the text,
@@ -84,8 +103,8 @@ impl TraceContext {
     /// and an invalid one leaves the state empty without affecting the `traceparent`.
     ///
     /// A version above `00` is read by version `00`'s offsets, provided the value is at least as
-    /// long and the flags are followed by its end or a dash (§3.2.4). The context answers
-    /// `Received`.
+    /// long and the flags are followed by its end or a dash (W3C Trace Context §3.2.4). The
+    /// context answers `Received`.
     pub fn extract<'a, 'b>(
         traceparent: impl IntoIterator<Item = &'a str>,
         tracestate: impl IntoIterator<Item = &'b str>,
@@ -117,6 +136,7 @@ impl TraceContext {
         Some(TraceContext { trace_id, span_id, flags, state, origin: TraceOrigin::Originated, received: None })
     }
 
+    /// The 16-byte trace ID.
     pub fn trace_id(&self) -> [u8; 16] {
         self.trace_id
     }
@@ -133,21 +153,25 @@ impl TraceContext {
         self.flags
     }
 
+    /// Whether the sampled flag, bit `0x01`, is set.
     pub fn sampled(&self) -> bool {
         self.flags & SAMPLED != 0
     }
 
+    /// The parsed `tracestate` list; empty when none was received or the received one was
+    /// invalid.
     pub fn state(&self) -> &TraceState {
         &self.state
     }
 
+    /// Whether the context was received or originated here.
     pub fn origin(&self) -> TraceOrigin {
         self.origin
     }
 
     /// The `traceparent` value to forward: the text as received for a `Received` context that has
     /// one, otherwise version `00` in lowercase hex with the sampled flag as its one flag, every
-    /// other bit written as zero (§3.2.2.5, §4.3).
+    /// other bit written as zero (W3C Trace Context §3.2.2.5, §4.3).
     pub fn traceparent(&self) -> String {
         if let (TraceOrigin::Received, Some(received)) = (self.origin, &self.received) {
             return received.traceparent.clone();
@@ -163,8 +187,8 @@ impl TraceContext {
     }
 
     /// The `tracestate` value to forward, `None` when there is nothing to write: the text as
-    /// received for a `Received` context that has one, unchanged as §3.4 requires of a list passed
-    /// through with its `traceparent`, otherwise the parsed list.
+    /// received for a `Received` context that has one, unchanged as W3C Trace Context §3.4
+    /// requires of a list passed through with its `traceparent`, otherwise the parsed list.
     pub fn tracestate(&self) -> Option<String> {
         if let (TraceOrigin::Received, Some(received)) = (self.origin, &self.received) {
             return received.tracestate.clone();
@@ -184,14 +208,22 @@ impl TraceContext {
     }
 }
 
-/// A `tracestate` list: `key=value` members, at most 32, each key once, in order (§3.3).
-/// `Display` writes the header value, members joined by `,`.
+/// A `tracestate` list: `key=value` members, at most 32, each key once, in order (W3C Trace
+/// Context §3.3). `Display` writes the header value, members joined by `,`.
+///
+/// ```
+/// use ulo::TraceState;
+///
+/// let state = TraceState::parse(["congo=t61rcWkgMzE"]).with_entry("rojo", "00f067aa0ba902b7");
+/// assert_eq!(state.unwrap().to_string(), "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE");
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TraceState {
     entries: Vec<(String, String)>,
 }
 
 impl TraceState {
+    /// An empty list.
     pub fn new() -> TraceState {
         TraceState::default()
     }
@@ -230,22 +262,25 @@ impl TraceState {
         self.entries.iter().map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
+    /// The value under `key`; `None` when no member has it.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, value)| value.as_str())
     }
 
+    /// The number of members.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether the list has no member.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// The list with `key=value` added as §3.5 has a vendor add its own: at the left, an older
-    /// entry for the key dropped, then the list truncated to 32 members and 512 characters by
-    /// whole entries, those over 128 characters first and then from the right, never the entry
-    /// added. `None` when the key or the value is off the grammar.
+    /// The list with `key=value` added as W3C Trace Context §3.5 has a vendor add its own: at the
+    /// left, an older entry for the key dropped, then the list truncated to 32 members and 512
+    /// characters by whole entries, those over 128 characters first and then from the right,
+    /// never the entry added. `None` when the key or the value is off the grammar.
     pub fn with_entry(&self, key: &str, value: &str) -> Option<TraceState> {
         if !key_valid(key) || !value_valid(value) {
             return None;
@@ -256,7 +291,7 @@ impl TraceState {
     }
 
     /// The list with `front`'s members at the left, in their order, as a caller's entries enter
-    /// an originated context's list (§3.5, integrations §6.3): a key in both moves left with
+    /// an originated context's list (W3C Trace Context §3.5): a key in both moves left with
     /// `front`'s value, the entries of `self` that `front` does not name follow in their order,
     /// and the list is truncated as [`with_entry`](Self::with_entry) truncates it, `front`'s
     /// members the last removed.
@@ -280,17 +315,52 @@ impl fmt::Display for TraceState {
 }
 
 /// The parent of an execution's spans, as a tracer sees it: the hook a transport's span calls
-/// between creating the span and first entering it (integrations §6.4, I7).
+/// between creating the span and first entering it.
+///
+/// `ulo-otel`'s `OtelModule` binds one over OpenTelemetry; implement it to bridge another tracer.
 ///
 /// Bind one as `dyn TraceSource`, a singleton visible from the root module: the app resolves it
-/// once, at `connect`, after every singleton is built, and `AppHandle::trace_source()` answers it
-/// from then on. One a lazily loaded module binds later is not read. With none bound, nothing is
-/// called and an incoming context is forwarded as received; under `TraceMode::Off` none is read.
+/// once, at `connect`, after every singleton is built, and
+/// [`AppHandle::trace_source`](crate::AppHandle::trace_source) answers it from then on. One a
+/// lazily loaded module binds later is not read. With none bound, nothing is called and an
+/// incoming context is forwarded as received; under [`TraceMode::Off`] none is read. A source
+/// bound per execution, or one two exports make ambiguous, fails `connect` as
+/// `ConnectError::Construct`.
 ///
-/// `ulo_transport::span::call` calls [`start`](Self::start) with the span it just created and the
+/// `ulo_transport::span::call` calls [`start`](Self::start) with the span it has created and the
 /// execution's inbound context, and a standalone `execute` handed a span through
-/// `ExecOptions::span` calls it likewise; each records the answer through
-/// `Execution::set_trace`, which marks it `Originated`.
+/// [`ExecOptions::span`](crate::ExecOptions::span) calls it likewise; each records the answer
+/// through [`Execution::set_trace`](crate::Execution::set_trace), which marks it `Originated`.
+///
+/// ```
+/// use tracing::Span;
+/// use ulo::{Module, ModuleDef, ModuleIdentity, TraceContext, TraceSource};
+///
+/// /// Continues the caller's trace under a span ID taken from the `tracing` span.
+/// struct Continue;
+///
+/// impl TraceSource for Continue {
+///     fn start(&self, span: &Span, inbound: Option<&TraceContext>) -> TraceContext {
+///         let span_id = span.id().map_or(1, |id| id.into_u64()).to_be_bytes();
+///         // A tracer generates a random trace ID for a new trace; a fixed one stands in here.
+///         let trace_id = inbound.map_or([0x01; 16], TraceContext::trace_id);
+///         let state = inbound.map(|ctx| ctx.state().clone()).unwrap_or_default();
+///         TraceContext::new(trace_id, span_id, 0x01, state).expect("both IDs are non-zero")
+///     }
+/// }
+///
+/// struct Root;
+///
+/// impl Module for Root {
+///     fn identity(&self) -> ModuleIdentity {
+///         ModuleIdentity::of_type::<Self>()
+///     }
+///
+///     fn register(&self, m: &mut ModuleDef<'_>) {
+///         m.value(Continue).also_as::<dyn TraceSource>(|source| source);
+///     }
+/// }
+/// ```
 pub trait TraceSource: Send + Sync + 'static {
     /// Makes `span` a child of `inbound`, or the root of a new trace when `inbound` is `None`, and
     /// answers the context the execution's outgoing calls carry: `span`'s own trace and span IDs.
@@ -399,7 +469,7 @@ fn header_len(entries: &[(String, String)]) -> usize {
 
 /// `entries` cut to 32 members, then to 512 characters by whole entries (§3.3.1.5): an entry over
 /// 128 characters goes first, then entries from the right. The first `keep` entries, the ones a
-/// writer just added, go last, and the leftmost entry never.
+/// writer added, go last, and the leftmost entry never.
 fn truncated(mut entries: Vec<(String, String)>, keep: usize) -> Vec<(String, String)> {
     entries.truncate(MAX_MEMBERS);
     let keep = keep.clamp(1, entries.len().max(1));

@@ -1,4 +1,4 @@
-//! Scenarios: recovery.
+//! Scenarios: recovery from a severed client connection.
 
 use std::time::{Duration, Instant};
 

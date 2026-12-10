@@ -1,4 +1,4 @@
-//! W3C Trace Context on a gRPC call (integrations §6.2, I6, I9): extracted from the request's
+//! W3C Trace Context on a gRPC call: extracted from the request's
 //! metadata in the dispatcher, before the execution opens, and injected into an outgoing
 //! request's metadata by `outgoing`. HTTP/2 headers are the metadata, so both read and write the
 //! `traceparent` and `tracestate` header fields. Also the rule by which a call's status marks its
@@ -17,7 +17,7 @@ const TRACESTATE: &str = "tracestate";
 
 /// The context the call's `traceparent` and `tracestate` fields carry, every field under each
 /// name, through `TraceContext::extract`; `None` when there is none to continue, which never fails
-/// the call (H4).
+/// the call.
 ///
 /// A `traceparent` field that is not visible ASCII is off the grammar, so the call carries no
 /// context. A `tracestate` field that is not visible ASCII discards the whole list, as any member

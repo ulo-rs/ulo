@@ -1,7 +1,7 @@
 //! `connect_within` bounds a server's `listen` and a client's connect on the clock that times
 //! each: the app's `Timer` for a server, the runtime its client was handed for a client. The
 //! server here is a socket that accepts the link's connections and never answers, against which
-//! the redis client's own bound ends the connect after about 16 seconds (F642). Each test scripts
+//! the redis client's own bound ends the connect after about 16 seconds. Each test scripts
 //! the clock: it waits until the link has armed a wait of exactly the bound, moves the clock past
 //! it, and the connect fails at once with `ConnectTimedOut` naming the bound, which the redis
 //! client's own expiry never answers.

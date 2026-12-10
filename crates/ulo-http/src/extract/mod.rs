@@ -1,7 +1,8 @@
-//! HTTP extractors (transports DESIGN §3.1): `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`,
-//! `Bytes`, `BodyStream`, `Multipart`, `Header<H>`, `HeaderMap`, `LastEventId`, `Host<T>` and
-//! `HttpCx`, each a
-//! `FromCall<Http>`; every container type is accepted beside them.
+//! HTTP extractors: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `Bytes`, `BodyStream`,
+//! `Multipart`, `Header<H>`, `HeaderMap`, `LastEventId`, `Host<T>` and `HttpCx`, each a
+//! `FromCall<Http>`; every container type is accepted beside them. The crate root's table is the
+//! reader-facing summary, and each extractor's doc carries its own rules, so a change here is
+//! mirrored there.
 //!
 //! `Json`, `Form`, `Bytes`, `BodyStream` and `Multipart` consume the body, so a handler declares at
 //! most one of them, checked at compile time. A body over the route's limit fails with 413 before

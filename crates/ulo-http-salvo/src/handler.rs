@@ -16,7 +16,9 @@ use ulo_http::{ConnInfo, HttpBody, OnUpgrade, Request, Response, Upgraded};
 
 use crate::{Handle, SalvoRequest};
 
-/// The handler a salvo router mounts, from [`handler`].
+/// The handler a salvo router mounts, from [`handler`]. Each call converts salvo's request into the
+/// app's, with the peer, the local address and the upgrade future, and writes the app's answer
+/// into salvo's response, its headers over any a hoop set.
 #[derive(Clone)]
 pub struct SalvoHandler {
     pub(crate) handle: Handle,
@@ -83,8 +85,9 @@ fn write(res: &mut salvo::Response, response: Response) {
     res.body = ResBody::Boxed(Box::pin(SyncBody(Mutex::new(body))));
 }
 
-/// The app's body behind a mutex, which salvo's boxed body requires to be `Sync`. The body is only
-/// ever polled through `&mut`, so the lock is taken uncontended, for the size hint alone.
+/// The app's body behind a mutex, which salvo's boxed body requires to be `Sync`. The body is polled
+/// through `&mut`, which needs no lock; the lock is taken only for `is_end_stream` and the size
+/// hint, and never contended.
 struct SyncBody(Mutex<HttpBody>);
 
 impl http_body::Body for SyncBody {

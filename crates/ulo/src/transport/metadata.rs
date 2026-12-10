@@ -3,27 +3,54 @@ use std::sync::Arc;
 
 use crate::transport::Transport;
 
-/// A metadata type that means something on one transport alone, naming it (transports DESIGN
-/// §2.5, X24): `ulo_http::Timeout` and `ulo_http::MaxBody` name `Http`.
+/// A metadata type that means something on one transport alone, naming it: `ulo_http::Timeout`
+/// and `ulo_http::MaxBody` name `Http`.
 ///
 /// Every transport's handler attribute probes each `#[meta(..)]` value at the concrete site, so a
 /// value naming another transport fails to compile where it is written, E0308 at the value with
 /// both transports in the message: `#[meta(Timeout::after(..))]` on an RPC handler is refused in
 /// an application that binds no HTTP server too. A type implementing no `TransportMetadata` is
 /// valid on every transport, so a user's own metadata needs no impl.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use ulo::TransportMetadata;
+/// use ulo_http::Http;
+///
+/// /// How long an HTTP handler's response may take to start; read by an HTTP interceptor.
+/// pub struct FirstByteWithin(pub Duration);
+///
+/// impl TransportMetadata for FirstByteWithin {
+///     type Transport = Http;
+/// }
+/// ```
 pub trait TransportMetadata: Send + Sync + 'static {
+    /// The one transport on whose handlers this metadata may be declared.
     type Transport: Transport;
 }
 
 /// The metadata declared on one handler with `#[meta(..)]`, on the method and on its controller
-/// impl (transports DESIGN §2.5).
+/// impl.
 ///
-/// Values are plain `Send + Sync + 'static` values, built once when the handler mounts. A guard or
-/// interceptor reads them through `cx.exec().handler()`; [`HandlerInfo::meta`](crate::HandlerInfo::meta)
-/// answers the method's declaration when there is one and the controller's otherwise.
+/// Values are plain `Send + Sync + 'static` values, built once when the handler mounts, and keyed
+/// by their type. A guard or interceptor reads them through `cx.exec().handler()`;
+/// [`HandlerInfo::meta`](crate::HandlerInfo::meta) answers the method's declaration when there is
+/// one and the controller's otherwise. A hand-written mount builds one and passes it to
+/// [`HandlerSpec::meta`](crate::HandlerSpec::meta). `ulo-transport` re-exports the type.
 ///
-/// The type lives in the core because the core's `HandlerSpec` and `HandlerInfo` carry it;
-/// `ulo-transport` re-exports it.
+/// ```
+/// use ulo::Metadata;
+///
+/// struct Role(&'static str);
+///
+/// let mut meta = Metadata::new();
+/// meta.controller(Role("staff")).method(Role("admin"));
+///
+/// assert_eq!(meta.get::<Role>().map(|role| role.0), Some("admin"));
+/// assert_eq!(meta.get_all::<Role>().map(|role| role.0).collect::<Vec<_>>(), ["admin", "staff"]);
+/// assert!(meta.get::<u8>().is_none());
+/// ```
 #[derive(Clone, Default)]
 pub struct Metadata {
     entries: Vec<MetaValue>,
@@ -47,6 +74,7 @@ struct MetaValue {
 }
 
 impl Metadata {
+    /// No metadata.
     pub fn new() -> Self {
         Metadata::default()
     }
@@ -79,6 +107,7 @@ impl Metadata {
         method.chain(controller).map(|e| (e.name, e.tier))
     }
 
+    /// Whether no value is declared at either tier.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

@@ -240,7 +240,7 @@ async fn a_streamed_reply_longer_than_the_channel_arrives_whole() {
     server.close().await.expect("the server's link closes");
 }
 
-/// I1: a streamed reply whose next item waits on async-nats's full command channel when the
+/// A streamed reply whose next item waits on async-nats's full command channel when the
 /// server's `close` runs. The item never reaches the channel; the caller reads every item queued
 /// before the close, then exactly one terminal frame, the `unavailable` with the shutdown phrase,
 /// which waited for room itself. The server reaches NATS through a relay that stops reading what
@@ -317,7 +317,7 @@ async fn a_stream_waiting_on_a_full_channel_when_close_runs_ends_with_close_s_on
     client.close().await.expect("the client's link closes");
 }
 
-/// I1: a stream's end that waited on async-nats's full command channel ends its call once queued,
+/// A stream's end that waited on async-nats's full command channel ends its call once queued,
 /// so a `close` afterwards writes the call nothing more: the caller reads the items and the end,
 /// and no `unavailable` after it.
 #[tokio::test(flavor = "multi_thread")]
@@ -422,7 +422,7 @@ fn client_runtime() -> std::sync::Arc<dyn ulo::Runtime> {
 
 mod tasks;
 
-/// Q22-P10: a panic in each of the server's tasks, a request lane and the control lane, ends the
+/// A panic in each of the server's tasks, a request lane and the control lane, ends the
 /// server as a transport failure naming the link and the task, the panic redacted.
 #[tokio::test]
 async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
@@ -433,7 +433,7 @@ async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
     }
 }
 
-/// Q22-P10: a panic in the client's reply router fails the call waiting on it holding the panic.
+/// A panic in the client's reply router fails the call waiting on it holding the panic.
 #[tokio::test]
 async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_panic() {
     let broker = NatsServer::start().await;
@@ -441,7 +441,7 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
     tasks::client_task_panics(broker.link(), broker.link().panic_in(plant.clone()), plant, "the NATS link's reply router panicked: ").await;
 }
 
-/// F585: the link's lanes and reply routers end with their owner, closed or dropped.
+/// The link's lanes and reply routers end with their owner, closed or dropped.
 #[tokio::test]
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = NatsServer::start().await;

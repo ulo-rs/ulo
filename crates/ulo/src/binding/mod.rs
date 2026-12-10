@@ -1,6 +1,10 @@
-//! Bindings as the module definition records them: the recipe, the declared dependencies, the
-//! bounds, the readiness check and the closure hooks. The value API in `ModuleDef` writes these records
-//! through the handles in `handle`; the graph freezes them at `wire()` (§2, §4).
+//! Bindings as a module's registration records them: the key, the recipe that builds the
+//! instance, the declared dependencies, the bounds, the readiness check and the closure hooks.
+//!
+//! `ModuleDef`'s methods and the builders in this module (`Handle`, `Contribute`, `Alias`,
+//! `Input`) write one `BindingRecord` per binding into the module's `ModuleNode`. `wire()` freezes
+//! the records into the graph's `FrozenBinding`s and never changes a record afterwards. `factory`
+//! holds the closure traits every factory, check and hook closure goes through.
 
 pub(crate) mod alias;
 pub(crate) mod contribute;
@@ -121,14 +125,15 @@ pub(crate) struct BindingRecord {
     /// contribution by value names the collection's type, its value already an `Arc<U>`.
     pub(crate) built: TypeName,
     /// For a contribution: the built `Arc<T>` to the collection's `Arc<U>`. Set on every
-    /// contribution, as the identity for `Contribute::value`, whose value is already an `Arc<U>`;
-    /// `None` on a single binding.
+    /// contribution, the identity coercion for `Contribute::value`, whose value is already an
+    /// `Arc<U>`, and on none of the single bindings.
     pub(crate) into_primary: Option<Coercion>,
     /// Further keys reaching the same object (`also_as`), unqualified like `primary`.
     pub(crate) also: Vec<AlsoAs>,
     pub(crate) kind: BindingKind,
     pub(crate) scope: ScopeKind,
-    /// Set by `ModuleDef::controller`; enhancer roles are found by the wiring pass.
+    /// Set by `ModuleDef::controller` and `controller_with`. Enhancer roles are not recorded here:
+    /// the wiring pass decides them.
     pub(crate) controller: bool,
     /// The type is a `Controller`, as its `Construct::dependencies` marks it
     /// (`Dependencies::mark`). Set on a record without `controller`, `wire()` refuses it as
@@ -213,7 +218,7 @@ pub(crate) struct ReadyRecord {
     /// `.attempt_timeout(..)`: one attempt. `Limit::Attempt` when written, `Limit::Default`
     /// (`construct_timeout`) when left at `Default` with a `Timer`. It stays `Default` only on a
     /// check that writes no bound at all: writing either bound or `.unbounded()` opts out of the
-    /// attempt default (§9.3), so `.timeout(..)` alone writes `Unbounded` here.
+    /// attempt default, so `.timeout(..)` alone writes `Unbounded` here.
     pub(crate) attempt: Bound,
     /// The `.attempt_timeout(..)` call that wrote `attempt`; `None` until one is written.
     pub(crate) attempt_at: Option<&'static Location<'static>>,

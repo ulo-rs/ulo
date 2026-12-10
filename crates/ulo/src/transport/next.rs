@@ -8,7 +8,8 @@ use crate::transport::{AnyInterceptor, ErasedInterceptor, Transport};
 
 pub(crate) type HandlerFn<'a, T> = Box<dyn FnOnce(&'a <T as Transport>::Cx) -> BoxFuture<'a, Result<<T as Transport>::Reply, BoxError>> + Send + 'a>;
 
-/// The rest of the interceptor chain and the handler, handed to [`Interceptor::intercept`](crate::Interceptor).
+/// The rest of the interceptor chain and the handler, handed to
+/// [`Interceptor::intercept`](crate::Interceptor::intercept).
 ///
 /// [`run`](Next::run) consumes it, so the rest of the chain runs at most once; an interceptor
 /// that returns without calling it answers the call itself.

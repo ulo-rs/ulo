@@ -136,8 +136,9 @@ ws_conformance_suite!(Standalone; not_applicable {
 ```
 
 The test is stamped `#[ignore = "<reason>"]`, so the report counts it as ignored and prints the
-reason; a name that is no scenario fails to compile, and `cargo test -- --ignored` runs it, where it
-fails.
+reason, and a name that is no scenario fails to compile. `cargo test -- --ignored` runs it:
+`handshake_refuses_during_the_drain` fails at once on a server that cannot count its connections,
+and any other scenario passes or fails on what the server does.
 
 ## Scenarios
 

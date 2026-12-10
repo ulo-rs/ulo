@@ -1,8 +1,8 @@
 //! What a TCP link on `async-io`'s sockets takes as its endpoint: an IP address and port, or a host
-//! name and port, which it resolves through the system resolver as the runtime's blocking work
-//! (F416). Text that is neither is refused where the client takes the link, as `RpcClient::new`'s
-//! `UnusableLink`, not as every call's `Unavailable` (F415). A name resolving to no address, failing
-//! a server's `listen()` as `Configure` and a client's call `Unavailable`, is tested against a
+//! name and port, which it resolves through the system resolver as the runtime's blocking work.
+//! Text that is neither is refused where the client takes the link, as `RpcClient::new`'s
+//! `UnusableLink`, not as every call's `Unavailable`. A name resolving to no address, failing a
+//! server's `listen()` as `Configure` and a client's call `Unavailable`, is tested against a
 //! planted lookup in `src/link.rs`, since a real lookup's time is the network's.
 //!
 //! `localhost` is the host name the tests resolve, through `/etc/hosts`.

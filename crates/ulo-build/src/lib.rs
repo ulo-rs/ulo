@@ -1,28 +1,66 @@
-//! `build.rs` code generation for `ulo-grpc` (transports DESIGN §6.1): tonic-prost-build over a
-//! vendored `protoc`, writing the messages (prost), a client per service (tonic), and, through a
-//! `ServiceGenerator` wrapping tonic's, one marker type per RPC method under the service's module,
-//! `pub struct GetUser; impl ulo_grpc::Method for GetUser { .. }`, where
-//! `ulo_grpc::include_proto!` finds them. The file descriptor set for reflection is written when
-//! asked for.
+//! `build.rs` code generation for `ulo-grpc`: compiles `.proto` files into the messages (prost), a
+//! client per service (tonic), and one method marker per RPC, the `ulo_grpc::Method` type a handler
+//! binds to with `#[ulo_grpc::method(..)]`. No server trait is generated: handlers bind to the
+//! markers, and the server calls them by path.
+//!
+//! Start from [`configure`]. The crate is a build dependency; the generated code is read with
+//! `ulo_grpc::include_proto!`:
+//!
+//! ```toml
+//! [dependencies]
+//! ulo-grpc = "=0.1.0-alpha.3"
+//!
+//! [build-dependencies]
+//! ulo-build = "=0.1.0-alpha.3"
+//! ```
 //!
 //! ```no_run
 //! // build.rs
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     ulo_build::configure().compile(&["proto/users.proto"], &["proto"])?;
+//!     println!("cargo::rerun-if-changed=proto");
 //!     Ok(())
 //! }
 //! ```
 //!
-//! The vendored `protoc` is the default-on `vendored-protoc` feature, and a `PROTOC` environment
-//! variable wins over it.
+//! One file is written per protobuf package, `$OUT_DIR/<package>.rs`, which
+//! `ulo_grpc::include_proto!("<package>")` includes. For `service UserService` with the method
+//! `GetUser` in the package `users.v1` it holds the messages, the client module
+//! `user_service_client` with `UserServiceClient`, and the marker module `user_service`:
+//!
+//! ```text
+//! pub mod user_service {
+//!     pub struct GetUser;
+//!     impl ::ulo_grpc::Method for GetUser {
+//!         const PATH: &'static str = "/users.v1.UserService/GetUser";
+//!         const SHAPE: ::ulo_grpc::Shape = ::ulo_grpc::Shape::Unary;
+//!         type Request = super::GetUserRequest;
+//!         type Response = super::User;
+//!     }
+//! }
+//! impl ::ulo_grpc::GrpcClient for user_service_client::UserServiceClient<::ulo_grpc::tonic::transport::Channel> { .. }
+//! ```
+//!
+//! A marker is named after the RPC in UpperCamelCase, and its module after the service in
+//! snake_case, as tonic names its client module without the `_client` suffix. A module name that
+//! is a Rust keyword is written as a raw identifier, `r#match`; `self`, `super` and `crate` gain a
+//! trailing `_`. `google.protobuf.Empty` is `()`, and the other well-known types are the types of
+//! `ulo_grpc::prost_types`.
+//!
+//! # Features
+//!
+//! - `vendored-protoc` (default): a `protoc` binary and the well-known `.proto` includes shipped
+//!   with the crate, so no system `protoc` is needed. A `PROTOC` environment variable wins over
+//!   it. Without the feature, prost-build finds `protoc` through `PROTOC` or the `PATH`.
 //!
 //! The generated code reaches `prost`, `prost-types`, `tonic` and `tonic-prost` through
 //! `ulo-grpc`'s re-exports, so the crate running the build step names none of them in its
 //! manifest. prost-build writes `::ulo_grpc::prost` and `::ulo_grpc::prost_types` paths, and the
 //! codec is `::ulo_grpc::__private::ProstCodec`. tonic-build writes bare `tonic::` paths with no
 //! setting for them, so the client code it writes is parsed with `syn` and each module in it gains
-//! `use ::ulo_grpc::tonic;` as its first item, whatever lines tonic-build writes around it. No
-//! server trait is generated: handlers bind to the markers, and the dispatcher calls them by path.
+//! `use ::ulo_grpc::tonic;` as its first item, whatever lines tonic-build writes around it.
+
+#![warn(missing_docs)]
 
 mod markers;
 
@@ -31,7 +69,7 @@ use std::path::{Path, PathBuf};
 
 use crate::markers::Markers;
 
-/// The build step's configuration, from [`configure`].
+/// The build step's configuration, from [`configure`]; [`compile`](Self::compile) runs it.
 #[derive(Clone, Debug)]
 pub struct Builder {
     pub(crate) out_dir: Option<PathBuf>,
@@ -40,35 +78,47 @@ pub struct Builder {
 }
 
 /// The build step with every setting at its default: clients generated, written to `OUT_DIR`, no
-/// descriptor set.
+/// descriptor set. Call it from a build script.
 pub fn configure() -> Builder {
     Builder { out_dir: None, file_descriptor_set_path: None, build_client: true }
 }
 
 impl Builder {
-    /// Where the generated files go: `OUT_DIR` unset.
+    /// Where the generated files go: `OUT_DIR` unset. `ulo_grpc::include_proto!` reads `OUT_DIR`,
+    /// so code written elsewhere is included with `include!` by path.
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.out_dir = Some(dir.as_ref().to_owned());
         self
     }
 
-    /// Writes the encoded file descriptor set here, which `include_proto!` exposes as
-    /// `FILE_DESCRIPTOR_SET` for reflection. A relative path is taken from the directory the build
-    /// script runs in, the package's root.
+    /// Writes the encoded file descriptor set of every compiled file here, and ends each
+    /// package's generated file with `pub const FILE_DESCRIPTOR_SET: &[u8]`, an `include_bytes!` of
+    /// it, which `ulo_grpc::Server::file_descriptor_set` takes for reflection. A relative path is
+    /// taken from the directory the build script runs in, the package's root. Unset, no set is
+    /// written and no constant generated.
     pub fn file_descriptor_set_path(mut self, path: impl AsRef<Path>) -> Self {
         self.file_descriptor_set_path = Some(path.as_ref().to_owned());
         self
     }
 
     /// Whether a client is generated per service: `true` unset. A client gets the
-    /// `ulo_grpc::GrpcClient` impl `GrpcClientModule` builds it through.
+    /// `ulo_grpc::GrpcClient` impl `GrpcClientModule` builds it through. The markers are written
+    /// either way.
     pub fn build_client(mut self, enabled: bool) -> Self {
         self.build_client = enabled;
         self
     }
 
     /// Compiles `protos`, each found under one of `includes`, writing the messages, the clients and
-    /// the method markers.
+    /// the method markers. With `vendored-protoc` and no `PROTOC`, the well-known types' directory
+    /// is added to `includes`.
+    ///
+    /// # Errors
+    ///
+    /// An [`io::Error`] when no output directory is set and `OUT_DIR` is not, outside a build
+    /// script; when the vendored `protoc` is not available for the host; when the current
+    /// directory cannot be read to resolve a relative descriptor set path; and when `protoc` fails,
+    /// a syntax error or an import not found among `includes`, its message in the error.
     pub fn compile(self, protos: &[impl AsRef<Path>], includes: &[impl AsRef<Path>]) -> io::Result<()> {
         let out_dir = match self.out_dir {
             Some(dir) => dir,

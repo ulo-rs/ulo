@@ -3,15 +3,14 @@
 //! contributions and a foreign type. Each test reads the bound object back and asserts what it is
 //! and which object it is, never message text.
 //!
-//! Capabilities pinned (CAPABILITIES.md ids): 1 (a `Construct` type is built with its
-//! dependencies injected), 2 (a value under a key), 3 (an async factory whose parameters are its
-//! dependencies, and whose output is the binding), 4 (an implementation under a trait, injected by
-//! the trait), 5 (qualified bindings of one type are told apart), 6 (an alias reaches the same
-//! instance), 7 (contributions from several modules form one list, in collection order), 8 (a
-//! foreign type is bound by value and by factory), 15 (the part of a factory failing as a startup
-//! error that a binding owns; the panic and timeout reasons are batch B4's).
+//! Pinned here: a `Construct` type is built with its dependencies injected; a value is bound under
+//! a key; an async factory's parameters are its dependencies and its output is the binding; an
+//! implementation bound under a trait is injected by the trait; qualified bindings of one type are
+//! told apart; an alias reaches the same instance; contributions from several modules form one
+//! list, in collection order; a foreign type is bound by value and by factory; and a factory's
+//! error fails startup. A constructor's panic and timeout are in `construct_errors.rs`.
 //!
-//! Capability 9 (no string keys) is a compile-time property and lives in `ulo-codegen-tests`.
+//! That bindings take no string keys is a compile-time property and lives in `ulo-codegen-tests`.
 
 #[macro_use]
 mod common;

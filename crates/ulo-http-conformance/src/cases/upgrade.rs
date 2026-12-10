@@ -1,11 +1,11 @@
-//! Scenarios: upgrade.
+//! The hand-off of an upgraded connection from the host to the app's upgrade handler.
 
 use crate::wire::{start, status_of};
 use crate::{Host, Mode};
 
-/// A 101 upgrade with one frame echoed, where the host declares `upgrades`. Where it does not, the
-/// app carries no upgrade handler, `prepare` refusing one, and the same request must not switch
-/// protocols.
+/// An upgrade request to `/echo` answered 101, and four bytes written on the upgraded connection
+/// echoed back, where the host declares `upgrades`. Where it does not, the app carries no upgrade
+/// handler, since `prepare` refuses one, and the same request must not be answered 101.
 pub async fn echo<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let mut raw = host.raw().await;

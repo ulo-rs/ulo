@@ -1,7 +1,7 @@
 //! An embedding dropped without `close`, with the host's server future installed through
 //! `Handle::host` and never taken by `serve`, lets go of that future at the app's drop: the host's
 //! listener closes, no task is left on the runtime, and the app's singletons drop with the last
-//! handle (F433).
+//! handle.
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};

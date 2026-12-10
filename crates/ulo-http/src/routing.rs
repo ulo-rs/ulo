@@ -28,10 +28,18 @@ use ulo::HandlerInfo;
 pub enum Routing {
     /// A handler answered. `route` is its pattern as the host sees it, the embedding's
     /// `.nested_at` prefix and the controller's prefix applied: `/api/users/{id}`.
-    Matched { route: Arc<str>, handler: Arc<HandlerInfo> },
+    Matched {
+        /// The pattern, prefixes applied.
+        route: Arc<str>,
+        /// The handler that answered: its controller and method.
+        handler: Arc<HandlerInfo>,
+    },
     /// An `OPTIONS` on a path whose route has no `OPTIONS` handler, answered by the router with
     /// 204 and `Allow`. `route` is the matched pattern as in `Matched`.
-    Options { route: Arc<str> },
+    Options {
+        /// The matched pattern, prefixes applied.
+        route: Arc<str>,
+    },
     /// No route matches the path.
     NotFound,
     /// A route matches the path and has no handler for the method, which another route answers:

@@ -92,6 +92,7 @@ pub struct Limits {
     pub max: u32,
 }
 
+/// The value the braced entries bind.
 pub const LIMITS: Limits = Limits { max: 8 };
 
 /// The qualifier `Limits` is bound under a second time.

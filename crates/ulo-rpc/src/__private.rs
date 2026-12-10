@@ -21,8 +21,12 @@ use serde::Serialize;
 use ulo::{BoxError, Shape};
 use ulo_transport::{CallError, ErrorKind, IntoReply};
 
+/// `ulo-transport`, which the generated code reaches through `ulo_rpc` so an application needs no
+/// dependency of its own on it.
 pub use ulo_transport as transport;
+/// The notes each parameter records, read by [`noted`] and [`streams_request`].
 pub use ulo_transport::ParamNotes;
+/// The parameter extraction and controller lookup the generated call names.
 pub use ulo_transport::__private::{Param, ViaCall, ViaContainer, controller};
 
 use crate::extract::StreamedRequest;
@@ -64,6 +68,7 @@ pub fn shape(streams_request: bool, streams_reply: bool) -> Shape {
 pub struct ReplyShapeProbe<R>(PhantomData<fn() -> R>);
 
 impl<R> ReplyShapeProbe<R> {
+    /// The probe for the output of the future `_call` returns; `_call` is never run.
     pub fn of<F, Fut>(_call: &F) -> Self
     where
         F: Fn() -> Fut,
@@ -79,6 +84,7 @@ pub struct StreamedReplyOnEvent {
     _private: (),
 }
 
+/// The first-ranked arm of the reply-shape probe: a `Result` whose `Ok` side is a stream.
 pub trait StreamsInResult {
     fn __ulo_streams(&self) -> bool;
     fn __ulo_event_reply(&self) -> StreamedReplyOnEvent;
@@ -94,6 +100,7 @@ impl<S: Stream, E> StreamsInResult for &&ReplyShapeProbe<Result<S, E>> {
     }
 }
 
+/// The second-ranked arm of the reply-shape probe: a bare stream.
 pub trait StreamsBare {
     fn __ulo_streams(&self) -> bool;
     fn __ulo_event_reply(&self) -> StreamedReplyOnEvent;
@@ -109,6 +116,7 @@ impl<S: Stream> StreamsBare for &ReplyShapeProbe<S> {
     }
 }
 
+/// The fallback arm of the reply-shape probe: any output that is no stream.
 pub trait StreamsNot {
     fn __ulo_streams(&self) -> bool;
     fn __ulo_event_reply(&self);
@@ -138,6 +146,7 @@ impl<V: 'static, E> BinaryValueInResult for &ReplyShapeProbe<Result<V, E>> {
     }
 }
 
+/// The fallback arm of the binary-value probe: an output that is not a `Result`.
 pub trait BinaryValueBare {
     fn __ulo_binary_value(&self) -> bool;
 }
@@ -163,6 +172,7 @@ where
     }
 }
 
+/// The second-ranked arm of the binary-stream probe: a bare stream.
 pub trait BinaryStreamBare {
     fn __ulo_binary_stream(&self) -> bool;
 }
@@ -176,6 +186,7 @@ where
     }
 }
 
+/// The fallback arm of the binary-stream probe: any output that is no stream.
 pub trait BinaryStreamNot {
     fn __ulo_binary_stream(&self) -> bool;
 }
@@ -202,6 +213,7 @@ pub struct IntoReplyProbe<T, V> {
 }
 
 impl<T, V> IntoReplyProbe<T, V> {
+    /// The probe over a handler's output `value`.
     pub fn new(value: V) -> Self {
         IntoReplyProbe { value: Cell::new(Some(value)), _t: PhantomData }
     }
@@ -213,14 +225,18 @@ impl<T, V> IntoReplyProbe<T, V> {
     }
 }
 
+/// The first-ranked arm of the reply probe: `Result<V, E>` with `E: Into<CallError>`, which keeps a
+/// classified error's kind.
 pub trait ViaCallError<M> {
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
+/// The second-ranked arm of the reply probe: `Result<V, E>` with `E: Into<BoxError>`.
 pub trait ViaBoxError<M> {
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
+/// The fallback arm of the reply probe: an output that is not a `Result`.
 pub trait ViaValue<M> {
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
@@ -257,6 +273,7 @@ impl<V: Answer<M>, M> ViaValue<M> for IntoReplyProbe<Rpc, V> {
 /// is also `Serialize`, or a named stream type that is also `Serialize`, is ambiguous and fails
 /// to compile asking for a type annotation. `()` takes `AsData` and is answered as no payload.
 pub trait Answer<M>: Send + 'static {
+    /// The answer as the call's [`Reply`], encoded with `cx`'s codec.
     fn answer(self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
@@ -303,11 +320,14 @@ where
 /// late path, or a `BoxError` as it stands. The two are disjoint, a `BoxError` being no
 /// `Classify` error.
 pub trait ItemError<M>: Send + 'static {
+    /// The error as the stream's `Err` item carries it.
     fn into_boxed(self) -> BoxError;
 }
 
+/// The marker of a stream item error that converts into a `CallError`.
 pub enum ItemCall {}
 
+/// The marker of a stream item error that is a `BoxError` already.
 pub enum ItemBoxed {}
 
 impl<E: Into<CallError> + Send + 'static> ItemError<ItemCall> for E {

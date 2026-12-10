@@ -1,3 +1,5 @@
+//! Running the checks: [`Report`] and [`CheckResult`], and the runner that shares a run.
+
 use std::error::Error;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -11,10 +13,11 @@ use ulo::{BoxFuture, Bound, Timer};
 
 use crate::check::{Check, Health, Probe};
 
-/// What `Bound::Default` means for a check (integrations DESIGN decision 16).
+/// What `Bound::Default` means for a check.
 const DEFAULT_BOUND: Duration = Duration::from_secs(2);
 
-/// The outcome of one check in one run.
+/// The outcome of one check in one run. `Debug` prints no down reason, which has not been
+/// redacted.
 #[derive(Debug)]
 pub struct CheckResult {
     pub(crate) name: String,
@@ -23,31 +26,36 @@ pub struct CheckResult {
 }
 
 impl CheckResult {
+    /// The check's [`name`](crate::Check::name).
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// The probe the check belongs to.
     pub fn probe(&self) -> Probe {
         self.probe
     }
 
+    /// What the check answered. A check that panicked, or did not answer within its bound, is
+    /// `Down`, its reason saying which.
     pub fn health(&self) -> &Health {
         &self.health
     }
 }
 
-/// Every check of one run.
+/// Every check of one run, shared by every probe that awaited the run.
 #[derive(Debug, Default)]
 pub struct Report {
     pub(crate) results: Vec<CheckResult>,
 }
 
 impl Report {
-    /// True when no check of the report is down.
+    /// True when no check of the report is down, so a report with no checks is up.
     pub fn is_up(&self) -> bool {
         self.results.iter().all(|r| r.health.is_up())
     }
 
+    /// Each check's outcome.
     pub fn results(&self) -> &[CheckResult] {
         &self.results
     }
@@ -189,7 +197,9 @@ async fn answer(check: &dyn Check) -> Health {
 }
 
 /// `health` raced against the bound. The check is polled first, so an answer arriving in the poll
-/// the bound expires in counts.
+/// the bound expires in counts. After the runtime has shut down, `Timer::sleep` ends at once, so a
+/// check that does not answer on its first poll is down with `NoAnswer` though the bound has not
+/// passed.
 async fn within(timer: &dyn Timer, after: Duration, health: impl Future<Output = Health>) -> Health {
     let health = pin!(health);
     match select(health, timer.sleep(after)).await {

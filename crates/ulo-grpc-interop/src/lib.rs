@@ -34,6 +34,9 @@ use ulo_grpc::{CallError, GrpcCx, GrpcMetadata, Message, MetadataEntry, Request,
 use ulo_http::middleware::{Middleware, Next};
 use ulo_http::HttpBody;
 
+/// The `grpc.testing` package compiled from `proto/grpc/testing/test.proto`: its messages, a
+/// [`ulo_grpc::Method`] marker per method under `test_service`, and tonic's clients, which the
+/// interop client binary dials with.
 pub mod pb {
     ulo_grpc::include_proto!("grpc.testing");
 }
@@ -112,7 +115,7 @@ impl Flags {
     }
 }
 
-/// `expect_compressed` against the flag of the message just decoded.
+/// `expect_compressed` against the flag of the message last decoded.
 fn check_compressed(cx: &GrpcCx, expect: Option<&BoolValue>) -> Result<(), Status> {
     let expected = expect.is_some_and(|expect| expect.value);
     let flags = cx.ext::<Flags>().map_err(|error| Status::internal(format!("no compressed flags were recorded: {error}")))?;
@@ -151,6 +154,8 @@ pub struct Tap<B> {
 }
 
 impl<B> Tap<B> {
+    /// Wraps `inner`, recording each message's flag into `flags`, which the caller keeps a clone
+    /// of to read them.
     pub fn new(inner: B, flags: Flags) -> Self {
         Tap { inner, flags, prefix: Vec::with_capacity(5), skip: 0 }
     }
@@ -237,6 +242,8 @@ impl Duplex {
     }
 }
 
+/// The `grpc.testing.TestService` controller, with a handler for every method but
+/// `UnimplementedCall`.
 #[controller]
 pub struct TestService;
 
@@ -296,6 +303,8 @@ impl TestService {
     }
 }
 
+/// The root module: [`TestService`], and the pre-dispatch entry that records [`Flags`] for every
+/// call, which `expect_compressed` is checked against.
 pub struct AppModule;
 
 impl Module for AppModule {

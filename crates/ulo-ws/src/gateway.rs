@@ -1,4 +1,4 @@
-//! Gateways and their connection hooks (transports DESIGN §4.1, §4.2).
+//! Gateways and their connection hooks.
 //!
 //! `#[ulo_ws::gateway(..)]` on a `#[handlers]` impl writes [`GatewayConfig`]; its `#[message]`
 //! handlers are `Ws` handlers routed by the envelope's event. A gateway whose protocol does not fit
@@ -34,9 +34,13 @@ use crate::table::GatewayDefaults;
 use crate::session::SessionFactory;
 use crate::transport::{ConnectCx, ConnectReply, Ws, WsConnect};
 
-/// A gateway's configuration, which `#[ulo_ws::gateway(..)]` writes on the impl it sits on and a
-/// hand-written [`Gateway`] implements: where it listens, how its messages are framed, its
-/// connect guards, its session, and the mount of its connect handler.
+/// A gateway's configuration: where it listens, how its messages are framed, its connect guards,
+/// its session, and the mount of its connect handler.
+///
+/// [`#[gateway(..)]`](macro@crate::gateway) writes this impl for an attributed gateway. A gateway
+/// written without the attribute implements it by hand, as the examples on [`WsHandler`] and
+/// [`Gateway`] do. `settings` and `mount_gateway` are required; `connect_guards` and `session`
+/// default to none.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a WebSocket gateway",
     label = "a `#[ulo_ws::message]` handler needs its impl to be a gateway",
@@ -47,101 +51,187 @@ pub trait GatewayConfig: Construct {
     fn settings() -> GatewaySettings;
 
     /// The connect guards, `connect_guards(..)` on the attribute: `Guard<WsConnect>`
-    /// implementations, run through `dispatch` in the connection phase.
+    /// implementations, run in the connection phase after the session is built and before
+    /// [`OnConnect`]. A guard answering `Ok(false)` refuses the connection as `Forbidden`; one
+    /// answering `Err` refuses it by the error, after the error handlers. None by default.
     fn connect_guards(spec: &mut EnhancerSpec<WsConnect>) {
         let _ = spec;
     }
 
-    /// The session every connection starts with, created before the connect guards run: none,
-    /// `session = T` for `T::default()`, or `session_with = |head: Dep<UpgradeHead>| ..`.
+    /// The session every connection starts with, created before the connect guards run: none by
+    /// default, `session = T` for `T::default()`, or `session_with = |head: Dep<UpgradeHead>| ..`.
+    /// See [`SessionFactory`].
     fn session() -> SessionFactory {
         SessionFactory::none()
     }
 
-    /// Mounts the gateway's connect handler under `WsConnect`, once per controller type (X15).
-    /// Every `#[message]` mount function calls it; the attribute writes it with the connection
-    /// hooks the type implements, found by probing the concrete type. A gateway whose messages
-    /// reach [`WsHandler`](crate::WsHandler)s, written without the attribute, writes
-    /// `GatewayHooks::<Self>::new()` with a call per hook it implements, then `.mount(m)`
-    /// ([`GatewayHooks`](crate::GatewayHooks)); one implementing [`Gateway`] by hand writes
+    /// Mounts the gateway's connect handler under [`WsConnect`], called once per controller type
+    /// through `m.once::<Self>(<Self as GatewayConfig>::mount_gateway)`, which every `#[message]`
+    /// mount function writes.
+    ///
+    /// The attribute writes it with the connection hooks the type implements, found by probing the
+    /// concrete type. A gateway whose messages reach [`WsHandler`]s, written
+    /// without the attribute, writes `GatewayHooks::<Self>::new()` with a call per hook it
+    /// implements, then `.mount(m)` ([`GatewayHooks`]); a hook it implements
+    /// and does not name there never runs. One implementing [`Gateway`] by hand writes
     /// `<Self as Gateway>::mount(m)`.
     fn mount_gateway(m: &mut Mount<'_>);
 }
 
-/// A gateway written by hand, without `#[message]` handlers: each data message reaches
-/// [`on_message`](Self::on_message) as it arrived, and the gateway answers through
-/// `Connection::send`, opening an execution per unit of work with `Connection::open_execution`.
+/// A gateway that reads every data message raw, for a protocol the envelope does not fit:
+/// graphql-transport-ws, or a client library's own framing.
+///
+/// Each data message reaches [`on_message`](Self::on_message) as it arrived, whatever the
+/// gateway's codec, and the gateway answers through [`Connection::send`], opening an execution
+/// per unit of work with [`Connection::open_execution`]. A `#[message]` handler mounted on such a
+/// gateway is refused when the server prepares.
 ///
 /// It is a controller: `impl Handlers for G { fn mount(m: &mut Mount<'_>) { <G as Gateway>::mount(m) } }`
-/// beside the `Controller` mark, which `#[controller]` writes or a hand-written gateway writes as
-/// `impl Controller for G {}`, listed in a module's `controllers`, beside an import of `WsModule`.
+/// beside the `Controller` mark, which `#[controller]` writes, listed in a module's
+/// `controllers` beside an import of [`WsModule`](crate::WsModule).
 ///
 /// The gateway instance `on_message` runs on is resolved once per connection, in the connection
 /// phase's execution, and kept while the connection lasts. That execution ends with the
-/// connection phase: an `ExecutionRef` the gateway holds then answers `ExecutionEnded` to `get`. Messages reach `on_message` one at a
-/// time and in order; work that outlives a message runs in an execution the gateway opens.
+/// connection phase: an `ExecutionRef` the gateway holds then answers `ExecutionEnded` to `get`.
+/// Messages reach `on_message` one at a time and in order, each counted under `max_inflight`
+/// until `on_message` returns; work that outlives a message runs in an execution the gateway
+/// opens. A panic in `on_message` is logged and closes the connection with 1011 and
+/// `internal: internal error`.
+///
+/// ```
+/// use ulo::{Handlers, Mount, controller};
+/// use ulo_ws::{Connection, Frame, Gateway, GatewayConfig, GatewaySettings};
+///
+/// #[controller]
+/// pub struct Echo;
+///
+/// impl GatewayConfig for Echo {
+///     fn settings() -> GatewaySettings {
+///         GatewaySettings::at("/echo").subprotocols(["echo.v1"])
+///     }
+///
+///     fn mount_gateway(m: &mut Mount<'_>) {
+///         <Self as Gateway>::mount(m);
+///     }
+/// }
+///
+/// impl Gateway for Echo {
+///     async fn on_message(&self, conn: &Connection, frame: Frame) {
+///         // `Err` once the connection has closed, which leaves nothing to answer.
+///         let _ = conn.send(frame).await;
+///     }
+/// }
+///
+/// impl Handlers for Echo {
+///     fn mount(m: &mut Mount<'_>) {
+///         <Self as Gateway>::mount(m);
+///     }
+/// }
+/// ```
 pub trait Gateway: GatewayConfig {
-    /// After the connect guards admit; an `Err` refuses the connection with its close code, or
-    /// under `refuse = handshake` with its HTTP status. A panic is an `Internal` refusal: close
-    /// code 1011, or 500 under `refuse = handshake`.
+    /// Runs after the connect guards admit, in the connection phase's execution; an `Err` refuses
+    /// the connection with its close code, or under `refuse = handshake` with its HTTP status. A
+    /// panic is an `Internal` refusal: close code 1011, or 500 under `refuse = handshake`.
+    /// Admits every connection by default.
     fn on_connect(&self, conn: &Connection) -> impl Future<Output = Result<(), ConnectRefused>> + Send {
         let _ = conn;
         async { Ok(()) }
     }
 
-    /// One data message, text or binary, as it arrived. Control frames never reach it.
+    /// One data message, text or binary, as it arrived. Control frames never reach it, and the
+    /// next message waits until this one returns.
     fn on_message(&self, conn: &Connection, frame: Frame) -> impl Future<Output = ()> + Send;
 
-    /// After the connection ended, as a terminal execution during the drain. A connection the
-    /// connect phase refused never reaches it.
+    /// Runs once a connection the connect phase admitted has ended, in an execution of its own,
+    /// opened with the drain's token once the app drains. A connection the connect phase refused
+    /// never reaches it. Does nothing by default.
     fn on_disconnect(&self, conn: &Connection, why: DisconnectReason) -> impl Future<Output = ()> + Send {
         let _ = (conn, why);
         async {}
     }
 
-    /// Once per gateway, after `listen()`.
+    /// Runs once per registration of the gateway as the server serving it binds, on a task the
+    /// server does not wait for. Does nothing by default. See [`AfterInit`].
     fn after_init(&self, gw: GatewayRef) -> impl Future<Output = ()> + Send {
         let _ = gw;
         async {}
     }
 
     /// Mounts the connect handler, which carries this gateway's message entry point, once per
-    /// controller type.
+    /// controller type however often it is called: from [`GatewayConfig::mount_gateway`] and from
+    /// [`Handlers::mount`](ulo::Handlers::mount) alike.
     fn mount(m: &mut Mount<'_>) {
         m.once::<crate::__private::HandWritten<Self>>(crate::__private::mount_hand_written::<Self>);
     }
 }
 
-/// What a gateway attribute declares. A limit left at `Count::Default` or `Bound::Default`, and a
-/// `max_message` left `None`, takes the standalone server's default for a gateway on its own
-/// port (its [`GatewayDefaults`](crate::GatewayDefaults)) and `WsModule`'s for one on the HTTP
-/// server's port.
+/// What a gateway declares: the gateway attribute's arguments, which
+/// [`GatewayConfig::settings`] answers. Built with [`at`](Self::at) and the builder methods, one
+/// per attribute argument of the same name.
+///
+/// A limit left at `Count::Default` or `Bound::Default`, and a `max_message` left `None`, takes
+/// the default of the server serving the gateway: [`WsModule`](crate::WsModule)'s for one on the
+/// HTTP server's port, the standalone server's [`GatewayDefaults`] for one
+/// on its own port, and the built-in value where those leave it unset too. A limit that would
+/// refuse everything it governs, `Count::Max(0)`, `Bound::After(Duration::ZERO)` or a
+/// `max_message` of 0, is refused when the server prepares.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo_ws::config::{Bound, Count};
+/// use ulo_ws::{Codec, GatewaySettings, Refuse};
+///
+/// let settings = GatewaySettings::at("/feed")
+///     .codec(Codec::MsgPack)
+///     .refuse(Refuse::Handshake)
+///     .max_connections(Count::Max(10_000))
+///     .ping_interval(Bound::After(Duration::from_secs(15)));
+/// assert_eq!(settings.event, "event");
+/// ```
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct GatewaySettings {
+    /// The path the handshake is matched against, starting with `/`, after the controller's
+    /// prefix. Matched as written, one trailing slash aside: no `{param}` segment.
     pub path: Cow<'static, str>,
+    /// A name [`Rooms::namespace`](crate::Rooms::namespace) addresses this gateway by, beside
+    /// its path; none unset.
     pub namespace: Option<Cow<'static, str>>,
-    /// The envelope's event field: `"event"` unset, `"type"` for graphql-ws.
+    /// The envelope's event field: `"event"` unset. `"id"` and `"data"` are refused when the
+    /// server prepares.
     pub event: Cow<'static, str>,
+    /// How messages are encoded: [`Codec::Json`] unset.
     pub codec: Codec,
     /// What the handshake may echo in `Sec-WebSocket-Protocol`, in preference order: the first a
-    /// client offered. None listed echoes none.
+    /// client offered. None listed echoes none. A client offering none of them is not refused: the
+    /// 101 carries no `Sec-WebSocket-Protocol`.
     pub subprotocols: Vec<Cow<'static, str>>,
+    /// Where a connect refusal happens: [`Refuse::Close`] unset.
     pub refuse: Refuse,
-    /// Bytes per message after reassembly.
+    /// Bytes per message after reassembly, over which the connection closes with 1009: 64 MiB
+    /// built in. A single frame is held to the smaller of this and 16 MiB.
     pub max_message: Option<u64>,
+    /// Connections open on this gateway at once: unbounded built in. Over it a connection is
+    /// refused as `Unavailable`: 1013 after the upgrade, or 503 with `Retry-After` under
+    /// `refuse = handshake`.
     pub max_connections: Count,
-    /// Messages in flight per connection, over which the connection stops reading.
+    /// Messages in flight per connection, over which the connection stops reading: 64 built in.
     /// Answers to different messages, a stream's items among them, may interleave, each carrying
     /// its message's `id`; only unary answers (one frame, a `complete` or an error) under a bound
     /// of one come back in the order their messages arrived.
     pub max_inflight: Count,
+    /// Outbound messages queued per connection, over which [`overflow`](Self::overflow) applies:
+    /// 1,024 built in. A streamed answer's frames wait for room before they are queued instead.
     pub max_outbound: Count,
+    /// What a full outbound queue does: [`Overflow::Close`] unset.
     pub overflow: Overflow,
+    /// The keep-alive Ping's period: 30 seconds built in; `Bound::Unbounded` sends none.
     pub ping_interval: Bound,
+    /// How long a Pong, and the client's Close after the server's, may take: 30 seconds built
+    /// in. A missed Pong ends the connection as [`DisconnectReason::Lost`].
     pub pong_timeout: Bound,
-    /// Which server serves the gateway: the HTTP server's port, the default, or a standalone
-    /// server such as `ulo_ws_hyper::Server`, `port = own` on the attribute.
+    /// Which server serves the gateway: [`Port::Http`] unset, `port = own` on the attribute for
+    /// a standalone server such as `ulo_ws_hyper::Server`.
     pub port: Port,
 }
 
@@ -166,130 +256,253 @@ impl GatewaySettings {
         }
     }
 
+    /// Sets [`namespace`](Self::namespace).
     pub fn namespace(mut self, namespace: impl Into<Cow<'static, str>>) -> Self {
         self.namespace = Some(namespace.into());
         self
     }
 
+    /// Sets the envelope's event field, [`event`](Self::event): `"type"` for a protocol keyed by
+    /// `type`.
     pub fn event(mut self, field: impl Into<Cow<'static, str>>) -> Self {
         self.event = field.into();
         self
     }
 
+    /// Sets [`codec`](Self::codec).
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
     }
 
+    /// Sets [`subprotocols`](Self::subprotocols), replacing any set before.
     pub fn subprotocols(mut self, names: impl IntoIterator<Item = impl Into<Cow<'static, str>>>) -> Self {
         self.subprotocols = names.into_iter().map(Into::into).collect();
         self
     }
 
+    /// Sets [`refuse`](Self::refuse).
     pub fn refuse(mut self, refuse: Refuse) -> Self {
         self.refuse = refuse;
         self
     }
 
+    /// Sets [`max_message`](Self::max_message), in bytes.
     pub fn max_message(mut self, bytes: u64) -> Self {
         self.max_message = Some(bytes);
         self
     }
 
+    /// Sets [`max_connections`](Self::max_connections).
     pub fn max_connections(mut self, connections: Count) -> Self {
         self.max_connections = connections;
         self
     }
 
+    /// Sets [`max_inflight`](Self::max_inflight).
     pub fn max_inflight(mut self, messages: Count) -> Self {
         self.max_inflight = messages;
         self
     }
 
+    /// Sets [`max_outbound`](Self::max_outbound).
     pub fn max_outbound(mut self, messages: Count) -> Self {
         self.max_outbound = messages;
         self
     }
 
+    /// Sets [`overflow`](Self::overflow).
     pub fn overflow(mut self, overflow: Overflow) -> Self {
         self.overflow = overflow;
         self
     }
 
+    /// Sets [`ping_interval`](Self::ping_interval).
     pub fn ping_interval(mut self, interval: Bound) -> Self {
         self.ping_interval = interval;
         self
     }
 
+    /// Sets [`pong_timeout`](Self::pong_timeout).
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.pong_timeout = timeout;
         self
     }
 
+    /// Sets [`port`](Self::port).
     pub fn port(mut self, port: Port) -> Self {
         self.port = port;
         self
     }
 }
 
-/// Where a connect refusal happens: after the 101 with a close code, the one refusal a browser
-/// can read (the default), or before it with an HTTP status, `refuse = handshake`, for non-browser
-/// clients and proxy logs: the status HTTP answers the refusal's error with, as
-/// [`ConnectRefused`] states.
+/// Where a connect refusal happens: after the 101 with a close code, or before it with an HTTP
+/// status. `refuse = close` or `refuse = handshake` on the gateway attribute.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Refuse {
+    /// The default: the connection phase runs after the 101, and a refusal is a Close frame
+    /// carrying the code and reason [`ConnectRefused`] names, the one refusal a browser's
+    /// `WebSocket` can read.
     #[default]
     Close,
+    /// The connection phase runs before the 101, while the handshake waits, and a refusal is
+    /// the HTTP status and headers HTTP answers the refusal's error with, as [`ConnectRefused`]
+    /// states: for non-browser clients and proxy logs.
     Handshake,
 }
 
-/// What an overflowing outbound queue does: close with 1008 "slow consumer" (the default), or
-/// drop the oldest queued message, `overflow = drop_oldest`.
+/// What a connection's full outbound queue does when another message is queued: a broadcast, a
+/// [`Connection::send`], or a single answer or error envelope. A streamed answer's frames are not
+/// refused by it: they wait for room before they are queued.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Overflow {
+    /// The default: the queue is discarded and the connection closes with 1008 `slow consumer`.
     #[default]
     Close,
+    /// The oldest queued message is dropped to make room: `overflow = drop_oldest`. It may be any
+    /// queued message, an answer, a streamed answer's frame or its closing `complete` or `error`
+    /// among them, so a client can wait on an `id` that is never answered.
     DropOldest,
 }
 
-/// Which server serves a gateway. `Http`, the default, is the upgrade hand-off `WsModule`
-/// registers on the HTTP server's port and on an embedding host declaring `upgrades`; `Own`,
-/// `port = own` on the attribute, is a standalone server on a port of its own, such as
-/// `ulo_ws_hyper::Server`, serving through
-/// [`GatewayTable::own_port`](crate::GatewayTable::own_port). Each serves only the gateways
-/// naming it, so no gateway is reachable on a port its author did not choose, and `listen()`
-/// refuses a gateway whose server the app does not bind, naming it as a `Ws` controller, unless
-/// `AppBuilder::unserved::<Ws>()` declares the binary serves no WebSocket.
+/// Which server serves a gateway. Each server serves only the gateways naming it, so no gateway
+/// is reachable on a port its author did not choose. `listen()` refuses a gateway whose server
+/// the app does not bind, naming it as a `Ws` controller, unless
+/// [`AppBuilder::unserved::<Ws>()`](ulo::AppBuilder::unserved) declares the binary serves no
+/// WebSocket.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Port {
+    /// The default: the HTTP server's port, through the upgrade hand-off
+    /// [`WsModule`](crate::WsModule) registers, and an embedding host declaring `upgrades`.
     #[default]
     Http,
+    /// A standalone server on a port of its own, such as `ulo_ws_hyper::Server`, serving through
+    /// [`GatewayTable::own_port`](crate::GatewayTable::own_port): `port = own` on the attribute.
     Own,
 }
 
-/// Runs after the connect guards admit, and may refuse: implemented on the gateway type, which
-/// the gateway attribute detects by probing the concrete type. Impl-level enhancers do not reach
-/// it. A panic in the hook is caught by `dispatch` and refuses the connection as `Internal`: close
-/// code 1011 with the reason starting `internal: `, or under `refuse = handshake` a 500 before the
-/// upgrade.
+/// A gateway's hook that runs after the connect guards admit a connection, and may refuse it.
+///
+/// Implemented on the gateway type; [`#[gateway(..)]`](macro@crate::gateway) finds the impl by
+/// probing the concrete type, and a gateway written without the attribute names it with
+/// [`GatewayHooks::on_connect`](crate::GatewayHooks::on_connect). It runs in the connection
+/// phase's execution, after the session is built and the connect guards admit, with a slot taken
+/// under `max_connections`; the gateway is resolved in that execution only when the hook is
+/// implemented. Impl-level enhancers do not reach it: `connect_guards(..)` is the connection
+/// phase's spelling. A panic in the hook refuses the connection as `Internal`: close code 1011
+/// with the reason starting `internal: `, or under `refuse = handshake` a 500 before the upgrade.
+///
+/// ```
+/// use ulo::{controller, handlers};
+/// use ulo_ws::{CloseCode, ConnectCx, ConnectRefused, OnConnect};
+///
+/// #[controller]
+/// struct Chat;
+///
+/// #[handlers]
+/// #[ulo_ws::gateway(path = "/chat")]
+/// impl Chat {
+///     #[ulo_ws::message("ping")]
+///     fn ping(&self) -> &'static str {
+///         "pong"
+///     }
+/// }
+///
+/// impl OnConnect for Chat {
+///     async fn on_connect(&self, cx: &ConnectCx) -> Result<(), ConnectRefused> {
+///         if cx.head().headers().contains_key("x-banned") {
+///             let code = CloseCode::new(4003).expect("an application's code");
+///             let refused = ConnectRefused::code(code, "banned").expect("within 123 bytes");
+///             return Err(refused);
+///         }
+///         cx.conn().join("everyone").await;
+///         Ok(())
+///     }
+/// }
+/// ```
 pub trait OnConnect: Send + Sync + 'static {
+    /// Admits the connection with `Ok`, or refuses it with the [`ConnectRefused`] it answers:
+    /// a Close frame after the 101, or under `refuse = handshake` the refusal's HTTP status.
     fn on_connect(&self, cx: &crate::transport::ConnectCx) -> impl Future<Output = Result<(), ConnectRefused>> + Send;
 }
 
-/// Runs once a connection that connected has ended, as a terminal execution without guards; its
-/// failures and panics are logged.
+/// A gateway's hook that runs once an admitted connection has ended.
+///
+/// Implemented on the gateway type, and found as [`OnConnect`] is
+/// ([`GatewayHooks::on_disconnect`](crate::GatewayHooks::on_disconnect) without the attribute).
+/// It runs for every connection the connect phase admitted, however it ended, and for no refused
+/// one. It runs in an execution of its own with the connection's inputs seeded and no guard,
+/// opened with the drain's token once the app drains, and is skipped once the drain has ended.
+/// The connection's session is still readable, and the connection leaves its rooms once the hook
+/// returns. Its failure to resolve the
+/// gateway is logged at `warn`, a panic at `error`.
+///
+/// ```
+/// use ulo::{controller, handlers};
+/// use ulo_ws::{Connection, DisconnectReason, OnDisconnect};
+///
+/// #[controller]
+/// struct Chat;
+///
+/// #[handlers]
+/// #[ulo_ws::gateway(path = "/chat")]
+/// impl Chat {
+///     #[ulo_ws::message("ping")]
+///     fn ping(&self) -> &'static str {
+///         "pong"
+///     }
+/// }
+///
+/// impl OnDisconnect for Chat {
+///     async fn on_disconnect(&self, conn: &Connection, why: DisconnectReason) {
+///         tracing::info!(conn = %conn.id(), ?why, "left");
+///     }
+/// }
+/// ```
 pub trait OnDisconnect: Send + Sync + 'static {
+    /// The connection that ended, and why.
     fn on_disconnect(&self, conn: &Connection, why: DisconnectReason) -> impl Future<Output = ()> + Send;
 }
 
-/// Runs once per gateway after `listen()`, on the HTTP server's port from the upgrade handler's
-/// `bound` (X21). A lifecycle call, not an execution: the gateway instance is resolved in a
-/// short-lived execution that ends before the hook runs.
+/// A gateway's hook that runs once the server serving it has bound.
+///
+/// Implemented on the gateway type, and found as [`OnConnect`] is
+/// ([`GatewayHooks::after_init`](crate::GatewayHooks::after_init) without the attribute). It runs
+/// once per registration of the gateway, as its server binds and broadcast delivery has started:
+/// a standalone server's `bind`, or on the HTTP server's port the first HTTP server's. It runs on a
+/// task the server does not wait for, so `listen()` may return first. A lifecycle call, not an
+/// execution: the gateway instance is resolved in a short-lived execution that ends before the
+/// hook runs, so an execution-scoped dependency of the gateway is built for this call alone. A
+/// failure to resolve the gateway is logged at `warn`.
+///
+/// ```
+/// use ulo::{controller, handlers};
+/// use ulo_ws::{AfterInit, GatewayRef};
+///
+/// #[controller]
+/// struct Chat;
+///
+/// #[handlers]
+/// #[ulo_ws::gateway(path = "/chat", namespace = "chat")]
+/// impl Chat {
+///     #[ulo_ws::message("ping")]
+///     fn ping(&self) -> &'static str {
+///         "pong"
+///     }
+/// }
+///
+/// impl AfterInit for Chat {
+///     async fn after_init(&self, gw: GatewayRef) {
+///         tracing::info!(path = gw.path(), namespace = ?gw.namespace(), "gateway ready");
+///     }
+/// }
+/// ```
 pub trait AfterInit: Send + Sync + 'static {
+    /// The gateway as its server serves it.
     fn after_init(&self, gw: GatewayRef) -> impl Future<Output = ()> + Send;
 }
 
-/// One gateway as `AfterInit` sees it.
+/// One gateway as [`AfterInit`] sees it.
 #[derive(Clone, Debug)]
 pub struct GatewayRef {
     pub(crate) path: Cow<'static, str>,
@@ -297,27 +510,39 @@ pub struct GatewayRef {
 }
 
 impl GatewayRef {
+    /// The path the gateway is served at, its controller's prefix joined.
     pub fn path(&self) -> &str {
         &self.path
     }
 
+    /// The gateway's `namespace`, `None` when it declares none.
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
     }
 }
 
-/// Why a connection ended, as `on_disconnect` receives it.
+/// Why a connection ended, as [`OnDisconnect::on_disconnect`] and [`Gateway::on_disconnect`]
+/// receive it.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisconnectReason {
     /// The client sent a Close frame. A frame without a status reads as code 1005.
-    ClientClose { code: u16, reason: String },
-    /// The gateway closed the connection: `Connection::close`, a slow consumer's 1008, a binary
-    /// frame on a text-only gateway's 1003.
-    ServerClose { code: u16 },
+    ClientClose {
+        /// The code the client's Close carried, 1005 for none.
+        code: u16,
+        /// The reason the client's Close carried, empty for none.
+        reason: String,
+    },
+    /// The gateway closed the connection: [`Connection::close`], 1008 for a slow consumer, 1003
+    /// for a data frame of the kind the codec does not read, 1011 after a hand-written gateway's
+    /// `on_message` panicked.
+    ServerClose {
+        /// The code the server's Close carried.
+        code: u16,
+    },
     /// A protocol, UTF-8 or capacity error the protocol layer reported.
     ProtocolError,
-    /// The drain's 1001.
+    /// The drain's 1001, or a [`Connection::close`] with 1001 once the drain has begun.
     Drain,
     /// An I/O error, a connection closed without a Close frame, or a Pong that missed
     /// `pong_timeout`, a ping tick or a wait for the Pong that the runtime refused once the Pong was
@@ -378,12 +603,16 @@ pub struct ConnectRefused {
 const _: () = assert!(size_of::<ConnectRefused>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl ConnectRefused {
-    /// A refusal with the close code `code` and `reason`. Refused: a reason over 123 bytes of
-    /// UTF-8 (RFC 6455 §5.5.1).
+    /// A refusal with the close code `code` and `reason`, sent as written, never prefixed with a
+    /// kind.
+    ///
+    /// # Errors
+    ///
+    /// [`CloseCodeError::ReasonTooLong`] for a reason over 123 bytes of UTF-8 (RFC 6455 §5.5.1).
     ///
     /// The spelling of a refusal's own code where the refusal is the answer, the `Err` of
     /// [`OnConnect::on_connect`] or [`Gateway::on_connect`], or a connect-phase interceptor's or
-    /// error handler's [`ConnectReply::Refused`](crate::ConnectReply::Refused). Where the refusal
+    /// error handler's [`ConnectReply::Refused`]. Where the refusal
     /// is an error, a connect guard's or a connect-phase interceptor's or error handler's `Err`,
     /// the `CallError` names the code with
     /// [`WithCloseCode::with_close_code`](crate::WithCloseCode::with_close_code) and keeps its
@@ -410,10 +639,13 @@ impl ConnectRefused {
         ConnectRefused::from(CallError::new(kind, reason))
     }
 
+    /// The code the connection closes with.
     pub fn close_code(&self) -> CloseCode {
         self.close_code
     }
 
+    /// The Close frame's reason, at most 123 bytes, before the app's redaction applies to what is
+    /// sent: for a refusal by kind, the kind, `: ` and the message.
     pub fn reason(&self) -> &str {
         cut(&self.reason)
     }

@@ -1,9 +1,8 @@
 //! An HTTP/1.x request with two `Host` lines, or `Content-Length` beside `Transfer-Encoding`, and a
 //! WebSocket handshake carrying `Transfer-Encoding` are answered 400 with `Connection: close`
-//! before an execution opens (transports DESIGN decisions 281 and 338). On the wire most hosts
-//! never hand the service the second case (hyper drops the `Content-Length`, actix refuses the
-//! request itself), so the service's own check is held here. `ulo-ws-hyper`'s
-//! `tests/transfer_encoding.rs` holds the third on the wire.
+//! before an execution opens. On the wire most hosts never hand the service the second case (hyper
+//! drops the `Content-Length`, actix refuses the request itself), so the service's own check is
+//! held here. `ulo-ws-hyper`'s `tests/transfer_encoding.rs` holds the third on the wire.
 
 mod o1_support;
 

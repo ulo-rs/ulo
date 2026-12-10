@@ -1,3 +1,5 @@
+//! [`Key`], the identity a binding is stored under, and [`KeyName`], a key as the errors print it.
+
 use std::any::TypeId;
 use std::collections::HashSet;
 use std::fmt;
@@ -22,6 +24,19 @@ pub struct Key {
 }
 
 impl Key {
+    /// The key of type `T` under qualifier `Q`; `Q = ()` for an unqualified binding.
+    ///
+    /// ```
+    /// use ulo::Key;
+    ///
+    /// struct PgPool;
+    /// struct Replica;
+    /// type Pool = PgPool;
+    ///
+    /// assert_eq!(Key::of::<Pool, Replica>(), Key::of::<PgPool, Replica>());
+    /// assert_ne!(Key::of::<PgPool, Replica>(), Key::of::<PgPool, ()>());
+    /// assert_eq!(Key::of::<PgPool, Replica>().to_string(), "PgPool @ Replica");
+    /// ```
     pub fn of<T: ?Sized + 'static, Q: 'static>() -> Key {
         Key { ty: TypeName::of::<T>(), qualifier: TypeName::of::<Q>() }
     }
@@ -32,7 +47,7 @@ impl Key {
     }
 
     /// The same type under another qualifier: `qualified::<Q>()` on a handle, and the
-    /// requalification of a keyed module's exports (§8.3).
+    /// requalification of a keyed module's exports, which leave the module as `T @ Q`.
     pub(crate) fn requalified<Q: 'static>(self) -> Key {
         Key { qualifier: TypeName::of::<Q>(), ..self }
     }
@@ -139,7 +154,9 @@ impl fmt::Debug for Key {
 /// Whether a key holds one binding or a collection of contributions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BindingKind {
+    /// One binding: what `provide`, a factory, a value or an alias registers, read as `Dep<T>`.
     Single,
+    /// A collection of contributions, registered with `contribute` and read as `Many<T>`.
     Collection,
 }
 
@@ -155,10 +172,12 @@ pub struct KeyName {
 }
 
 impl KeyName {
+    /// The key, for comparison with `Key::of::<T, Q>()`.
     pub fn key(&self) -> Key {
         self.key
     }
 
+    /// Whether the key names a single binding or a collection.
     pub fn kind(&self) -> BindingKind {
         self.kind
     }

@@ -1,5 +1,5 @@
 //! Programs the transport attributes must refuse, each beside the diagnostic it gets:
-//! metadata of one transport on another transport's handler (X24), on RPC, WebSocket and gRPC
+//! metadata of one transport on another transport's handler, on RPC, WebSocket and gRPC
 //! handlers, and gRPC handlers whose signatures disagree with their method marker, in shape or in
 //! message type. One further case builds a crate with its features off: `ulo-otel-otlp` without an
 //! HTTP client must answer one error, the `compile_error!` naming the two features.

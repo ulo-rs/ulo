@@ -1,4 +1,5 @@
-//! The app's phases and what each allows (§9.5):
+//! The app's phases and what each allows. The step numbers are those of the shutdown sequence in
+//! `lifecycle::shutdown`:
 //!
 //! | Phase | New executions | Singleton lookups | `load` |
 //! |---|---|---|---|
@@ -75,7 +76,7 @@ impl PhaseCell {
         self.get() < Phase::Stopping
     }
 
-    /// The drain's end (§9.5 step 4): from here a terminal execution is refused.
+    /// The drain's end, shutdown step 4: from here a terminal execution is refused.
     pub(crate) fn end_drain(&self) {
         self.drain_ended.store(true, Ordering::Release);
     }

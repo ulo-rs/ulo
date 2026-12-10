@@ -1,7 +1,7 @@
 //! What a UDP link takes as its endpoint: an IP address and port, or a host name and port, which it
-//! resolves through the system resolver (F416). Text that is neither is refused where the client
+//! resolves through the system resolver. Text that is neither is refused where the client
 //! takes the link, as `RpcClient::new`'s `UnusableLink` or the client module's failed `connect`, not
-//! as every call's `Unavailable` (F418). A name resolving to no address, failing a server's
+//! as every call's `Unavailable`. A name resolving to no address, failing a server's
 //! `listen()` as `Configure` and a client's call `Unavailable`, is tested against a planted lookup
 //! in `src/link.rs`, since a real lookup's time is the network's.
 //!

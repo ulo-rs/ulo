@@ -1,3 +1,7 @@
+//! The report `listen()` answers when a server's `prepare` fails: [`ConfigureErrors`] and its
+//! entries, and [`PrepareError`], the structured error a transport's `prepare` answers so the
+//! report decides how the types it names print.
+
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
@@ -7,9 +11,10 @@ use crate::redact::{Redacted, SecretRegistry, redact, redact_as};
 use crate::timer::BoxError;
 use crate::type_name::TypeName;
 
-/// Every failure the servers' `prepare` calls reported, one entry per failure, collected across
-/// every server before any of them binds (transports DESIGN §2.7, X6). `StartupError::Configure`
-/// carries it, as `StartupError::Wiring` carries `WiringErrors`.
+/// Every failure `listen()` found before binding anything, one entry per failing server, collected
+/// across every queued server: what [`StartupError::Configure`](crate::StartupError::Configure)
+/// carries. Ahead of the servers' entries sits one for each controller no queued server serves,
+/// unless `AppBuilder::unserved` names its transport.
 ///
 /// A server's `prepare` answers one error listing its own failures; the core stores it as one
 /// entry, redacted. `Display` writes every entry, and `Debug` writes the same text, so `main`
@@ -27,14 +32,17 @@ pub struct ConfigureErrors {
 
 const _: () = assert!(size_of::<ConfigureErrors>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
-/// One server's configuration failure: route-table construction, a duplicate route, TLS loading,
-/// CORS validation, endpoint parsing, an inherited socket that does not exist, or a backend limit.
-/// `Display` writes the entry as its report does.
+/// One entry of a [`ConfigureErrors`] report: a server's configuration failure, such as
+/// route-table construction, a duplicate route, TLS loading, CORS validation, endpoint parsing, an
+/// inherited socket that does not exist or a backend limit, or a controller no queued server
+/// serves. `Display` writes the entry as its report does.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct ConfigureError {
     /// The transport's marker type, as `StartupError::Bind` names it.
     pub transport: TypeName,
+    /// The server's error, redacted. A [`PreparePanicked`](crate::PreparePanicked) when `prepare`
+    /// panicked; `source.downcast_ref::<PrepareError>()` reads a server's structured entries.
     pub source: Redacted,
     /// Whether the report writes `transport` with its full path, which `Display` follows.
     transport_full: bool,
@@ -64,14 +72,17 @@ impl ConfigureErrors {
         ConfigureErrors { errors }
     }
 
+    /// The entries, in the order the report prints them.
     pub fn iter(&self) -> std::slice::Iter<'_, ConfigureError> {
         self.errors.iter()
     }
 
+    /// The number of entries.
     pub fn len(&self) -> usize {
         self.errors.len()
     }
 
+    /// Whether the report has no entry; one `listen()` answers always has one.
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
     }
@@ -120,8 +131,8 @@ impl Error for ConfigureError {}
 
 type TextFn = Box<dyn Fn(&HashSet<TypeName>) -> String + Send + Sync>;
 
-/// A `prepare` error whose text names types: what a server answers, boxed, so the startup report
-/// decides how each name prints. The report runs [`TypeName::colliding`] over the names of every
+/// A `prepare` error whose text names types, for a transport crate's `Server::prepare` to answer,
+/// boxed, so the startup report decides how each name prints. The report runs [`TypeName::colliding`] over the names of every
 /// server's `PrepareError` and every failing transport, and calls `text` with the result, so a
 /// type that prints alike with a different type another server names, or with a transport, is
 /// written with its full path.
@@ -171,10 +182,12 @@ pub enum Unreached {
     /// taken out.
     NoRoute,
     /// The only service the server answers whose paths the scope matches is `service`, a health
-    /// service, which runs no scoped entry (transports DESIGN §6.2). The transport names the
-    /// service.
+    /// service, which runs no scoped entry. Built with [`Unreached::health_only`].
     #[non_exhaustive]
-    HealthOnly { service: &'static str },
+    HealthOnly {
+        /// The health service, as the transport names it.
+        service: &'static str,
+    },
     /// A scoped entry names no route pattern.
     EmptyScope,
     /// A message handler is mounted on a gateway that reads every message raw, which no handler
@@ -249,24 +262,32 @@ impl PrepareEntry {
         &self.names
     }
 
+    /// The source line that declared what failed, as [`at`](Self::at) set it.
     pub fn location(&self) -> Option<&'static Location<'static>> {
         self.location
     }
 
+    /// What failed, as [`about`](Self::about) set it.
     pub fn subject(&self) -> Option<&str> {
         self.subject.as_deref()
     }
 
+    /// The route scopes involved, as [`scoped`](Self::scoped) set them; empty when unset.
     pub fn scopes(&self) -> &[String] {
         &self.scopes
     }
 
+    /// Why what failed would never run, as [`because`](Self::because) set it; `None` for a
+    /// failure of another kind.
     pub fn reason(&self) -> Option<Unreached> {
         self.reason
     }
 }
 
 impl PrepareError {
+    /// An error naming `names`, its text written by `text`. `text` receives the names to write
+    /// with their full paths and is called once per rendering: by the startup report, and by
+    /// `Display`. Not permanent, and listing no [`entries`](Self::entries).
     pub fn new(
         names: impl IntoIterator<Item = TypeName>,
         text: impl Fn(&HashSet<TypeName>) -> String + Send + Sync + 'static,
@@ -293,6 +314,7 @@ impl PrepareError {
         self
     }
 
+    /// The types the text names, which the report's collision check reads.
     pub fn names(&self) -> &[TypeName] {
         &self.names
     }

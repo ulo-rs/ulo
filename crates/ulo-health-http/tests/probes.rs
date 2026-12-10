@@ -1,7 +1,7 @@
 //! The probe routes `HealthHttp` mounts, called in process: paths, the 200 or 503 each probe
 //! answers by readiness state, the `application/health+json` body, the `checks` object that stays
 //! off until asked for, redaction of a down reason, and readiness turning false at `Stopping`
-//! before the app refuses work. Integrations DESIGN §3.2-§3.3; capability "health surfaces" (G17).
+//! before the app refuses work.
 
 mod support;
 

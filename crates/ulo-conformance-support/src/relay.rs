@@ -15,6 +15,31 @@
 //! it instead of the container.
 //!
 //! [`refusing_addr`] is a loopback address that refuses every connect for the life of the process.
+//!
+//! An environment that has to sever its client's connections starts a [`Relay`] in front of the
+//! server and gives the client the relay's address:
+//!
+//! ```
+//! use std::io::{Read, Write};
+//! use std::net::{TcpListener, TcpStream};
+//!
+//! use ulo_conformance_support::relay::Relay;
+//! # use ulo_conformance_support::{Harness, OnSmol};
+//!
+//! # OnSmol::block_on(async {
+//! let server = TcpListener::bind("127.0.0.1:0").unwrap();
+//! let relay = Relay::start(server.local_addr().unwrap()).await;
+//! let mut client = TcpStream::connect(relay.addr()).unwrap();
+//! let (mut accepted, _) = server.accept().unwrap();
+//! client.write_all(b"ping").unwrap();
+//! let mut read = [0; 4];
+//! accepted.read_exact(&mut read).unwrap();
+//!
+//! // `disrupt`: the client's connection closes, the server's listener stays.
+//! assert_eq!(relay.cut().await, 1);
+//! assert_eq!(client.read(&mut read).unwrap(), 0);
+//! # });
+//! ```
 
 use std::future::Future;
 use std::io::{self, Read, Write};
@@ -28,7 +53,11 @@ use futures_channel::oneshot;
 
 use crate::report;
 
-/// Forwards every connection made to its address to its upstream.
+/// A loopback TCP relay forwarding every connection made to its [`addr`](Self::addr) to its
+/// upstream, which [`cut`](Self::cut) and [`cut_for`](Self::cut_for) sever without touching the
+/// upstream's listener.
+///
+/// Dropping the relay stops it accepting and shuts every connection it carries, waiting for none.
 pub struct Relay {
     addr: SocketAddr,
     /// Set once: at the start, or by [`Relay::forward_to`] for a relay started before its upstream
@@ -103,6 +132,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Relay {
     /// A relay on a loopback port of its own, forwarding to `upstream`.
+    ///
+    /// # Panics
+    ///
+    /// Through [`startup_failed!`](macro@crate::startup_failed) when no loopback port binds or the
+    /// accepting thread does not start.
     pub async fn start(upstream: SocketAddr) -> Relay {
         Relay::listen(Relay::bind().await, upstream)
     }
@@ -115,7 +149,11 @@ impl Relay {
     }
 
     /// Forwards every connection accepted from now on to `upstream`. A relay forwards to one
-    /// upstream: naming another than the one it has fails the scenario.
+    /// upstream, and naming the one it has again changes nothing.
+    ///
+    /// # Panics
+    ///
+    /// When the relay already forwards to another address.
     pub fn forward_to(&self, upstream: SocketAddr) {
         let current = *self.upstream.get_or_init(|| upstream);
         assert_eq!(current, upstream, "the relay at {} already forwards to {current}", self.addr);
@@ -124,12 +162,22 @@ impl Relay {
     /// A loopback listener for [`Relay::listen`], for an environment that has to name the relay's
     /// address before it knows the upstream one: a Kafka broker advertising the relay as its
     /// listener, say.
+    ///
+    /// # Panics
+    ///
+    /// Through [`startup_failed!`](macro@crate::startup_failed) when no loopback port binds.
     pub async fn bind() -> TcpListener {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .unwrap_or_else(|error| crate::startup_failed!("the relay did not bind a loopback port: {}", report(&error)))
     }
 
-    /// A relay accepting on `listener`, forwarding to `upstream`.
+    /// A relay accepting on `listener`, forwarding to `upstream`. `listener` is switched to
+    /// blocking mode.
+    ///
+    /// # Panics
+    ///
+    /// Through [`startup_failed!`](macro@crate::startup_failed) when `listener` has no local
+    /// address, cannot be set blocking, or the accepting thread does not start.
     pub fn listen(listener: TcpListener, upstream: SocketAddr) -> Relay {
         Relay::accepting(listener, OnceLock::from(upstream))
     }
@@ -157,14 +205,19 @@ impl Relay {
     }
 
     /// Closes every connection through the relay, which keeps accepting new ones, and answers how
-    /// many it closed.
+    /// many it closed once each has ended. [`cut_for`](Self::cut_for) with a zero outage.
     pub async fn cut(&self) -> usize {
         self.cut_for(Duration::ZERO).await
     }
 
     /// Closes every connection through the relay and, for `outage` from now, closes each new one
     /// as it is accepted, so the client stays disconnected that long. Answers how many open
-    /// connections it closed; it returns without waiting for the outage to end.
+    /// connections it closed, once each has ended; it returns without waiting for the outage to
+    /// end. A later call replaces the outage, so `cut_for(Duration::ZERO)` ends one early and
+    /// closes what the relay carries then.
+    ///
+    /// [`last_outage`](Self::last_outage) reports when the closed connections had ended and when
+    /// the relay next let one through.
     pub async fn cut_for(&self, outage: Duration) -> usize {
         *self.window() = Window { until: Some(Instant::now() + outage), shut: None, reopened: None };
         let severed: Vec<Relayed> = {
@@ -242,6 +295,11 @@ pub fn shadowed(addr: SocketAddr) -> bool {
 /// reached at, until no other listener on this host shadows any of them ([`shadowed`]), at most
 /// five times. An environment that is shadowed is dropped, which stops its container, and each
 /// retry is logged on stderr. `what` names the environment in the log and in the failure.
+///
+/// # Panics
+///
+/// Through [`startup_failed!`](macro@crate::startup_failed), naming every shadowed address, when
+/// all five starts were shadowed.
 pub async fn unshadowed<E, F, Fut>(what: &str, mut start: F) -> (E, Vec<SocketAddr>)
 where
     F: FnMut() -> Fut,
@@ -265,7 +323,13 @@ where
 
 /// Waits until `addr` accepts a TCP connection, failing the scenario after `within`. A container's
 /// forwarded port can refuse connections for a moment after the broker inside reports ready. The
-/// attempts run on a thread of their own, which answers through a channel.
+/// attempts run on a thread of their own, 50 ms apart, which answers through a channel, so the
+/// wait needs no runtime.
+///
+/// # Panics
+///
+/// Through [`startup_failed!`](macro@crate::startup_failed) when no connect succeeds within
+/// `within`.
 pub async fn reachable(addr: SocketAddr, within: Duration) {
     let (answer, answered) = oneshot::channel();
     thread::spawn(move || {
@@ -301,6 +365,11 @@ pub async fn reachable(addr: SocketAddr, within: Duration) {
 /// the host can be handed it. A listener held open completes a connect from its backlog without
 /// accepting it. A socket bound and neither connected nor listening has macOS drop the connect
 /// unanswered, where Linux resets it.
+///
+/// # Panics
+///
+/// Through [`startup_failed!`](macro@crate::startup_failed) on the first call, when no loopback
+/// connection can be made to reserve the port.
 pub fn refusing_addr() -> SocketAddr {
     static REFUSING: OnceLock<(socket2::Socket, TcpStream, SocketAddr)> = OnceLock::new();
     REFUSING

@@ -1,4 +1,5 @@
-//! Scenarios: extraction.
+//! Extraction failures and their problem documents, and a body limit held as a chunked body
+//! arrives.
 
 use http::Method;
 

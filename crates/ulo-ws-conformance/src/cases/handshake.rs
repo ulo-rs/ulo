@@ -75,6 +75,9 @@ pub async fn as_declared<H: Host>() {
     }
 }
 
+/// A valid upgrade request is answered 101 with `Upgrade: websocket`, `Connection: upgrade`, the
+/// `Sec-WebSocket-Accept` RFC 6455 §1.3's sample key derives, and no `Sec-WebSocket-Protocol`, and
+/// the connection answers a message.
 pub async fn switches<H: Host>() {
     let app = Served::<H>::start().await;
     let answer = app.upgrade(&Request::upgrade("/echo").key(RFC_KEY)).await;
@@ -107,6 +110,7 @@ pub async fn origin<H: Host>() {
     app.stop().await;
 }
 
+/// An upgrade to a path no gateway serves is answered 404 and does not switch protocols.
 pub async fn no_gateway<H: Host>() {
     let app = Served::<H>::start().await;
     let answer = app.upgrade(&Request::upgrade("/nowhere")).await;
@@ -205,6 +209,7 @@ async fn refused_and_closed<H: Host>(app: &Served<H>, what: &str, request: &str)
     assert_eq!(status_lines, 1, "{what}: the handshake pipelined behind the refused one was answered: {answer:?}");
 }
 
+/// An upgrade request under `POST` is refused 405 with `Allow: GET`.
 pub async fn method<H: Host>() {
     let app = Served::<H>::start().await;
     let answer = app.upgrade(&Request::upgrade("/echo").method("POST").header("Content-Length", "0")).await;
@@ -221,6 +226,8 @@ pub async fn http_1_0<H: Host>() {
     app.stop().await;
 }
 
+/// An upgrade to another protocol, one without `Connection: Upgrade`, and one without
+/// `Sec-WebSocket-Key` are each refused 400 with a plain-text reason.
 pub async fn malformed<H: Host>() {
     let app = Served::<H>::start().await;
     let cases = [
@@ -234,6 +241,8 @@ pub async fn malformed<H: Host>() {
     app.stop().await;
 }
 
+/// An upgrade request naming `Sec-WebSocket-Version: 12` is refused 426 with
+/// `Sec-WebSocket-Version: 13`.
 pub async fn version<H: Host>() {
     let app = Served::<H>::start().await;
     let answer = app.upgrade(&Request::upgrade("/echo").set("Sec-WebSocket-Version", "12")).await;
@@ -324,6 +333,9 @@ fn refused_at_drain<H: Host, S>(what: &str, answer: &Answer<S>) {
     }
 }
 
+/// The 101 echoes the first subprotocol in the gateway's list that the client offered, across one
+/// header line or two, and none when the client offered none the gateway lists; the connection's
+/// `UpgradeHead` carries the same choice.
 pub async fn subprotocol<H: Host>() {
     let app = Served::<H>::start().await;
     let cases: [(&str, &[&str], Option<&str>); 5] = [
@@ -363,6 +375,9 @@ pub async fn extension_declined<H: Host>() {
     app.stop().await;
 }
 
+/// Under `refuse = handshake`, a connect guard's `Ok(false)` is answered 403 before the upgrade,
+/// and `OnConnect`'s `Unauthorized` 401 with `WWW-Authenticate: Bearer` and the body
+/// `unauthorized: <reason>`; a request both admit switches protocols.
 pub async fn refused_before_upgrade<H: Host>() {
     let app = Served::<H>::start().await;
     let forbidden = app.upgrade(&Request::upgrade("/strict").header(USER, "ada")).await;

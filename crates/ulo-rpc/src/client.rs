@@ -1,18 +1,5 @@
-//! The RPC client (transports DESIGN §5.4): requests, events and the streamed shapes over a link's
-//! client side, connected lazily on the first call.
-//!
-//! ```
-//! # use std::time::Duration;
-//! # use ulo_rpc::{RpcClient, RpcError};
-//! # #[derive(serde::Serialize)] struct NewInvoice { tenant: String }
-//! # #[derive(serde::Deserialize)] struct Invoice;
-//! async fn create(billing: &RpcClient, order: &NewInvoice) -> Result<Invoice, RpcError> {
-//!     billing.request::<_, Invoice>("invoices.create", order)
-//!         .header("tenant", order.tenant.as_str())
-//!         .timeout(Duration::from_secs(2))
-//!         .await
-//! }
-//! ```
+//! The RPC client: requests, events and the streamed shapes over a link's client side, connected
+//! lazily on the first call.
 //!
 //! One task per connection, spawned on the client's runtime, routes the link's reply lane to the
 //! calls waiting on it, by `id`. A reply for an id no call waits on any more, a second reply on a
@@ -62,7 +49,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEADLINE_MS: &str = "deadline-ms";
 
 /// The W3C Trace Context headers the client writes from the calling execution's context on a call
-/// made `.within` one that carries a context (integrations §6.3, I8).
+/// made `.within` one that carries a context.
 const TRACEPARENT: &str = "traceparent";
 const TRACESTATE: &str = "tracestate";
 
@@ -259,11 +246,48 @@ impl Error for UnusableLink {
     }
 }
 
-/// A client of one link, bound by `RpcClientModule` as `Dep<RpcClient, Billing>` under the
-/// module's qualifier, or built outside an app with [`RpcClient::new`]. Cheap to clone. Its tasks
+/// A client of one link, bound by [`RpcClientModule`](crate::RpcClientModule) as
+/// `Dep<RpcClient, Billing>` under the module's qualifier, or built outside an app with
+/// [`RpcClient::new`]. Cheap to clone.
+///
+/// Each method builds a call that is sent when awaited: [`request`](Self::request) for one reply,
+/// [`emit`](Self::emit) for an event, [`stream`](Self::stream) for a stream of replies, and
+/// [`send_stream`](Self::send_stream) and [`duplex`](Self::duplex) to send a stream of items.
+///
+/// ```
+/// use std::time::Duration;
+/// use futures_util::StreamExt;
+/// use ulo_rpc::{RpcClient, RpcError};
+///
+/// #[derive(serde::Serialize)]
+/// struct NewInvoice {
+///     tenant: String,
+///     cents: u64,
+/// }
+///
+/// async fn bill(billing: &RpcClient, order: &NewInvoice) -> Result<(), RpcError> {
+///     let id: u64 = billing
+///         .request("invoices.create", order)
+///         .header("tenant", order.tenant.as_str())
+///         .timeout(Duration::from_secs(2))
+///         .await?;
+///     billing.emit("invoices.created", &id).await?;
+///     let mut updates = billing.stream::<_, String>("invoices.watch", &id).await?;
+///     while let Some(status) = updates.next().await {
+///         println!("{}", status?);
+///     }
+///     Ok(())
+/// }
+/// ```
+///
+/// Its tasks
 /// and every timeout run on the runtime it was given, the app's inside an app; dropping a pending
 /// request or a stream sends `cancel`, spawned on that runtime. There is no ambient execution: a
 /// call made inside one forwards its deadline and cancellation with [`Call::within`].
+///
+/// The link connects on the first call. A lost connection fails the calls waiting on it
+/// `Unavailable`, and the next call connects again; a server's `goaway` lets the calls in flight
+/// finish and sends the next call over a new connection.
 ///
 /// Each bound has one meaning on every call shape. A `timeout` bounds the whole call: on a
 /// [`request`](Self::request) or a [`send_stream`](Self::send_stream) it is carried to the server
@@ -794,7 +818,7 @@ impl Spec {
     ///   client does not enforce. The first such value is quoted as the server's `bad_deadline`
     ///   quotes one; `instead` says what to write in its place.
     /// - `traceparent`, exactly on a call made `.within` an execution that carries a trace
-    ///   context, forwarded or its own: the client writes it from that context (I8).
+    ///   context, forwarded or its own: the client writes it from that context.
     /// - `tracestate` on such a call when the context is `TraceOrigin::Received`: the client
     ///   forwards the list as it arrived, which W3C Trace Context §3.4 forbids modifying, and only a
     ///   participant, an execution whose context a `TraceSource` set, may add an entry. On an
@@ -876,7 +900,7 @@ impl Spec {
 
 /// What a call's frame carries of its bound and its trace context when it is written at `now`,
 /// its connection in hand: the calling execution's context as `traceparent` and `tracestate`, on
-/// every shape, events included, whether or not the call has a bound (I6); and `deadline-ms`, what
+/// every shape, events included, whether or not the call has a bound; and `deadline-ms`, what
 /// is left of the bound ending at `ends`, when `stamps`. A bound that ended while the client
 /// connected fails the call `Timeout` and its frame is never sent: written then, it would reach a
 /// server that runs the call while its caller is told it timed out.
@@ -1338,7 +1362,7 @@ impl Limit {
 /// never sent for it. The bound is a [`ulo::timeout_at`], asked of the clock for what is left of it
 /// before `work` is first polled, so work that blocks its thread there cannot push the wait past
 /// the bound's end. A runtime that refuses it, having shut down, fails the call with
-/// [`runtime_shut_down`] rather than `Timeout`, under the core's ties (DESIGN §3.9).
+/// [`runtime_shut_down`] rather than `Timeout`.
 async fn bounded<T>(
     timer: &dyn Timer,
     limit: Option<Limit>,
@@ -1405,7 +1429,7 @@ impl<Res> Call<Res> {
     /// `"reserved_header"`. On a call made `.within` an execution carrying a trace context,
     /// `traceparent` is reserved the same way, and `tracestate` too when that context is one the
     /// execution received; within one a `TraceSource` originated, a `tracestate` set here is
-    /// merged into the execution's list, its entries at the left (integrations §6.3).
+    /// merged into the execution's list, its entries at the left.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.spec.headers.insert(name, value);
         self
@@ -1701,32 +1725,47 @@ impl<Res> Stream for RpcStream<Res> {
     }
 }
 
-/// What a caller sees, uniform across links (transports DESIGN §5.2): the server's `err` with its
-/// kind and details, or the link's own failure mapped one way everywhere. No responders, a lost
-/// link or a broker refusal is `Unavailable`; the client's timeout `Timeout`, and a client whose
-/// runtime has shut down while it timed the call, or a link whose runtime refused a wait its
-/// connect made, `Unavailable` with `reason: "runtime_shut_down"`;
-/// an oversized payload, or a reply item over the client's `max_queued_bytes` on its own,
-/// `BadRequest` with `reason: "payload_too_large"`, as is a streamed request item over the
-/// server's, from the server; a pattern or a header name the link cannot carry, a RabbitMQ
-/// event's pattern over 241 bytes among them, `BadRequest` with `reason: "name_too_long"`, and a
-/// pattern holding what the link cannot carry, a Kafka pattern holding `/` among them,
-/// `BadRequest` with `reason: "name_invalid"`, each before it is sent; a binary payload on a JSON link `BadRequest`
-/// with `reason: "binary_unsupported"`, before any I/O for one payload, for a streamed request
-/// whose item type is `Bytes` and for a reply whose type, or item type, is `Bytes`, and for a streamed item of another type that writes raw bytes when
-/// the client encodes it, after the call's `open`; a call of a shape the link's
-/// `Capabilities::shapes` leave out `Unimplemented` with `reason: "shape_unsupported"`, before any
-/// I/O, and a streamed reply a server on such a link cannot write the same; a stream whose caller
-/// left more reply items unread than the client's `max_queued_items`, or more bytes than its
-/// `max_queued_bytes`, `Unavailable` with `reason: "overflow"`, and a
-/// streamed request whose handler left more items or bytes unread than the server's the same,
-/// from the server; a `deadline-ms` the caller set with
-/// `.header` `BadRequest` with `reason: "reserved_header"`, before any I/O; a request frame the
-/// link cannot encode `Internal`; a connect the link refuses as [`Misconfigured`] `Internal` with
-/// `reason: "misconfigured_link"`; a connect that panicked `Unavailable`, the link's error, which
-/// holds the redacted panic, as its `source()`, so [`ulo::is_panic`] is true of it. A pattern nothing handles is `Unavailable`
-/// with `reason: "pattern_unhandled"` or `"no_destination"` where the link signals it, and the
-/// client's `Timeout` where it cannot.
+/// Why an RPC call failed, as its caller sees it: the server's `err` with its kind, message and
+/// details, or the client's or the link's own failure, mapped the same way on every link.
+///
+/// Branch on [`kind`](Self::kind), and on [`reason`](Self::reason) where the framework sets one.
+/// The kinds and reasons the client and the server produce:
+///
+/// | Condition | Kind | Reason |
+/// | --- | --- | --- |
+/// | the call's timeout, deadline or idle timeout passed | `Timeout` | |
+/// | a lost connection, a broker refusal, a link that could not connect, a cancelled calling execution, a server draining | `Unavailable` | |
+/// | a server over its in-flight limit, with a `RetryAfter` detail | `Unavailable` | |
+/// | a link that did not connect within its `connect_within` | `Unavailable` | `connect_timed_out` |
+/// | the client's runtime shut down while timing the call, or refused the link's connect | `Unavailable` | `runtime_shut_down` |
+/// | the client was closed | `Unavailable` | `client_closed` |
+/// | a pattern no server listens on, where the link reports it | `Unavailable` | `no_destination` |
+/// | a pattern the server has no handler for | `Unavailable` | `pattern_unhandled` |
+/// | more reply items or bytes held unread than `max_queued_items` or `max_queued_bytes`, or the same on the server for a streamed request | `Unavailable` | `overflow` |
+/// | a request frame over the link's limit, or one item over `max_queued_bytes` on its own, on either side | `BadRequest` | `payload_too_large` |
+/// | a pattern or header name over the link's length limit, a RabbitMQ event pattern over 241 bytes among them | `BadRequest` | `name_too_long` |
+/// | a pattern holding characters the link cannot carry, a Kafka pattern holding `/` among them | `BadRequest` | `name_invalid` |
+/// | a binary payload or reply type on a JSON link | `BadRequest` | `binary_unsupported` |
+/// | a handler answering raw bytes it did not declare, `Some(Bytes)` among them, on a JSON link | `Internal` | `binary_unsupported` |
+/// | a payload that does not serialize | `BadRequest` | |
+/// | a zero timeout, deadline or idle timeout | `BadRequest` | `zero_timeout` |
+/// | a reserved header set with `.header` | `BadRequest` | `reserved_header` |
+/// | a `deadline-ms` the server cannot read | `BadRequest` | `bad_deadline` |
+/// | a call shape the link does not carry | `Unimplemented` | `shape_unsupported` |
+/// | a link refusing to connect as [`Misconfigured`] | `Internal` | `misconfigured_link` |
+/// | a handler that answered a stream where it declares one reply | `Internal` | `shape_mismatch` |
+/// | a request frame the link cannot encode, or a reply that does not decode | `Internal` | |
+///
+/// A pattern nothing handles answers `Timeout` on a link that signals no miss. A connect or a link
+/// task that panicked answers `Unavailable` holding the redacted panic as its `source()`, so
+/// [`ulo::is_panic`] is true of the error. Every refusal of how the call is written, a zero bound,
+/// a reserved header, a binary payload on a JSON link or a shape the link does not carry, fails
+/// before any I/O; a streamed item of another type that writes raw bytes fails when the client
+/// encodes it, after the call's `open`.
+///
+/// `RpcError` implements [`Classify`], so a handler that returns one, with `?` on a call it made
+/// to another service, answers its own caller with the same kind and details, a reason among
+/// them.
 #[derive(Debug)]
 pub struct RpcError {
     pub(crate) kind: ErrorKind,
@@ -1759,30 +1798,36 @@ impl RpcError {
         RpcError { kind: body.kind, message: body.message, details: body.details, source: None }
     }
 
+    /// The error's kind: the server's for an `err` frame, the client's own otherwise.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
+    /// The message, as the server sent it or as the client wrote it.
     pub fn message(&self) -> &str {
         &self.message
     }
 
+    /// The structured details: an `ErrorInfo` reason, a `RetryAfter` on a shed call, field
+    /// violations, or whatever the server's error carried.
     pub fn details(&self) -> &Details {
         &self.details
     }
 
-    /// The `ErrorInfo` detail's `reason`, when one is present: `"no_destination"`,
-    /// `"pattern_unhandled"`, `"payload_too_large"`, `"name_too_long"` for a pattern or a header
-    /// name too long for the link, `"name_invalid"` for a pattern holding what the link cannot
-    /// carry, `"binary_unsupported"`, `"shape_unsupported"`
-    /// for a call of a shape the link does not carry, `"zero_timeout"`,
-    /// `"reserved_header"` for a `deadline-ms` the caller set, `"overflow"` for a call whose reply
-    /// items, or whose streamed request's items on its server, waited unread past the
-    /// `max_queued_items` or `max_queued_bytes` of the side that held them,
-    /// `"misconfigured_link"` for a link that refused to connect as [`Misconfigured`], `"runtime_shut_down"` for a call whose
-    /// client's runtime refused to time it or whose link's connect answered
-    /// [`RuntimeShutDown`](ulo::RuntimeShutDown), and the server's `"bad_deadline"` for a
-    /// `deadline-ms` header it cannot read.
+    /// The `reason` of the first `ErrorInfo` detail, when one is present. The reasons the client
+    /// and the server write are listed on [`RpcError`]; an error a handler returned may carry its
+    /// own.
+    ///
+    /// ```
+    /// # use ulo_rpc::{RpcClient, RpcError};
+    /// async fn create(billing: &RpcClient) -> Result<Option<u64>, RpcError> {
+    ///     match billing.request::<_, u64>("invoices.create", "sku-1").await {
+    ///         Ok(id) => Ok(Some(id)),
+    ///         Err(err) if err.reason() == Some("no_destination") => Ok(None),
+    ///         Err(err) => Err(err),
+    ///     }
+    /// }
+    /// ```
     pub fn reason(&self) -> Option<&str> {
         self.details.iter().find_map(|detail| match detail {
             Detail::ErrorInfo { reason, .. } => Some(reason.as_str()),
@@ -2179,7 +2224,7 @@ mod tests {
         }
     }
 
-    /// F424: `deadline-ms` is what is left of a stream's deadline once its connection is made, in
+    /// `deadline-ms` is what is left of a stream's deadline once its connection is made, in
     /// whole milliseconds. A connect taking 2 ms of a 2.5 ms deadline leaves 500 µs, sent as `1`,
     /// the shortest deadline the server reads; one longer than `u64::MAX` milliseconds is sent as
     /// that, the longest. The clock moves only while the client connects, so what is left is
@@ -2194,7 +2239,7 @@ mod tests {
         assert_eq!(link.sent(), vec![("req", Some("1".to_owned())), ("req", Some(u64::MAX.to_string()))], "each stream's `deadline-ms`");
     }
 
-    /// F400: `traceparent` is an ordinary header. A caller sets it with `.header` to propagate
+    /// `traceparent` is an ordinary header. A caller sets it with `.header` to propagate
     /// trace context, and the client sends it as set on a request and a stream, refusing neither.
     #[tokio::test]
     async fn a_caller_s_traceparent_is_sent_as_set() {
@@ -2383,8 +2428,8 @@ mod tests {
         assert_eq!(link.sent(), vec![("req", None)], "the request's `deadline-ms`");
     }
 
-    /// F391: a stream's deadline whose end an `Instant` cannot hold panicked computing it. It is
-    /// no deadline: no timer, and no `deadline-ms`.
+    /// A stream's deadline whose end an `Instant` cannot hold is no deadline: no timer, and no
+    /// `deadline-ms`. Adding it to `now` unchecked panics.
     #[tokio::test(start_paused = true)]
     async fn an_overflowing_stream_deadline_is_no_deadline() {
         let link = SilentLink::default();
@@ -2606,7 +2651,7 @@ mod tests {
         refused
     }
 
-    /// F395: a `deadline-ms` the caller sets with `.header` is refused when the call is awaited,
+    /// A `deadline-ms` the caller sets with `.header` is refused when the call is awaited,
     /// before it connects, readable or not, on every call shape: a request on a client whose
     /// timeout the client stamps, one on a client with none, one with its own timeout, a streamed
     /// request, a stream with and without a deadline, a duplex call and an event. The link has
@@ -2851,7 +2896,7 @@ mod tests {
         assert_eq!(link.cancels(id), 0, "a stream that ended cleanly sent `cancel`: {:?}", link.sent());
     }
 
-    /// F584: the bytes an item held are released when its caller reads it: a caller reading each
+    /// The bytes an item held are released when its caller reads it: a caller reading each
     /// round of four 25-byte items, a full byte bound of 100, moves ten bounds' worth with no
     /// overflow and no `cancel`.
     #[tokio::test]
@@ -2882,8 +2927,9 @@ mod tests {
         assert_eq!(link.cancels(id), 0, "a stream that ended cleanly sent `cancel`: {:?}", link.sent());
     }
 
-    /// F364: a call handed a connection whose reply lane then ended, before the call registered,
-    /// waited for its own timeout, since the lane had already failed every call registered on it.
+    /// A connection whose reply lane has ended takes no new call: the lane has already failed
+    /// every call registered on it, so one registered after would wait for its own timeout. The
+    /// call registers on a new connection instead.
     #[tokio::test(flavor = "current_thread")]
     async fn a_call_is_not_registered_on_a_connection_whose_reply_lane_ended() {
         let connects = Arc::new(AtomicU64::new(0));
@@ -3202,7 +3248,7 @@ mod tests {
         }
     }
 
-    /// Q21-P6: a connect whose task panicked fails each call `Unavailable` holding the panic, so
+    /// A connect whose task panicked fails each call `Unavailable` holding the panic, so
     /// `ulo::is_panic` is true of the call's error, the url's credentials redacted. Planted break:
     /// the link's error not kept as the call's source.
     #[tokio::test]

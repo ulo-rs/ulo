@@ -13,12 +13,19 @@ pub(crate) const DEFAULT_ACQUIRE_SECS: u64 = 5;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 const DEFAULT_MAX_CONNECTIONS: u32 = 10;
 
-/// An engine SQLx speaks, for the scheme check `ulo-db-seaorm` shares.
+/// An engine SQLx speaks, for the URL checks and error classifiers `ulo-db-seaorm` shares:
+/// [`check_scheme`], [`validate_url`] and [`is_permanent_error`](crate::is_permanent_error).
+///
+/// Every variant exists whatever features are on; [`validate_url`] against an engine whose
+/// feature is off reports that the engine is not compiled in.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Engine {
+    /// Postgres: `postgres://` or `postgresql://`.
     Postgres,
+    /// MySQL and MariaDB: `mysql://` or `mariadb://`.
     MySql,
+    /// SQLite: `sqlite:` followed by a path, or `sqlite::memory:`.
     Sqlite,
 }
 
@@ -41,9 +48,13 @@ impl Engine {
     }
 }
 
-/// Checks that `url` starts with a scheme `engine` takes. SQLx's option parsers accept any scheme
-/// (`notascheme://` parses), so this runs first. The problem names the schemes expected and prints
-/// no part of the URL.
+/// Checks that `url` starts with a scheme `engine` takes, compared without regard to case, and
+/// for Postgres and MySQL that `//` follows it. SQLx's option parsers accept any scheme
+/// (`notascheme://` parses), so this runs first.
+///
+/// # Errors
+///
+/// One problem at `url` naming the schemes expected; it prints no part of the URL.
 pub fn check_scheme(engine: Engine, url: &str) -> Result<(), Problems> {
     let accepted = url.split_once(':').is_some_and(|(scheme, rest)| {
         let well_formed = !scheme.is_empty()
@@ -62,10 +73,22 @@ pub fn check_scheme(engine: Engine, url: &str) -> Result<(), Problems> {
     Err(problems)
 }
 
-/// [`check_scheme`], then the engine's own `*ConnectOptions::from_str`. A failure is a problem at
-/// `url` written from its category, never from text that may echo the URL, and the URL is not
-/// printed at all. No malformed URL reaches a driver, which is how `ulo-db-seaorm`
-/// keeps SeaORM's `Database::connect`, whose errors print the whole URL, from seeing one.
+/// [`check_scheme`], then the engine's own `*ConnectOptions::from_str`, which reads no file and
+/// makes no connection. No malformed URL reaches a driver, which is how `ulo-db-seaorm` keeps
+/// SeaORM's `Database::connect`, whose errors print the whole URL, from seeing one.
+///
+/// # Errors
+///
+/// One problem at `url`: the scheme check's, or a parse failure written from its category, never
+/// from text that may echo the URL. An engine whose feature is off is a problem naming the feature
+/// to enable.
+///
+/// ```
+/// use ulo_db_sqlx::{Engine, validate_url};
+///
+/// let refused = validate_url(Engine::Postgres, "mysql://u:hunter2@db/app").unwrap_err();
+/// assert!(!refused.to_string().contains("hunter2"));
+/// ```
 pub fn validate_url(engine: Engine, url: &str) -> Result<(), Problems> {
     check_scheme(engine, url)?;
     match parse(engine, url) {
@@ -289,12 +312,20 @@ pub(crate) fn check_root_cert(engine: Engine, url: &str) -> Result<(), ulo::BoxE
 }
 
 /// The refusal `create` makes of a root certificate the URL names, for a store that connects through
-/// SQLx's option parser without going through this crate's `create` (`ulo-db-seaorm`). Parses `url`
-/// as `engine`'s SQLx options and runs the read of the root certificate the URL names only under the ssl modes that
-/// verify the server (`verify-ca` and `verify-full`, SQLx's `VerifyCa` and `VerifyFull` /
-/// `VerifyIdentity`), the rule `create` applies; in any other mode SQLx never reads the file and
-/// this returns `Ok`. A URL that does not parse is `Permanent`. SQLite has no root certificate, so
-/// it always returns `Ok`.
+/// SQLx's option parser without going through this crate's `create` (`ulo-db-seaorm`). Behind the
+/// `tls` feature and `postgres` or `mysql`.
+///
+/// Parses `url` as `engine`'s SQLx options and reads the root certificate the URL names only under
+/// the ssl modes that verify the server (`verify-ca` and `verify-full`, SQLx's `VerifyCa` and
+/// `VerifyFull` / `VerifyIdentity`), the rule `create` applies; in any other mode SQLx never reads
+/// the file and this returns `Ok`. SQLite has no root certificate, and an engine whose feature is
+/// off is not parsed, so both return `Ok`.
+///
+/// # Errors
+///
+/// Inside `ulo::Permanent`: a URL that does not parse, a root certificate file that cannot be
+/// read (the message names its path, which is configuration and not a credential), and a file
+/// that is not PEM.
 #[cfg(all(feature = "tls", any(feature = "postgres", feature = "mysql")))]
 pub fn check_url_root_cert(engine: Engine, url: &str) -> Result<(), ulo::BoxError> {
     let verifies = match engine {
@@ -331,12 +362,26 @@ pub(crate) fn require_spare_connection(engine: Engine, max_connections: u32) -> 
     .into())
 }
 
-/// Postgres options. `Debug` prints the URL redacted, and no library options value is formatted.
+/// The options of [`Postgres`](crate::Postgres), read from a configuration section or built in
+/// code. `Debug` prints the URL redacted, and no library options value is formatted.
+///
+/// `validate` refuses a URL that is not `postgres://` or `postgresql://` or does not parse, a
+/// `max_connections` of 0, a `min_connections` above `max_connections` (or above 10 when that is
+/// unset), and an `acquire_timeout_secs` of 0.
+///
+/// ```toml
+/// [database]
+/// url = "postgres://app:secret@db:5432/app"
+/// max_connections = 20
+/// acquire_timeout_secs = 3
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct PgOptions {
-    /// `postgres://user:password@host/database`, libpq's connection URI.
+    /// `postgres://user:password@host/database`, libpq's connection URI, query parameters such as
+    /// `sslmode` and `sslrootcert` included. Its password is registered as a secret, so an error
+    /// that quotes it is scrubbed.
     pub url: Secret<String>,
-    /// Defaults to SQLx's 10.
+    /// Defaults to SQLx's 10. With `.migrate(..)`, at least 2.
     pub max_connections: Option<u32>,
     /// Defaults to 0; the pool is lazy, so a minimum is filled in the background and never delays
     /// the start.
@@ -347,11 +392,15 @@ pub struct PgOptions {
     pub acquire_timeout_secs: Option<u64>,
 }
 
-/// MySQL options; the `mysql://` scheme is a convention and not a standard.
+/// The options of [`MySql`](crate::MySql); the fields and their checks are
+/// [`PgOptions`]'s. The `mysql://` scheme is a convention and not a standard.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct MySqlOptions {
+    /// `mysql://user:password@host:3306/database` or `mariadb://`, with SQLx's query parameters
+    /// (`ssl-mode`, `ssl-ca`). Its password is registered as a secret. The lock for `.migrate(..)`
+    /// is scoped to the selected database, so with `.migrate(..)` the URL has to name one.
     pub url: Secret<String>,
-    /// Defaults to SQLx's 10.
+    /// Defaults to SQLx's 10. With `.migrate(..)`, at least 2.
     pub max_connections: Option<u32>,
     /// Defaults to 0.
     pub min_connections: Option<u32>,
@@ -364,8 +413,12 @@ pub struct MySqlOptions {
 /// SQLx opens a file read-write and does not create it: `sqlite:data.db?mode=rwc` creates a missing
 /// file, and a missing one without `rwc` fails the first ping with SQLite's `CANTOPEN` (code 14),
 /// which is permanent.
+///
+/// The fields and their checks are [`PgOptions`]'s.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct SqliteOptions {
+    /// `sqlite:path/to/file.db`, `sqlite://path`, or `sqlite::memory:`, with SQLx's query
+    /// parameters such as `mode=rwc`.
     pub url: Secret<String>,
     /// Defaults to SQLx's 10.
     pub max_connections: Option<u32>,

@@ -1,6 +1,6 @@
-//! `Redacted::original` (§10.2, §14 item 67): the unredacted error a constructor returned, and the
-//! `source()` chain below it, which the `Redacted`'s own `source()` stops short of. A failure an
-//! execution keeps for every reader (§3.8) is reached the same way from each of them.
+//! `Redacted::original`: the unredacted error a constructor returned, and the `source()` chain
+//! below it, which the `Redacted`'s own `source()` stops short of. A failure an execution keeps for
+//! every reader is reached the same way from each of them.
 
 #[macro_use]
 mod common;

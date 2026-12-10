@@ -21,6 +21,7 @@ use syn::{AttrStyle, Attribute, Meta, MetaList};
 /// has no predicates.
 #[derive(Clone)]
 pub struct GatedAttr {
+    /// The predicates of the `cfg_attr`s around the attribute, outermost first.
     pub predicates: Vec<TokenStream>,
     /// The attribute, as an outer attribute; for one read out of a `cfg_attr`, its tokens as
     /// written there.

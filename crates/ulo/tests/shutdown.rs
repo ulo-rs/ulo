@@ -1,19 +1,19 @@
-//! The shutdown sequence (section 9.5) with servers: its order, its three triggers, what a failing
-//! step records, what the cap does, and how the drain treats live and terminal executions.
+//! The shutdown sequence with servers: its order, its three triggers, what a failing step records,
+//! what the cap does, and how the drain treats live and terminal executions.
 //!
-//! Capabilities pinned: 39 and 40 for the close side (before-shutdown, drain, destroy, every
-//! transport's `close` at once with its failures reported in bind order, on-shutdown), and the close rows of section 3: a
-//! shutdown hook that panics, times out, is skipped by the cap or whose parameter read fails; a
-//! transport `close` that errs, panics or exceeds its bound; later steps still run. A server's
-//! `close` is a promise: it runs once on every shutdown path that reaches the close step.
+//! Pinned here: before-shutdown, drain, destroy, every transport's `close` at once with its
+//! failures reported in bind order, then on-shutdown. A shutdown hook that panics, times out, is
+//! skipped by the cap or fails a parameter read, and a transport `close` that errs, panics or
+//! exceeds its bound, are recorded and the later steps still run. A server's `close` is a promise:
+//! it runs once on every shutdown path that reaches the close step.
 //!
-//! Already pinned by `ulo-runtime-tokio/tests/app.rs`, and not repeated: a transport's `serve`
-//! that fails or returns while the app runs starts the shutdown and `serve` answers
-//! `ShutdownFailure::Serve` (one failing server beside a healthy one, two ending on one poll, one
-//! ending after a `close`), and every release of the servers by a drop (`ShutdownFailure::Dropped`,
-//! `draining()` waking a loop). The plan's two-server serve-death scenario is
-//! `a_transport_whose_serve_fails_closes_the_app` there. A hook that panics in the destroy step and
-//! a `LookupError::Closed` read from a destroy hook are in `phases.rs` and `lookup.rs`.
+//! `ulo-runtime-tokio/tests/app.rs` pins, and this file does not repeat: a transport's `serve` that
+//! fails or returns while the app runs starts the shutdown and `serve` answers
+//! `ShutdownFailure::Serve` (one failing server beside a healthy one, as in
+//! `a_transport_whose_serve_fails_closes_the_app`, two ending on one poll, one ending after a
+//! `close`), and every release of the servers by a drop (`ShutdownFailure::Dropped`, `draining()`
+//! waking a loop). A hook that panics in the destroy step and a `LookupError::Closed` read from a
+//! destroy hook are in `phases.rs` and `lookup.rs`.
 //!
 //! Bounds on `Frozen` end every sleep at once, so a pending item is abandoned in the poll that
 //! starts it. The drain tests use the real clock with short windows and wait on the real clock
@@ -308,10 +308,8 @@ async fn an_expired_cap_skips_every_hook_not_yet_run_and_closes_a_server_that_ca
     );
 }
 
-/// DESIGN section 9.5: "Stop accepting still runs, as it runs no user code", and an open drain ends
-/// at once. A server's `drain` is where its transport stops accepting; with the cap expired the
-/// core creates each `drain` future and drops it without a poll, so the transport's own stop
-/// never runs. F455.
+/// An expired cap still enters each server's `drain`, where its transport stops accepting: the core
+/// polls every `drain` future once and then ends the drain.
 #[tokio::test]
 async fn an_expired_cap_still_enters_each_servers_drain() {
     let log = Log::new();

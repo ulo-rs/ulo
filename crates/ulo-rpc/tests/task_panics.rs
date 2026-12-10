@@ -1,8 +1,8 @@
-//! A panic in a link's own long-lived task (transports DESIGN §5.3, 168): a server's lane ends
-//! its server as a transport failure whose outcome holds the redacted panic, and a client's reply
-//! router fails the calls waiting on the connection `Unavailable` holding it, then connects again.
-//! The links here spawn their tasks through `TaskPanics` as the broker links do, each task held at
-//! a gate the test opens, so the panic comes while the server serves or while a call waits.
+//! A panic in a link's own long-lived task: a server's lane ends its server as a transport failure
+//! whose outcome holds the redacted panic, and a client's reply router fails the calls waiting on
+//! the connection `Unavailable` holding it, then connects again. The links here spawn their tasks
+//! through `TaskPanics` as the broker links do, each task held at a gate the test opens, so the
+//! panic comes while the server serves or while a call waits.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

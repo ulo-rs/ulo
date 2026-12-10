@@ -1,11 +1,7 @@
-//! A controller's `.at(prefix)` that nothing reads (`UnreadPrefix`, reported at the freeze):
-//! every handler belongs to a transport whose `READS_PREFIX` is `false`, or the controller mounts
-//! no handler. A controller's key read by a binding that is not a controller (`ControllerRead`,
-//! step 3): a controller is the edge of the application.
-//!
-//! Capabilities pinned: 29 (controllers declared by a module, the prefix half, and no binding but
-//! a controller reads one), 44. The wiring rows of section 2 for `UnreadPrefix` and
-//! `ControllerRead`.
+//! A controller's `.at(prefix)` that nothing reads (`UnreadPrefix`, reported at the freeze): every
+//! handler belongs to a transport whose `READS_PREFIX` is `false`, or the controller mounts no
+//! handler. A controller's key read by a binding that is not a controller (`ControllerRead`,
+//! reported by the visibility pass): a controller is the edge of the application.
 
 #[macro_use]
 mod common;

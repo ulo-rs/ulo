@@ -19,12 +19,35 @@ use event_listener::{Event, EventListener};
 /// An `Event` keeps no permit for a waiter that has not registered yet, so every wait registers
 /// its listener before it reads the value: a change made between the read and the wait then still
 /// wakes it.
+///
+/// The value's lock is a `std` mutex held only inside [`modify`](Self::modify),
+/// [`read`](Self::read) and each test of [`wait_for`](Self::wait_for)'s predicate, never across an
+/// await. A closure that calls back into the same `Watch` deadlocks. A poisoned lock is read
+/// through.
+///
+/// ```
+/// use std::sync::Arc;
+/// use ulo_transport::sync::Watch;
+///
+/// // A count of live connections a drain waits on.
+/// let live = Arc::new(Watch::new(2u32));
+///
+/// let drained = {
+///     let live = Arc::clone(&live);
+///     std::thread::spawn(move || futures_executor::block_on(live.wait_for(|count| *count == 0)))
+/// };
+/// live.modify(|count| *count -= 1);
+/// live.modify(|count| *count -= 1);
+/// drained.join().unwrap();
+/// assert_eq!(live.read(|count| *count), 0);
+/// ```
 pub struct Watch<T> {
     value: Mutex<T>,
     changed: Event,
 }
 
 impl<T> Watch<T> {
+    /// A watch holding `value`, with no waiter.
     pub fn new(value: T) -> Self {
         Watch { value: Mutex::new(value), changed: Event::new() }
     }
@@ -35,6 +58,7 @@ impl<T> Watch<T> {
         self.changed.notify(usize::MAX);
     }
 
+    /// What `read` answers for the value, under its lock.
     pub fn read<R>(&self, read: impl FnOnce(&T) -> R) -> R {
         read(&self.lock())
     }
@@ -46,7 +70,9 @@ impl<T> Watch<T> {
         Changed(self.changed.listen())
     }
 
-    /// Resolves once `ready` holds for the value.
+    /// Resolves once `ready` holds for the value, at once when it already holds. `ready` runs
+    /// under the value's lock, once on the first poll and again after each change. Dropping the
+    /// future leaves nothing behind.
     pub async fn wait_for(&self, ready: impl Fn(&T) -> bool) {
         loop {
             let changed = self.changed.listen();

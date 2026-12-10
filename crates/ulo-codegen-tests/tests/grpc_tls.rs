@@ -1,7 +1,6 @@
 //! A gRPC server with `.tls(..)`: a client trusting its certificate calls it, one speaking
 //! plaintext does not reach a handler, the bound address is marked secure, and a certificate that
-//! does not load fails `listen()` as one `Configure` entry naming the gRPC transport. Capability: gRPC TLS
-//! serving (G19).
+//! does not load fails `listen()` as one `Configure` entry naming the gRPC transport.
 
 mod support;
 mod wire;

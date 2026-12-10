@@ -1,5 +1,5 @@
 //! A call's queue of frames received and not yet read, bounded by a count of items and by the
-//! bytes they carry (transports DESIGN §5.2, flow control): the client's queue of one call's reply
+//! bytes they carry: the client's queue of one call's reply
 //! frames, and the server's of one streamed request's items.
 //!
 //! Its producer is a link's reader, which serves every call on the connection, so it never waits:
@@ -332,7 +332,7 @@ mod tests {
 
     use super::*;
 
-    /// Q34-30: a call that ends first hands its reader the items already queued, then the end,
+    /// A call that ends first hands its reader the items already queued, then the end,
     /// which `cut_with_call` tells from a clean one; an offer after the cut is not queued.
     /// Planted break: the cut halting the queue, which drops the two items unread.
     #[test]
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(rest, vec![2, 4, 5], "the items read after the first, the last one past the limit");
     }
 
-    /// F584: a few large items meet the byte bound with the item bound far away, the refusal
+    /// A few large items meet the byte bound with the item bound far away, the refusal
     /// naming the bytes; reading one makes room for its bytes, and the last item fits past both.
     #[test]
     fn a_few_large_items_meet_the_byte_bound_far_below_the_item_bound() {
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(read_ready(&mut drain), vec![2, 4, 5]);
     }
 
-    /// F584: many tiny items meet the item bound long before the byte bound.
+    /// Many tiny items meet the item bound long before the byte bound.
     #[test]
     fn many_tiny_items_meet_the_item_bound_before_the_byte_bound() {
         let (feed, _drain) = queue::<u32>(Limits { items: Some(1024), bytes: 4 * 1024 * 1024 });
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(feed.offer(1024, 8), Err(Overflow::Items { limit: 1024 }), "the 1,025th item fitted");
     }
 
-    /// F584: an item over the byte bound on its own is refused at once, on an empty queue, as too
+    /// An item over the byte bound on its own is refused at once, on an empty queue, as too
     /// large rather than as an overflow, since no read makes room for it.
     #[test]
     fn an_item_over_the_byte_bound_on_its_own_is_refused_on_an_empty_queue() {
@@ -440,7 +440,7 @@ mod tests {
         assert!(fits(&feed, 2, 100), "an item of exactly the bound fits an empty queue");
     }
 
-    /// Q29-15: an item over the byte bound on its own is too large whatever else the queue holds:
+    /// An item over the byte bound on its own is too large whatever else the queue holds:
     /// with bytes waiting under the bound and with the count full, it is named too large, never
     /// the overflow of either bound.
     #[test]
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(feed.offer(3, 50), Err(Overflow::Items { limit: 1 }), "an item under the byte bound meets the full count");
     }
 
-    /// F584: the counts return to zero once the items are read, once the reader drops with items
+    /// The counts return to zero once the items are read, once the reader drops with items
     /// unread, as a cancelled call's does, once the producer and then the reader drop, as on a lost
     /// connection, and once a halted queue's next read ends it.
     #[test]

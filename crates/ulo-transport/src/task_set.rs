@@ -17,6 +17,29 @@ use ulo::{Spawn, TaskEnd, TaskHandle};
 ///
 /// Dropping the set aborts every task still in it, unlike dropping a lone [`TaskHandle`], which
 /// detaches: the set's owner going away is the signal its tasks have no one left to serve.
+///
+/// ```
+/// use std::sync::Arc;
+/// use ulo::Spawn;
+/// use ulo_transport::TaskSet;
+///
+/// async fn serve(runtime: Arc<dyn Spawn>, connections: Vec<u32>) {
+///     let mut tasks = TaskSet::new(runtime);
+///     for id in connections {
+///         tasks.spawn(async move {
+///             let _ = id; // serve connection `id`
+///         });
+///     }
+///     // The drain: wait for every task to end on its own.
+///     tasks.join_all().await;
+/// }
+///
+/// async fn close(tasks: &mut TaskSet) {
+///     // Past the drain: stop what is still running, then wait for the aborts to take effect.
+///     tasks.abort_all();
+///     tasks.join_all().await;
+/// }
+/// ```
 pub struct TaskSet {
     runtime: Arc<dyn Spawn>,
     tasks: FuturesUnordered<TaskHandle>,
@@ -28,6 +51,8 @@ impl TaskSet {
         TaskSet { runtime, tasks: FuturesUnordered::new() }
     }
 
+    /// Spawns `fut` through the set's runtime and keeps its handle. A runtime that has shut down
+    /// drops `fut` unrun, and its end is `Aborted`.
     pub fn spawn<F>(&mut self, fut: F)
     where
         F: Future<Output = ()> + Send + 'static,
@@ -35,10 +60,12 @@ impl TaskSet {
         self.tasks.push(self.runtime.spawn(Box::pin(fut)));
     }
 
+    /// Tasks whose end has not been taken out, running or ended.
     pub fn len(&self) -> usize {
         self.tasks.len()
     }
 
+    /// Whether every task's end has been taken out.
     pub fn is_empty(&self) -> bool {
         self.tasks.is_empty()
     }

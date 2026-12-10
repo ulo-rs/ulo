@@ -1,10 +1,10 @@
-//! A request's execution ends when the service drops it with the response body (DESIGN §3.8): an
-//! execution-scoped service holding its own `ExecutionRef`, DESIGN §5's `AuditContext`, drops as
-//! the reply finishes, so the drain has nothing to wait for; and a streaming body keeps its
-//! execution, its instances and its lookups, until the stream ends, the drain waiting for it.
+//! A request's execution ends when the service drops it with the response body: an execution-scoped
+//! service holding its own `ExecutionRef` drops as the reply finishes, so the drain has nothing to
+//! wait for; and a streaming body keeps its execution, its instances and its lookups, until the
+//! stream ends, the drain waiting for it.
 //!
-//! The app's clock is a `ScriptedTimer` that nothing advances, so a close that waited out the
-//! drain window would never return.
+//! The app's clock is a `ScriptedTimer` that nothing advances, so a close that waited out the drain
+//! window would never return.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;

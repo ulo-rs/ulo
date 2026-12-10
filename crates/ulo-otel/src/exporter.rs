@@ -5,12 +5,41 @@ use ulo::{BoxError, ModuleSettings};
 
 use crate::options::OtelOptions;
 
-/// The slot `ulo-otel-otlp`'s `OtlpExporter` fills: how spans leave the process.
+/// How spans leave the process: the value [`Otel::new`](crate::Otel::new) builds the SDK's span
+/// exporter from. `ulo-otel-otlp`'s `OtlpExporter` is the one this workspace ships.
 ///
 /// A trait with an associated exporter type and not a boxed `SpanExporter`, since the SDK's trait
-/// returns `impl Future` and so is not dyn-compatible. `build` may refuse, and `Otel::new` returns
-/// the refusal.
+/// returns `impl Future` and so is not dyn-compatible.
+///
+/// ```
+/// use opentelemetry_sdk::error::OTelSdkResult;
+/// use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+/// use ulo_otel::{Exporter, Otel, OtelOptions};
+///
+/// /// Drops every batch.
+/// #[derive(Debug)]
+/// struct Discard;
+///
+/// impl SpanExporter for Discard {
+///     async fn export(&self, _batch: Vec<SpanData>) -> OTelSdkResult {
+///         Ok(())
+///     }
+/// }
+///
+/// impl Exporter for Discard {
+///     type Span = Discard;
+///
+///     fn build(self, _options: &OtelOptions) -> Result<Discard, ulo::BoxError> {
+///         Ok(self)
+///     }
+/// }
+///
+/// let otel = Otel::new(OtelOptions::default(), Discard)?;
+/// # drop(otel);
+/// # Ok::<(), ulo::BoxError>(())
+/// ```
 pub trait Exporter {
+    /// The SDK exporter the batch processor sends to, on a thread of its own.
     type Span: SpanExporter + 'static;
 
     /// What [`OtelModule`](crate::OtelModule) answers from `Module::settings`, read before
@@ -28,5 +57,10 @@ pub trait Exporter {
         ModuleSettings::new().with("exporter", format_args!("{}", type_name::<Self>()))
     }
 
+    /// Builds the SDK exporter from the options, the endpoint and headers among them.
+    ///
+    /// # Errors
+    ///
+    /// Whatever refusal the exporter makes; [`Otel::new`](crate::Otel::new) returns it.
     fn build(self, options: &OtelOptions) -> Result<Self::Span, BoxError>;
 }

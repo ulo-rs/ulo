@@ -5,12 +5,15 @@ use std::time::Duration;
 
 use ulo::{BoxError, TaskEnd};
 
-/// The app's runtime is not one the store supports. Raised inside `ulo::Permanent` from the pool's
-/// factory at `connect`, naming the module, the runtime it needs and the runtime it was given.
+/// The app's runtime is not one the store supports. Raised inside [`ulo::Permanent`] from the
+/// client's factory at `connect`, naming the module, the runtime it needs and the runtime it was
+/// given. Every store module needs tokio: give the app `ulo_runtime_tokio::Tokio`.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct UnsupportedRuntime {
+    /// The store's [`Store::NAME`](crate::Store::NAME).
     pub module: &'static str,
+    /// The runtime the store needs, `"tokio"`.
     pub required: &'static str,
     /// The name `Spawn::name` answered; `"unknown"` for a runtime that declares none.
     pub given: &'static str,
@@ -44,12 +47,19 @@ impl Error for UnsupportedRuntime {}
 ///   `migrate_within` once the lock was held, a task that panicked, or either bound refused by a
 ///   runtime that has shut down, whose `source` is a `ulo::RuntimeShutDown`.
 ///
-/// The module's init hook raises a retryable failure without `ulo::Permanent`, so
-/// `ulo::is_permanent` answers false for it, and every other inside `ulo::Permanent`.
+/// The module's init hook raises a retryable failure without [`ulo::Permanent`], so
+/// [`ulo::is_permanent`] answers false for it, and every other inside `ulo::Permanent`.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct MigrationFailed {
+    /// The store's [`Store::NAME`](crate::Store::NAME).
     pub module: &'static str,
+    /// What failed. The lock wait running out on `ulo-db`'s clock is a [`LockTimedOut`]. An error
+    /// of the store's `lock`, its own `LockTimedOut` included, is wrapped in a crate-private type
+    /// whose `Display` begins `taking the migration lock:` and whose `source()` is the store's
+    /// error. A failed migration is the migrator's own error, and a bound the runtime refused a
+    /// `ulo::RuntimeShutDown`. The migrations passing `migrate_within` and a task that panicked are
+    /// crate-private types whose `Display` says which.
     pub source: BoxError,
     retry: Retry,
 }
@@ -188,17 +198,23 @@ impl Error for LockFailed {
 }
 
 /// The wait for the migration lock reached its bound, because another holder kept it. A store's
-/// `MigrationLock::lock` returns this, boxed, when the wait it bounded on the server or on the
-/// file ran out, so `ulo-db` can tell a held lock from a lock that could not be taken at all.
+/// [`MigrationLock::lock`](crate::MigrationLock::lock) returns this, boxed, when the wait it
+/// bounded on the server or on the file ran out, so `ulo-db` can tell a held lock from a lock that
+/// could not be taken at all. `ulo-db` also raises it itself when its own clock for the wait runs
+/// out first. Either way it is the source of a retryable [`MigrationFailed`] whose
+/// [`waited_for_lock`](MigrationFailed::waited_for_lock) is true; it is found anywhere in the
+/// lock error's `source()` chain.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct LockTimedOut {
+    /// The bound the wait ran out at: the module's `connect_within`.
     pub bound: Duration,
 }
 
 const _: () = assert!(size_of::<LockTimedOut>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl LockTimedOut {
+    /// The refusal a store's `lock` returns when its wait of `bound` runs out.
     pub fn new(bound: Duration) -> Self {
         LockTimedOut { bound }
     }
@@ -249,7 +265,8 @@ impl fmt::Display for LazyRefused {
 impl Error for LazyRefused {}
 
 /// `.lazy()` and `.migrate(..)` on one module, refused at registration through `try_value`: a lazy
-/// module starts without the database and the migrations need it at the start.
+/// module starts without the database and the migrations need it at the start. `wire()` reports
+/// it naming the source location of both calls.
 #[derive(Debug)]
 pub struct LazyWithMigrations {
     store: &'static str,

@@ -1,7 +1,7 @@
 //! One connection: the read loop, the outbound queue, the limits and close codes, keep-alive on the
-//! app's `Timer`, the per-message execution, and `on_disconnect` as a terminal execution
-//! (transports DESIGN §4.1, §4.2). The handshake and the connection phase are here too, shared by
-//! the hand-off on the HTTP server's port and the standalone server.
+//! app's `Timer`, the per-message execution, and `on_disconnect` as a terminal execution. The
+//! handshake and the connection phase are here too, shared by the hand-off on the HTTP server's
+//! port and the standalone server.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -55,7 +55,9 @@ use crate::trace;
 use crate::transport::{ConnectCx, ConnectInner, ConnectReply, ConnectionInfo, CxInner, NoHandler, Reply, UpgradeHead, Ws, WsConnect, WsCx};
 
 /// A connection's id, unique across every process sharing a broadcast adapter: the process's
-/// [`NodeId`] and a counter. `Rooms::to_client(id)` addresses it, and `except([id])` leaves it out.
+/// [`NodeId`] and a counter. [`Rooms::to_client`](crate::Rooms::to_client) addresses it, and
+/// [`Broadcast::except`](crate::Broadcast::except) leaves it out. Displayed as the node's 32 hex
+/// digits, `-`, and the counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConnId {
     pub(crate) node: NodeId,
@@ -76,8 +78,11 @@ impl fmt::Display for ConnId {
 }
 
 /// A handle to one open connection: `Clone + Send + Sync`, every clone the same connection.
-/// `OnConnect` joins rooms through it, `OnDisconnect` receives it, and a hand-written
-/// [`Gateway`](crate::Gateway) sends frames and opens executions through it.
+///
+/// A handler reaches it through [`WsCx::conn`](crate::WsCx::conn), [`OnConnect`](crate::OnConnect)
+/// through [`ConnectCx::conn`](crate::ConnectCx::conn), and [`OnDisconnect`](crate::OnDisconnect)
+/// receives it. A hand-written [`Gateway`](crate::Gateway) sends frames and opens executions
+/// through it. A clone kept after the connection ends refuses sends.
 #[derive(Clone)]
 pub struct Connection {
     pub(crate) inner: Arc<ConnInner>,
@@ -95,33 +100,43 @@ pub(crate) struct ConnInner {
     pub(crate) timer: Arc<dyn Timer>,
     pub(crate) runtime: Arc<dyn Runtime>,
     /// The connect execution's trace context, its own once a `TraceSource` answered, the one the
-    /// handshake carried otherwise: the parent of every execution the connection opens after it
-    /// (integrations §6.2). Set once, as the connect phase's span is created.
+    /// handshake carried otherwise: the parent of every execution the connection opens after it.
+    /// Set once, as the connect phase's span is created.
     pub(crate) trace: OnceLock<TraceContext>,
 }
 
 impl Connection {
+    /// The connection's id.
     pub fn id(&self) -> ConnId {
         self.inner.id
     }
 
-    /// Joins `room` on this connection's gateway. Membership is local to this process.
+    /// Joins `room`. A broadcast to the room reaches this connection from any process sharing
+    /// the broadcast adapter; the membership itself is kept in this process alone. Joining a room
+    /// twice is joining it once, and a connection that has ended joins nothing.
     pub async fn join(&self, room: impl Into<String>) {
         self.inner.hub.join(self.inner.id, room.into());
     }
 
+    /// Leaves `room`; leaving a room the connection is not in does nothing.
     pub async fn leave(&self, room: &str) {
         self.inner.hub.leave(self.inner.id, room);
     }
 
-    /// The rooms this connection is in.
+    /// The rooms this connection is in, in no particular order; none once it has ended.
     pub fn rooms(&self) -> Vec<String> {
         self.inner.hub.rooms(self.inner.id)
     }
 
-    /// Queues `frame` as one data message, as it stands: no envelope is added. Over
-    /// `max_outbound` the connection closes with 1008 "slow consumer", or the oldest queued
-    /// message is dropped under `overflow = drop_oldest`; `Err` once the connection has closed.
+    /// Queues `frame` as one data message, as it stands: no envelope is added. Returns once it is
+    /// queued, not once it is written.
+    ///
+    /// # Errors
+    ///
+    /// [`BroadcastError`] once the connection has closed or its close is under way, and for the
+    /// send that finds `max_outbound` messages queued under `overflow = close`, which closes the
+    /// connection with 1008 `slow consumer`. Under `overflow = drop_oldest` that send drops the
+    /// oldest queued message and succeeds.
     pub async fn send(&self, frame: Frame) -> Result<(), BroadcastError> {
         self.inner
             .outbound
@@ -130,12 +145,17 @@ impl Connection {
     }
 
     /// Closes the connection with `code` and `reason`, which `on_disconnect` receives as
-    /// `DisconnectReason::ServerClose`. The reason is written as given, never prefixed with a
-    /// kind, whatever the code. Refused, with nothing queued: a reason over 123 bytes of UTF-8
-    /// (RFC 6455 §5.5.1), as `ConnectRefused::code` refuses it.
+    /// [`DisconnectReason::ServerClose`] ([`DisconnectReason::Drain`] for 1001 once the drain has
+    /// begun). The reason is written as given, never prefixed with a kind, whatever the code.
     ///
     /// The Close frame is written after the messages already queued; the call returns once it is
-    /// queued. A close requested after another is not sent: the first stands.
+    /// queued. A close requested after another, or after the client's Close, is not sent: the
+    /// first stands, and the call still answers `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// [`CloseCodeError::ReasonTooLong`] for a reason over 123 bytes of UTF-8 (RFC 6455 §5.5.1),
+    /// with nothing queued, as [`ConnectRefused::code`](crate::ConnectRefused::code) refuses it.
     pub async fn close(&self, code: CloseCode, reason: &str) -> Result<(), CloseCodeError> {
         check_reason(reason)?;
         self.inner.outbound.request_close(code.get(), reason.to_owned());
@@ -143,23 +163,31 @@ impl Connection {
     }
 
     /// An execution in the gateway's module with this connection's inputs seeded:
-    /// [`ConnectionInfo`], [`UpgradeHead`] and [`SessionHandle`]. A hand-written gateway runs one
-    /// unit of work in it, a graphql-transport-ws `subscribe` for example, and cancels it with
-    /// `cancel_with(CancelReason::ClientCancelled)`. Refused once the app's drain has begun.
+    /// [`ConnectionInfo`], [`UpgradeHead`] and [`SessionHandle`], its trace parented on the
+    /// connection's. A hand-written gateway runs one unit of work in it, a graphql-transport-ws
+    /// `subscribe` for example, and cancels it with `cancel_with(CancelReason::ClientCancelled)`.
+    /// The execution is the caller's: the connection does not cancel it when it ends.
+    ///
+    /// # Errors
+    ///
+    /// `Closed` once the app's drain has begun.
     pub fn open_execution(&self) -> Result<Execution, Closed> {
         let exec = Execution::open(self.inner.gateway.connect.module(), self.exec_options())?;
         self.seed(&exec);
         Ok(exec)
     }
 
+    /// The connection's peer, path and id.
     pub fn info(&self) -> &ConnectionInfo {
         &self.inner.info
     }
 
+    /// The upgrade request's head as the client sent it.
     pub fn head(&self) -> &UpgradeHead {
         &self.inner.head
     }
 
+    /// The connection's session, untyped: [`SessionHandle::get`] reads it as `T`.
     pub fn session(&self) -> &SessionHandle {
         &self.inner.session
     }
@@ -271,8 +299,8 @@ impl Outbound {
     }
 
     /// Queues `message` once the queue has room. A streamed answer is written at the pace the
-    /// client reads it rather than tripping the overflow policy, which governs what the gateway
-    /// cannot hold back: broadcasts and `Connection::send`.
+    /// client reads it rather than tripping the overflow policy, which governs what is queued
+    /// without waiting: broadcasts, `Connection::send`, and single answers and error envelopes.
     pub(crate) async fn push_wait(&self, message: Message) -> Result<(), Gone> {
         let mut message = Some(message);
         loop {
@@ -514,7 +542,8 @@ pub(crate) struct Accept {
 }
 
 /// A server's answer to one upgrade request, from
-/// [`GatewayTable::handshake`](crate::GatewayTable::handshake).
+/// [`GatewayTable::handshake`](crate::GatewayTable::handshake). Only a server of its own handles
+/// it; an application never does.
 pub enum Handshake {
     /// Write [`Switch::response`], the 101, then hand the upgraded stream to [`Switch::serve`].
     Switch(Switch),
@@ -548,10 +577,13 @@ impl Refusal {
         Refusal { status: StatusCode::BAD_REQUEST, reason: reason.to_owned(), headers, version: Some(version) }
     }
 
+    /// The refusal's status: 400, 403, 404, 405 or 426 for the handshake itself, 503 once the
+    /// drain has begun, or the status a connect refusal under `refuse = handshake` answers with.
     pub fn status(&self) -> StatusCode {
         self.status
     }
 
+    /// The reason, written as the response's `text/plain` body.
     pub fn reason(&self) -> &str {
         &self.reason
     }
@@ -1685,7 +1717,8 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
     // streamed answer is counted out as its stream arrives: its items are written as the client
     // takes them, which the bound does not wait for.
     // A unary answer, or no answer for a message without an id, commits as it is queued: queueing
-    // is its final write (§9.5 step 4). A streamed answer commits at its last frame, in `pump`.
+    // is its final write (core DESIGN §9.5 step 4). A streamed answer commits at its last frame,
+    // in `pump`.
     if !matches!(outcome, Ok(Reply::Many(_))) {
         handle.commit();
     }

@@ -1,11 +1,11 @@
-//! Scenarios: headers.
+//! Scenarios: call headers.
 
 use std::time::Duration;
 
 use crate::Broker;
 use crate::cases::app::{Fixture, HEADER, HEADERS};
 
-/// Headers the client sets reach `CallHeaders`.
+/// A header the client sets on a request reaches the handler's `CallHeaders` unchanged.
 pub async fn reach_call_headers<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let seen = fixture

@@ -1,4 +1,4 @@
-//! Load shedding (transports DESIGN §2.8): a runtime-free semaphore with two counters, one per
+//! Load shedding: a runtime-free semaphore with two counters, one per
 //! server and one per connection where a connection exists. Over a limit a call is refused at
 //! once, never queued; each transport refuses in its protocol's own way, and the refusals are
 //! counted into a [`ShedLog`], a `warn` written at most once per [`SHED_LOG_INTERVAL`].
@@ -12,6 +12,33 @@ use ulo::Timer;
 
 /// A server's in-flight bound. Clone it into each connection task; every clone counts against the
 /// same limit.
+///
+/// A server takes a [`Permit`] with [`try_admit`](Self::try_admit) before it dispatches a call and
+/// holds it until the reply is written. Over the limit the call is refused at once, never queued,
+/// and the server answers its protocol's refusal carrying
+/// [`shed_retry_after`](Self::shed_retry_after) where the protocol has a `Retry-After`.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+/// use ulo::testing::ScriptedTimer;
+/// use ulo_transport::{Admission, Count, ShedLog};
+///
+/// let max_inflight = Count::Max(2);
+/// let admission = Admission::new(max_inflight.max_inflight())
+///     .retry_after(Duration::from_secs(5))
+///     .logged(ShedLog::new("demo", Arc::new(ScriptedTimer::new())));
+///
+/// let first = admission.try_admit().expect("one place of two");
+/// let _second = admission.try_admit().expect("two places of two");
+/// assert!(admission.try_admit().is_none(), "a third call is refused, and counted into the log");
+/// drop(first);
+/// let _third = admission.try_admit().expect("a freed place admits again");
+///
+/// // A connection nested inside the server's bound.
+/// let connection = admission.connection(Some(1));
+/// assert!(connection.try_admit().is_none(), "the server's bound is still full");
+/// ```
 #[derive(Clone)]
 pub struct Admission {
     server: Option<Arc<Semaphore>>,
@@ -19,27 +46,32 @@ pub struct Admission {
     log: Option<ShedLog>,
 }
 
-/// One connection's in-flight bound, nested in its server's.
+/// One connection's in-flight bound, nested in its server's, from [`Admission::connection`]. A call
+/// is admitted only with a place in both. Clones share the connection's counter.
 #[derive(Clone)]
 pub struct ConnectionAdmission {
     server: Admission,
     connection: Option<Arc<Semaphore>>,
 }
 
-/// One admitted call. Dropping it frees its place in both counters.
+/// One admitted call, from [`Admission::try_admit`] or [`ConnectionAdmission::try_admit`].
+/// Dropping it frees its place in both counters.
 pub struct Permit {
     _server: Option<SemaphoreGuardArc>,
     _connection: Option<SemaphoreGuardArc>,
 }
 
 impl Admission {
-    /// The server's bound: `None` admits every call. A refusal's `Retry-After` is one second
-    /// until [`retry_after`](Self::retry_after) sets it, from the server's `.shed_retry_after(..)`.
+    /// The server's bound: `None` admits every call, `Some(0)` refuses every call, and
+    /// [`Count::max_inflight`](crate::Count::max_inflight) reads a setting as one. A refusal's
+    /// `Retry-After` is one second until [`retry_after`](Self::retry_after) sets it, from the
+    /// server's `.shed_retry_after(..)`.
     /// A refusal is counted nowhere until [`logged`](Self::logged) names a [`ShedLog`].
     pub fn new(limit: Option<usize>) -> Self {
         Admission { server: limit.map(|limit| Arc::new(Semaphore::new(limit))), retry_after: Duration::from_secs(1), log: None }
     }
 
+    /// Sets what a refusal carries as `Retry-After`.
     pub fn retry_after(self, after: Duration) -> Self {
         Admission { retry_after: after, ..self }
     }
@@ -80,7 +112,8 @@ impl Admission {
         }
     }
 
-    /// A connection's bound inside this server's: `None` bounds only by the server.
+    /// A connection's bound inside this server's: `None` bounds only by the server. `Some(0)`
+    /// refuses every call on the connection.
     pub fn connection(&self, limit: Option<usize>) -> ConnectionAdmission {
         ConnectionAdmission { server: self.clone(), connection: limit.map(|limit| Arc::new(Semaphore::new(limit))) }
     }
@@ -107,6 +140,7 @@ impl ConnectionAdmission {
         Some(Permit { _server, _connection: connection })
     }
 
+    /// The server's [`Admission::shed_retry_after`].
     pub fn shed_retry_after(&self) -> Duration {
         self.server.retry_after
     }

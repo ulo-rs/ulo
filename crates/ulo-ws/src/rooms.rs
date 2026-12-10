@@ -1,12 +1,5 @@
-//! Rooms: addressing a gateway's connections from any code that holds `Dep<Rooms>` (transports
-//! DESIGN §4.3).
-//!
-//! ```ignore
-//! # // reason: names a gateway type the caller defines
-//! rooms.to_all().emit("notice", &n).await?;
-//! rooms.gateway::<ChatGateway>().to_room("lobby").except([me]).emit("chat.message", &m).await?;
-//! rooms.to_client(id).emit("dm", &dm).await?;
-//! ```
+//! Rooms: addressing a gateway's connections from any code that holds `Dep<Rooms>`, and the
+//! process-local membership that delivers each broadcast.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -195,9 +188,29 @@ fn addressed(target: &Target, id: ConnId, member: &Member) -> bool {
     }
 }
 
-/// Every gateway's connections, one binding from `WsModule`. A gateway is addressed at runtime,
-/// [`gateway`](Self::gateway) or [`namespace`](Self::namespace); the methods on `Rooms` itself
-/// address every gateway.
+/// Every gateway's connections, addressed from any code that holds `Dep<Rooms>`: one binding from
+/// [`WsModule`](crate::WsModule), in every module.
+///
+/// The methods on `Rooms` itself address every gateway; [`gateway`](Self::gateway) and
+/// [`namespace`](Self::namespace) narrow to one. Each answers a [`Broadcast`], sent by
+/// [`Broadcast::emit`] through the broadcast adapter, so it reaches the addressed connections in
+/// every process sharing the adapter. A connection joins a room through
+/// [`Connection::join`](crate::Connection::join).
+///
+/// ```
+/// use serde::Serialize;
+/// use ulo_ws::{BroadcastError, ConnId, Rooms};
+///
+/// #[derive(Serialize)]
+/// struct Said<'a> {
+///     text: &'a str,
+/// }
+///
+/// async fn relay(rooms: &Rooms, me: ConnId, text: &str) -> Result<(), BroadcastError> {
+///     rooms.to_room("lobby").except([me]).emit("said", &Said { text }).await?;
+///     rooms.to_client(me).emit("sent", &()).await
+/// }
+/// ```
 #[derive(Clone)]
 pub struct Rooms {
     pub(crate) adapter: Arc<dyn BroadcastAdapter>,
@@ -219,19 +232,22 @@ impl Rooms {
         RoomsIn { adapter: Arc::clone(&self.adapter), gateways }
     }
 
-    /// The connections of the gateways under `namespace`.
+    /// The connections of the gateways whose `namespace`, or whose path, is `namespace`.
     pub fn namespace(&self, namespace: impl Into<String>) -> RoomsIn {
         RoomsIn { adapter: Arc::clone(&self.adapter), gateways: vec![namespace.into()] }
     }
 
+    /// Every connection of every gateway.
     pub fn to_all(&self) -> Broadcast {
         broadcast(&self.adapter, &[], Audience::All)
     }
 
+    /// The connections in `room`, on any gateway.
     pub fn to_room(&self, room: impl Into<String>) -> Broadcast {
         broadcast(&self.adapter, &[], Audience::Room(room.into()))
     }
 
+    /// The connection `id`, on whichever process holds it.
     pub fn to_client(&self, id: ConnId) -> Broadcast {
         broadcast(&self.adapter, &[], Audience::Client(id))
     }
@@ -255,14 +271,17 @@ pub struct RoomsIn {
 }
 
 impl RoomsIn {
+    /// Every connection of these gateways.
     pub fn to_all(&self) -> Broadcast {
         broadcast(&self.adapter, &self.gateways, Audience::All)
     }
 
+    /// The connections of these gateways in `room`.
     pub fn to_room(&self, room: impl Into<String>) -> Broadcast {
         broadcast(&self.adapter, &self.gateways, Audience::Room(room.into()))
     }
 
+    /// The connection `id`, when it is on one of these gateways.
     pub fn to_client(&self, id: ConnId) -> Broadcast {
         broadcast(&self.adapter, &self.gateways, Audience::Client(id))
     }
@@ -288,10 +307,18 @@ impl Broadcast {
     }
 
     /// Sends `{"event": event, "data": data}` without an `id` to every addressed connection,
-    /// encoded by each gateway's codec, through the broadcast adapter.
+    /// encoded by each gateway's codec, under each gateway's event field, through the broadcast
+    /// adapter. Returns once the adapter has published it; delivery is best effort, and a
+    /// connection whose outbound queue is full meets its gateway's `overflow`.
     ///
     /// The adapter carries it as JSON, so a MessagePack gateway receives the data as the
     /// MessagePack form of its JSON value: a byte string arrives as an array of numbers.
+    ///
+    /// # Errors
+    ///
+    /// [`BroadcastError`] when `data` does not serialize as JSON, or the adapter refuses to
+    /// publish. A broadcast addressing two paths of one gateway type is published once per path,
+    /// and stops at the first refusal.
     pub async fn emit<T: Serialize + ?Sized>(self, event: &str, data: &T) -> Result<(), BroadcastError> {
         let frame = envelope::broadcast(event, data).map_err(BroadcastError::new)?;
         for target in self.targets {
@@ -312,6 +339,7 @@ pub struct BroadcastError {
 const _: () = assert!(size_of::<BroadcastError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl BroadcastError {
+    /// A broadcast error caused by `source`, for an adapter or a hand-written gateway.
     pub fn new(source: impl Into<BoxError>) -> Self {
         BroadcastError { source: source.into() }
     }

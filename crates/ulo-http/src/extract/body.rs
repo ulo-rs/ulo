@@ -23,18 +23,35 @@ use crate::transport::Http;
 const BODY: &str = "body";
 
 /// A JSON body, and a JSON reply: `application/json`, or any `+json` media type on the way in.
-/// Consumes the body.
+/// Consumes the body: a handler has at most one body-consuming parameter, a second failing to
+/// compile, and the extractor runs where its parameter sits in the signature, after every guard.
 ///
-/// An empty body is `ExtractError::Missing`, so `Option<Json<T>>` is `None` for a request carrying
-/// none. Another media type is `UnsupportedMediaType` (415), a body over the route's limit
-/// `TooLarge` (413) before any of it is decoded, a body that is not JSON `Malformed` (400), and
-/// JSON that does not fit `T`, a field missing or of the wrong type, `Mismatched` (422, RFC 9110
-/// §15.5.21), as is JSON the decoder refuses for what it holds whatever category serde_json files
-/// it under: a number past `f64`, a lone surrogate escape, nesting past 128. A failure's message is
+/// The checks run in this order, the first that fails answering:
+///
+/// | Condition | Error | Status |
+/// | --- | --- | --- |
+/// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
+/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | `Content-Type` neither `application/json` nor `+json` | `UnsupportedMediaType` | 415 |
+/// | `Content-Length` over the route's limit, before reading | `TooLarge` | 413 |
+/// | the bytes read pass the limit | `TooLarge` | 413 |
+/// | the caller went away mid-body | `Cancelled` | 499 |
+/// | not JSON | `Malformed` | 400 |
+/// | JSON that does not fit `T` | `Mismatched` | 422 |
+///
+/// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
+/// unset. `Option<Json<T>>` is `None` for a request with no body and fails as `Json<T>` for the
+/// rest. A chunked body with no bytes is not known empty until read: it passes the `Missing` check
+/// and fails later, 415 or `Malformed`, under `Option` too. [`Valid<Json<T>>`](crate::Valid)
+/// adds 422 `Invalid` when `T`'s rules fail.
+///
+/// JSON that does not fit `T` is a field missing or of the wrong type (RFC 9110 §15.5.21), and
+/// so is JSON the decoder refuses for what it holds whatever category serde_json files it under:
+/// a number past `f64`, a lone surrogate escape, nesting past 128. A failure's message is
 /// built from its structure and never quotes the body: the path, the kind of value found and what
 /// `T` expected (`` `age`: invalid type: string, expected u32 ``), or for a body that is not JSON
-/// the line and column where it broke (`ulo_transport::decode_json`). A body a guard or
-/// interceptor took first is `BodyTaken` (500), for `Option<Json<T>>` too.
+/// the line and column where it broke (`ulo_transport::decode_json`). `BodyTaken` fails
+/// `Option<Json<T>>` too.
 ///
 /// A handler reads the body once, so a second body extractor beside it fails to compile:
 ///
@@ -111,13 +128,24 @@ impl<T: Validate> Validate for Json<T> {
     }
 }
 
-/// An `application/x-www-form-urlencoded` body. Consumes the body.
+/// An `application/x-www-form-urlencoded` body. Consumes the body: a handler has at most one
+/// body-consuming parameter, a second failing to compile, and the extractor runs where its
+/// parameter sits in the signature, after every guard.
 ///
-/// An empty body is `ExtractError::Missing`; another media type is `UnsupportedMediaType` (415);
-/// a body over the route's limit is `TooLarge` (413); a body a guard or interceptor took first is
-/// `BodyTaken` (500). Every byte sequence decodes as a form, so what fails is the fit to `T`: a
-/// required field the form lacks, or a value that does not parse as its field, is `Mismatched`
-/// (422) naming the field, and `Option<Form<T>>` is `None` only for an empty body.
+/// The checks run in this order, the first that fails answering:
+///
+/// | Condition | Error | Status |
+/// | --- | --- | --- |
+/// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
+/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | `Content-Type` other than `application/x-www-form-urlencoded` | `UnsupportedMediaType` | 415 |
+/// | `Content-Length` over the route's limit, or the bytes read passing it | `TooLarge` | 413 |
+/// | the caller went away mid-body | `Cancelled` | 499 |
+/// | a required field missing, or a value that does not parse as its field | `Mismatched` | 422 |
+///
+/// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
+/// unset. Every byte sequence decodes as a form, so what fails after the read is the fit to `T`,
+/// named by field. `Option<Form<T>>` is `None` only for a request with no body.
 ///
 /// A name written more than once fills a `Vec` field with every value, in the order written; into
 /// a field that is not a sequence it is `Mismatched` naming the field, as [`Query`](crate::Query)
@@ -154,8 +182,15 @@ impl<T: Validate> Validate for Form<T> {
     }
 }
 
-/// The whole body, up to the route's limit. Consumes the body. A request without a body extracts
-/// as empty `Bytes`; a body a guard or interceptor took first is `BodyTaken` (500).
+/// The whole body, up to the route's limit, whatever its `Content-Type`. Consumes the body: a
+/// handler has at most one body-consuming parameter, a second failing to compile, and the
+/// extractor runs where its parameter sits in the signature, after every guard.
+///
+/// A request without a body extracts as empty `Bytes`, so `Option<Bytes>` is never `None` on a
+/// request. A body a guard or interceptor took first is `BodyTaken` (500); a `Content-Length` over
+/// the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, or bytes read past it,
+/// `TooLarge` (413); a caller that went away mid-body `Cancelled` (499); any other failed read
+/// `Malformed` (400).
 impl FromCall<Http> for Bytes {
     const CONSUMES_BODY: bool = true;
 
@@ -165,13 +200,21 @@ impl FromCall<Http> for Bytes {
     }
 }
 
-/// The body as a stream of chunks, read as it arrives; a chunk past the route's limit ends the
-/// stream with an error. Consumes the body.
+/// The body as a stream of chunks, read as it arrives, whatever its `Content-Type`. Consumes the
+/// body: a handler has at most one body-consuming parameter, a second failing to compile, and the
+/// extractor runs where its parameter sits in the signature, after every guard.
 ///
-/// The error that ends it at the limit is an `ExtractError::TooLarge`, boxed, and the stream
-/// returns `None` after it. A read that fails is an `ExtractError`, boxed, as the whole-body
-/// extractors report one: `Cancelled` when the caller went away mid-body, `Malformed` otherwise.
-/// A body a guard or interceptor took first fails extraction with `BodyTaken` (500).
+/// Extraction fails only before the first chunk: `BodyTaken` (500) for a body a guard or
+/// interceptor took first, `TooLarge` (413) for a `Content-Length` over the route's
+/// [`MaxBody`](crate::MaxBody), else the server's `max_body`. A request without a body extracts as
+/// a stream that ends at once.
+///
+/// Once the handler runs, failures arrive as items. A chunk that takes the count past the limit
+/// is an `ExtractError::TooLarge`, boxed, and the stream returns `None` after it. A read that fails
+/// is an `ExtractError`, boxed, as the whole-body extractors report one: `Cancelled` when the
+/// caller went away mid-body, `Malformed` otherwise. Trailers are skipped. A handler that returns
+/// such an error with `?` answers 413, 499 or 400 as the extractor would, unless an error handler
+/// claims it.
 pub struct BodyStream {
     pub(crate) body: HttpBody,
     pub(crate) limit: u64,
@@ -218,14 +261,25 @@ impl FromCall<Http> for BodyStream {
     }
 }
 
-/// A `multipart/form-data` body, its parts read one at a time. Consumes the body.
+/// A `multipart/form-data` body, its parts read one at a time. Consumes the body: a handler has at
+/// most one body-consuming parameter, a second failing to compile, and the extractor runs where
+/// its parameter sits in the signature, after every guard.
 ///
-/// An empty body is `ExtractError::Missing`; a body that is not `multipart/form-data` with a
-/// boundary is `UnsupportedMediaType` (415); a declared length over the route's limit is
-/// `TooLarge` (413); a body a guard or interceptor took first is `BodyTaken` (500). A body that turns out longer than the limit while its parts are read fails
-/// that `next_field` call, or the read of the part under way, with a `multer::Error`; a handler
-/// that returns it unclaimed answers 413 as well. Any other `multer::Error` a handler returns, such
-/// as a body that breaks the boundary, is `Malformed` (400) naming `body`.
+/// Extraction checks run in this order, the first that fails answering:
+///
+/// | Condition | Error | Status |
+/// | --- | --- | --- |
+/// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
+/// | a body known empty before it is read, none or `Content-Length: 0`, whatever the `Content-Type` | `Missing` | 400 |
+/// | not `multipart/form-data` with a `boundary` parameter | `UnsupportedMediaType` | 415 |
+/// | `Content-Length` over the route's limit | `TooLarge` | 413 |
+///
+/// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
+/// unset. Nothing of the body is read during extraction. A body that turns out longer than the
+/// limit while its parts are read fails that `next_field` call, or the read of the part under
+/// way, with a [`multipart::Error`](crate::multipart::Error); a handler that returns it unclaimed
+/// answers 413 as well, and 499 for a caller that went away. Any other `multer::Error` a handler
+/// returns, such as a body that breaks the boundary, is `Malformed` (400) naming `body`.
 pub struct Multipart {
     pub(crate) inner: multer::Multipart<'static>,
 }

@@ -444,7 +444,7 @@ impl Running {
     }
 }
 
-/// The 2d checker's measurement, made deterministic (Q34-48): a peer writing 400,000 requests and
+/// A peer writing 400,000 requests and
 /// reading nothing, each request refused from a task of its own as `ulo-rpc` refuses one. The
 /// server stops reading once the connection's writer has no room, so what it read, and what waits
 /// in the writer's queue, stays within the queue's bound and what was on its way to the server.
@@ -470,7 +470,7 @@ fn a_peer_that_reads_nothing_stops_being_read() {
     assert!(queued[0] as u64 <= BOUND, "{} refusals wait in the writer's queue, over {BOUND}", queued[0]);
 }
 
-/// Q34-43: a connection holding no call and moving no frame is sent `goaway` and closed once
+/// A connection holding no call and moving no frame is sent `goaway` and closed once
 /// `idle_timeout` passes, 60 s unset, and not a moment before; the peer's later bytes are read
 /// and dropped until `CUT_GRACE` after the expiry, when the connection drops. Planted break: no
 /// idle timer, which leaves the connection open at 60 s.
@@ -591,7 +591,7 @@ fn the_server_accepts_no_connection_past_max_connections() {
     assert_eq!(running.accepted.load(AtomicOrdering::SeqCst), 2, "the server accepts again once a connection ends");
 }
 
-/// Q34-52: `prepare` refuses a `max_frame` below the size of the largest answer to a frame over
+/// `prepare` refuses a `max_frame` below the size of the largest answer to a frame over
 /// it, and takes that size itself, on both codecs; the answer at that limit encodes within it.
 /// Planted break: no floor, which prepares a link whose `payload_too_large` answer cannot be sent.
 #[test]
@@ -612,7 +612,7 @@ fn a_max_frame_below_its_own_answer_is_refused() {
     }
 }
 
-/// F416: a server on a host name resolves it once, in `prepare`, through the link's lookup, and
+/// A server on a host name resolves it once, in `prepare`, through the link's lookup, and
 /// binds the first address it answers that binds; `listen` looks nothing up.
 #[test]
 fn a_server_resolves_its_host_name_once_and_binds_the_first_address() {
@@ -633,7 +633,7 @@ fn a_server_resolves_its_host_name_once_and_binds_the_first_address() {
     assert_eq!(asked.load(AtomicOrdering::SeqCst), 1, "the lookups a server on a host name made through `prepare` and `listen`");
 }
 
-/// F416: a server binds the first of its host name's addresses that binds, as
+/// A server binds the first of its host name's addresses that binds, as
 /// `std::net::TcpListener::bind` does: `192.0.2.1`, a documentation address no interface holds,
 /// is refused by the OS, and the loopback address after it binds.
 #[test]
@@ -649,7 +649,7 @@ fn a_server_binds_the_first_of_its_host_name_s_addresses_that_binds() {
     assert_eq!(bound, vec![std::net::IpAddr::from([127, 0, 0, 1])], "the address the server bound");
 }
 
-/// F416: a server whose host name resolves to no address is refused in `prepare`, naming it.
+/// A server whose host name resolves to no address is refused in `prepare`, naming it.
 #[test]
 fn a_server_whose_host_name_resolves_to_nothing_is_refused_in_prepare() {
     let manual = Manual::new();
@@ -825,7 +825,7 @@ mod checker {
         assert!(writer_dropped.load(AtomicOrdering::SeqCst) && reader_dropped.load(AtomicOrdering::SeqCst), "a stuck connection outlived its idle timeout and grace");
     }
 
-    /// Q35-13: a streamed reply to a peer that reads nothing is a call in flight, and its writer
+    /// A streamed reply to a peer that reads nothing is a call in flight, and its writer
     /// holds a frame it cannot write: once it has held it for `idle_timeout`, the connection is
     /// idle whatever it holds, its calls are cancelled `Disconnected`, and the linger drops it at
     /// `CUT_GRACE`. Planted break: idleness that waits for the calls to end, which leaves the
@@ -920,7 +920,7 @@ mod checker {
         })
     }
 
-    /// Q36-5: a peer reading 1 KiB a second, which would take over three minutes over a streamed
+    /// A peer reading 1 KiB a second, which would take over three minutes over a streamed
     /// item of 200 KiB, is cut at the idle timeout with the item part written. Progress is a frame
     /// written whole, so the stall is timed from the instant the writer took the item, and its
     /// call is cancelled `Disconnected` at 60 s; a reply larger than a peer can read within the
@@ -953,7 +953,7 @@ mod checker {
         assert!(fed.dropped(), "the slow reader's connection outlived its idle timeout and grace");
     }
 
-    /// Q36-5: a peer taking one byte of a frame within each timeout makes no progress, on a
+    /// A peer taking one byte of a frame within each timeout makes no progress, on a
     /// streamed reply's call in flight and on a unary reply's connection holding no call alike,
     /// the one definition being a frame written whole: each connection is cut 60 s after its
     /// writer took the frame, the byte taken at 59 s moving nothing. Planted breaks: the stall mark

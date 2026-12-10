@@ -21,22 +21,27 @@ const MAX_DEPTH: usize = 32;
 /// multiple of it, so no database name makes the two meet: the locks nest, this one outside.
 pub const MIGRATION_LOCK_KEY: i64 = 3_490_428_366_386_280_370;
 
-/// A migrator for store `S`: SQLx's `Migrator`, `sea-orm-migration`'s, `diesel_migrations`' source.
+/// A migrator for store `S`, passed to [`StoreModule::migrate`]: SQLx's `Migrator`,
+/// `sea-orm-migration`'s, `diesel_migrations`' source. Each driver crate implements it for its
+/// library's migrator, so an application passes that value and implements nothing.
 ///
 /// A migrator that takes a lock of its own and one that takes none run alike: [`StoreModule`] holds
 /// [`MigrationLock`]'s lock around [`run`](Self::run), so with the lock the second replica waits
 /// where it would otherwise fail on the version table's key.
 ///
 /// [`StoreModule`]: crate::StoreModule
+/// [`StoreModule::migrate`]: crate::StoreModule::migrate
 pub trait Migrations<S: Store>: Send + Sync + 'static {
-    /// Applies the pending migrations on `client`. A migration using `CREATE INDEX CONCURRENTLY` can
-    /// deadlock against a session waiting on an advisory lock.
+    /// Applies the pending migrations on `client`, while the module holds the lock; an `Err`
+    /// fails the start with a permanent [`MigrationFailed`]. A migration
+    /// using `CREATE INDEX CONCURRENTLY` can deadlock against a session waiting on an advisory
+    /// lock.
     fn run(self: Arc<Self>, client: S::Client) -> BoxFuture<'static, Result<(), BoxError>>;
 
     /// Which migrations these are, for comparing two imports of one store module: the `migrate`
     /// setting is this identity's text, so two imports naming one migrator are one module and
     /// two naming different migrators are refused at `wire()` as
-    /// `ulo::WiringError::DifferingSettings`.
+    /// [`WiringError::DifferingSettings`](ulo::WiringError::DifferingSettings).
     ///
     /// `None`, the default, compares the `.migrate(..)` call that set the migrator instead, its
     /// file, line and column. That refuses one migrator written at two calls, and matches two
@@ -135,6 +140,10 @@ pub trait MigrationLock: Store {
     /// `ulo-db` reads as retryable.
     fn lock(client: &Self::Client, bound: Duration) -> BoxFuture<'static, Result<Self::Guard, BoxError>>;
 
+    /// Releases the lock after the migrator has returned, whether it succeeded or not. Given five
+    /// seconds, after which the future is dropped and the guard with it, which releases the lock
+    /// too. A failure is the store's to log; it does not change the start's outcome. When
+    /// `migrate_within` cuts the migrator short, `unlock` is not called and the guard is dropped.
     fn unlock(guard: Self::Guard) -> BoxFuture<'static, ()>;
 }
 

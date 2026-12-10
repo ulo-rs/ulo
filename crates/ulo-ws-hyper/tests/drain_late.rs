@@ -1,7 +1,7 @@
 //! The answers a connection's last messages queue as the drain closes it are written before its
-//! close frame, each once, in the order they were queued (F463). A message task can queue its
-//! answer between the read loop's `take` and its decision to close; that decision follows a write
-//! that may wait on the client, so several answers can land in the one window.
+//! close frame, each once, in the order they were queued. A message task can queue its answer
+//! between the read loop's `take` and its decision to close; that decision follows a write that may
+//! wait on the client, so several answers can land in the one window.
 //!
 //! Planted breaks: the close discarding what was queued (`shut`); the queued answers written in
 //! reverse; the queued answers written twice.

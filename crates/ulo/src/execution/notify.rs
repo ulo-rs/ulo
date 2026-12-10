@@ -138,8 +138,32 @@ impl Drop for Listen<'_> {
     }
 }
 
-/// Resolves when the execution is cancelled: at a client disconnect or the deadline for a call,
-/// at the deadline for a standalone execution, and at the end of the drain for either.
+/// Resolves when the execution's cancellation fires, for any [`CancelReason`](crate::CancelReason):
+/// a client disconnect, a cancel frame or the deadline for a call, the deadline for a standalone
+/// execution, the end of the drain for either, and a `cancel()` by whoever holds it. Resolves at
+/// once when it has already fired, and stays resolved.
+///
+/// Built by [`Execution::cancelled`](crate::Execution::cancelled), which borrows the execution, and
+/// [`ExecutionRef::cancelled`](crate::ExecutionRef::cancelled), which is `'static`. Runtime-free:
+/// it registers a waker and spawns nothing, and dropping it unregisters the waker. Cancellation
+/// is a signal: nothing is dropped when it fires, and work that should stop races its own future
+/// against this one.
+///
+/// ```
+/// use ulo::ExecutionRef;
+///
+/// async fn until_cancelled(exec: ExecutionRef, work: impl Future<Output = ()>) {
+///     let mut work = std::pin::pin!(work);
+///     let mut cancelled = std::pin::pin!(exec.cancelled());
+///     std::future::poll_fn(|cx| {
+///         if cancelled.as_mut().poll(cx).is_ready() {
+///             return std::task::Poll::Ready(());
+///         }
+///         work.as_mut().poll(cx)
+///     })
+///     .await;
+/// }
+/// ```
 pub struct Cancelled<'a> {
     inner: Listen<'a>,
 }
@@ -158,11 +182,19 @@ impl Future for Cancelled<'_> {
     }
 }
 
-/// Resolves as the drain begins (§9.5), a moment before the servers stop accepting, send GOAWAY
-/// and close idle keep-alives: the core fires it, then hands each server its drain. No execution
-/// opens from then on, so a request arriving in that moment is refused, not served. The same future on an execution and on an
-/// `AppHandle`, resolving at the same moment; it does not resolve during the before-shutdown
-/// stage.
+/// Resolves as the drain begins, a moment before the servers stop accepting, send GOAWAY and close
+/// idle keep-alives: the core fires it, then hands each server its drain. No execution opens from
+/// then on, so a request arriving in that moment is refused, not served. It does not resolve
+/// during the before-shutdown stage.
+///
+/// The same notice on an execution ([`Execution::draining`](crate::Execution::draining),
+/// [`ExecutionRef::draining`](crate::ExecutionRef::draining)) and on an
+/// [`AppHandle`](crate::AppHandle::draining), resolving at the same moment. It also resolves when
+/// the `App` value's drop releases the servers before a shutdown closed them. Resolves at once
+/// when it has already fired, and stays resolved. Runtime-free; dropping it unregisters its waker.
+///
+/// A background loop stops pulling work on it; a long reply stream ends on it, so the drain does
+/// not wait out its window for a stream that never ends.
 pub struct Draining<'a> {
     inner: Listen<'a>,
 }

@@ -1,5 +1,6 @@
-//! Support for the code a transport's handler attribute generates through `ulo-handler-codegen`.
-//! Not part of the public API: names and shapes here change with the codegen and the transports.
+//! Support for the code a transport's handler attribute generates through `ulo-handler-codegen`,
+//! and for the code the two derives of `ulo-transport-macros` generate. Not part of
+//! the public API: names and shapes here change with the codegen and the transports.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -31,6 +32,8 @@ pub enum ViaContainer {}
     note = "a transport implements `FromCall` for its own extractors; `FromContainer` types (`Dep`, `Ext`, ...) are accepted on every transport"
 )]
 pub trait Param<T: Transport, M>: Sized + Send + 'static {
+    /// [`FromCall::CONSUMES_BODY`], or `false` for a container read; the generated code asserts
+    /// that no two parameters of a handler both set it.
     const CONSUMES_BODY: bool;
 
     /// What the parameter reads from the container, for the wiring pass. The generated code runs
@@ -46,7 +49,7 @@ pub trait Param<T: Transport, M>: Sized + Send + 'static {
     fn notes(notes: &mut ParamNotes);
 
     /// The parameter, or the failure for the error handlers: a `CallError` of the
-    /// `ExtractError`'s kind, holding it as its source (transports DESIGN §2.2).
+    /// `ExtractError`'s kind, holding it as its source.
     fn extract(cx: &T::Cx) -> impl Future<Output = Result<Self, BoxError>> + Send;
 }
 
@@ -102,7 +105,8 @@ fn boxed(err: ExtractError) -> BoxError {
 }
 
 /// The controller `C`, from the call's execution routed to its module: the stored singleton, the
-/// execution's cached instance, or a fresh transient.
+/// execution's cached instance, or a fresh transient. The generated handler calls it to reach
+/// `&self`.
 pub async fn controller<C, T>(cx: &T::Cx) -> Result<Dep<C>, BoxError>
 where
     C: Send + Sync + 'static,
@@ -113,7 +117,7 @@ where
     exec.get::<C>().await.map_err(BoxError::from)
 }
 
-/// The reply probe (transports DESIGN §2.3):
+/// The reply probe, which the generated handler calls on its return value:
 /// `(&&&IntoReplyProbe::<T, _>::new(out)).__ulo_into_reply(&cx)`. Every probe method here is
 /// named `__ulo_*`, so it does not meet a user trait's method of a common name at the call
 /// (`ulo::__private`).
@@ -130,6 +134,7 @@ pub struct IntoReplyProbe<T, V> {
 }
 
 impl<T, V> IntoReplyProbe<T, V> {
+    /// The probe over a handler's return value.
     pub fn new(value: V) -> Self {
         IntoReplyProbe { value: Cell::new(Some(value)), _t: PhantomData }
     }
@@ -139,16 +144,19 @@ impl<T, V> IntoReplyProbe<T, V> {
 /// user type with its own `From<MyErr> for CallError`. `Err` becomes
 /// `BoxError::from(CallError::from(e))`.
 pub trait ViaCallError<T: Transport> {
+    /// The reply, or the error the error handlers receive.
     fn __ulo_into_reply(&self, cx: &T::Cx) -> Result<T::Reply, BoxError>;
 }
 
 /// `Result<V, E>` with `E: Into<BoxError>`: `Err` boxed unchanged.
 pub trait ViaBoxError<T: Transport> {
+    /// The reply, or the error the error handlers receive.
     fn __ulo_into_reply(&self, cx: &T::Cx) -> Result<T::Reply, BoxError>;
 }
 
 /// Any `V: IntoReply<T>`: answered as the value.
 pub trait ViaValue<T: Transport> {
+    /// The reply, or the error the error handlers receive.
     fn __ulo_into_reply(&self, cx: &T::Cx) -> Result<T::Reply, BoxError>;
 }
 
@@ -211,7 +219,9 @@ pub mod validate {
     /// UTF-8 encoding; a collection whose borrowing iterator knows its length is counted in items.
     pub struct LengthProbe<'a, T: ?Sized>(pub &'a T);
 
+    /// The arm of [`LengthProbe`] for text, counted in characters.
     pub trait ViaChars {
+        /// The length the rule compares.
         fn __ulo_length(&self) -> usize;
     }
 
@@ -221,7 +231,9 @@ pub mod validate {
         }
     }
 
+    /// The arm of [`LengthProbe`] for a collection, counted in items.
     pub trait ViaItems {
+        /// The length the rule compares.
         fn __ulo_length(&self) -> usize;
     }
 

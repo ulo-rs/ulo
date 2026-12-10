@@ -1,16 +1,15 @@
 //! The WebSocket server's loops that read a peer's frames give the executor a turn every 32 turns
-//! (`TURNS_PER_YIELD`), whatever the frames are (transports DESIGN §3.7). A peer's frames that
-//! need no answer, Pongs among them, are all a read loop meets while they keep arriving, and a loop
-//! that never yields keeps the thread from every other task, the server's abort of the connection
-//! among them.
+//! (`TURNS_PER_YIELD`), whatever the frames are. A peer's frames that need no answer, Pongs among
+//! them, are all a read loop meets while they keep arriving, and a loop that never yields keeps the
+//! thread from every other task, the server's abort of the connection among them.
 //!
-//! Each case runs on a one-thread executor beside a ticker. The peer writes the upgrade request
-//! and the whole flood in one write, and the listener below holds back its first read until the
-//! write has ended, so the flood is in the kernel before the server's loop first polls and the
-//! loop never meets a read that would wait. The listener hands out at most [`CAP`] bytes a read,
-//! so the bytes it has handed over count the Pongs the loop has taken to within one read, and the
-//! ticker samples that count each turn. The largest advance between two turns, with the loop
-//! yielding every 32 Pongs, is 32 Pongs and the reads around a turn; without a yield it is the whole flood.
+//! Each case runs on a one-thread executor beside a ticker. The peer writes the upgrade request and
+//! the whole flood in one write, and the listener below holds back its first read until the write
+//! has ended, so the flood is in the kernel before the server's loop first polls and the loop never
+//! meets a read that would wait. The listener hands out at most [`CAP`] bytes a read, so the bytes
+//! it has handed over count the Pongs the loop has taken to within one read, and the ticker samples
+//! that count each turn. The largest advance between two turns, with the loop yielding every 32
+//! Pongs, is 32 Pongs and the reads around a turn; without a yield it is the whole flood.
 
 use std::cell::RefCell;
 use std::io;

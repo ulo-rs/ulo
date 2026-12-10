@@ -12,9 +12,10 @@
 //! }
 //! ```
 //!
-//! and the event as `HandlerSpec::route`, which the gateway table reads. The generated call reaches `Param`, `controller` and the
-//! reply probe through `::ulo_ws::__private::reply`, whose probe answers `()`, any `Serialize`
-//! value, a `Frame` and a stream, which `ulo-transport`'s `IntoReply`-only probe cannot.
+//! and the event as `HandlerSpec::route`, which the gateway table reads. The generated call
+//! reaches `Param`, `controller` and the reply probe through `::ulo_ws::__private::reply`, whose
+//! probe answers `()`, any `Serialize` value, a `Frame` and a stream, which `ulo-transport`'s
+//! `IntoReply`-only probe cannot.
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;

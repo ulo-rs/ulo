@@ -381,7 +381,7 @@ struct Entries<'a> {
     /// The next group in `groups.heads`.
     at: usize,
     fields: &'static [&'static str],
-    /// The values of the key just read, with the field name serde gave for it.
+    /// The values of the key read last, with the field name serde gave for it.
     value: Option<(Named<'a>, Option<&'static str>)>,
 }
 

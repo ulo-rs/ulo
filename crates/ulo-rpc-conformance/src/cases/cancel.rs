@@ -24,7 +24,8 @@ use crate::rt::spawn;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// `cancel` mid-stream fires `ClientCancelled` and stops the producer.
+/// Dropping a reply stream mid-stream sends `cancel`, which ends the producer's execution
+/// `ClientCancelled` and stops the producer.
 pub async fn mid_stream<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     if !streams(&fixture.capabilities()) {
@@ -109,7 +110,7 @@ enum Item {
 
 /// A streamed request its handler leaves for a task of its own ends there `TooLarge`, naming the
 /// link's bound, when the server's link refuses one of its items for its size, and the call is
-/// answered `bad_request` with `payload_too_large`: the server ended the call, not the caller. The
+/// answered `BadRequest` with `payload_too_large`: the server ended the call, not the caller. The
 /// server's link refuses frames over 64 KiB, which the client's carries; the caller sends
 /// the large item once the request's first item has been read, and never `in_end`.
 pub async fn parked_request_over_the_frame_bound<B: Broker>() {

@@ -18,10 +18,31 @@ use crate::type_name::TypeName;
 /// The view an injection point reads through: the graph, the module whose visibility applies,
 /// and the current execution when there is one.
 ///
-/// `Resolver` is `Sync`, which is what lets
-/// [`FromContainer::from_container`](crate::FromContainer::from_container) and
-/// [`Construct::construct`](crate::Construct::construct) hold it across an await and still return
+/// The core hands one to [`Construct::construct`](crate::Construct::construct) and
+/// [`FromContainer::from_container`](crate::FromContainer::from_container); nothing outside the
+/// crate builds one. A binding is always built against its own module's resolver, so a read sees
+/// what that module sees, whoever asked for the binding.
+///
+/// `Resolver` is `Sync`, which is what lets those two hold it across an await and still return
 /// `Send` futures.
+///
+/// # Errors
+///
+/// Every read answers a [`LookupError`]:
+///
+/// - `NotFound` for a key the module does not see, an extension nobody inserted, or an input the
+///   execution was not seeded with; `Ambiguous` for a key two sources export to it.
+/// - `WrongKind` for a single read of a collection key or the reverse, `WrongType` for a type the
+///   key does not hold.
+/// - `ExecutionRequired` for execution data read with no execution, `ExecutionEnded` once it has
+///   ended.
+/// - `NotReady`, `Reentrant` and `Closed` from the binding's state, and `Construct` when building
+///   it fails.
+///
+/// While a `Construct` type's `construct` runs, a read of a key, a collection, an extension type
+/// or the execution its `dependencies` did not declare fails with `Construct` holding a
+/// `Permanent` [`UndeclaredRead`], and the construction fails with it even
+/// when the body discards the error.
 pub struct Resolver<'a> {
     pub(crate) app: &'a Arc<AppShared>,
     /// A snapshot: `load` swaps the app's graph for an extended one and never mutates this one.
@@ -132,7 +153,7 @@ enum Wanted {
 }
 
 /// Who is reading. The lifecycle runner reads the bindings its own hooks name while the app is
-/// Destroying, where every other singleton lookup answers `LookupError::Closed` (§9.5).
+/// Destroying, where every other singleton lookup answers `LookupError::Closed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Lookup,
@@ -215,28 +236,33 @@ impl<'a> Resolver<'a> {
     }
 
     /// An instance of one binding in this resolver's context: the stored singleton, the
-    /// execution's cached instance, or a fresh transient. Owned by the app (§3.8, §9.5).
+    /// execution's cached instance, or a fresh transient. `AppShared::obtain` holds the logic,
+    /// since the stores and the phase it checks belong to the app.
     pub(crate) async fn instance(&self, id: BindingId) -> Result<Instance, LookupError> {
         self.app.obtain(self, id).await
     }
 
-    /// The single binding `T` visible from this module, or the execution input under that key.
+    /// The single binding `T @ ()` visible from this module, or the execution input under that
+    /// key. A per-execution binding is built once per execution and a transient one on every
+    /// read. See the type's `# Errors` for what fails.
     pub async fn dep<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         self.dep_qualified::<T, ()>().await
     }
 
-    /// The single binding `T @ Q`. A separate method because a function's type parameters take
-    /// no defaults, and `dep::<PgPool>()` reads the unqualified key.
+    /// The single binding `T @ Q`, as [`dep`](Self::dep) reads `T @ ()`. A separate method
+    /// because a function's type parameters take no defaults, and `dep::<PgPool>()` reads the
+    /// unqualified key.
     pub async fn dep_qualified<T: ?Sized + Send + Sync + 'static, Q: 'static>(&self) -> Result<Dep<T, Q>, LookupError> {
         self.single::<T>(Key::of::<T, Q>()).await.map(Dep::from_arc)
     }
 
-    /// Every contribution to `T`, constructed now, in collection order.
+    /// Every contribution to `T`, constructed now, one after another in collection order. The
+    /// first construction that fails fails the read, and no later contribution is started.
     pub async fn many<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Many<T>, LookupError> {
         self.many_qualified::<T, ()>().await
     }
 
-    /// Every contribution to `T @ Q`, constructed now, in collection order.
+    /// Every contribution to `T @ Q`, as [`many`](Self::many) reads `T @ ()`.
     pub async fn many_qualified<T: ?Sized + Send + Sync + 'static, Q: 'static>(&self) -> Result<Many<T, Q>, LookupError> {
         let key = Key::of::<T, Q>();
         self.declared(Wanted::Collection(key))?;
@@ -251,9 +277,15 @@ impl<'a> Resolver<'a> {
         Ok(Many::from_items(items.into()))
     }
 
-    /// One unresolved entry per contribution to `T`, in collection order. Each entry is built
-    /// only when its [`Entry::resolve`] is awaited, which is how a transport walks a guard
-    /// collection without building the guards after a refusal (§7).
+    /// One unresolved entry per contribution to the unqualified collection `T`, in collection
+    /// order. Each entry is built only when its [`Entry::resolve`] is awaited, which is how a
+    /// transport walks a guard collection without building the guards after a refusal.
+    ///
+    /// # Errors
+    ///
+    /// `WrongKind` when this module sees a single binding or an input under the key and nothing
+    /// contributes to it, and the undeclared-read refusal inside a `construct`. A collection nothing
+    /// contributes to answers an empty iterator.
     pub fn entries<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Entries<'_, T>, LookupError> {
         let key = Key::of::<T, ()>();
         self.declared(Wanted::Collection(key))?;
@@ -261,7 +293,12 @@ impl<'a> Resolver<'a> {
         Ok(Entries { resolver: self, ids, next: 0, _t: PhantomData })
     }
 
-    /// The extension `T` of the current execution.
+    /// The extension `T` of the current execution, as a guard or middleware inserted it.
+    ///
+    /// # Errors
+    ///
+    /// `ExecutionRequired` with no execution, `ExecutionEnded` after it, `NotFound` with
+    /// [`LookupKind::Extension`] when nothing inserted a `T`.
     pub fn ext<T: Send + Sync + 'static>(&self) -> Result<Ext<T>, LookupError> {
         let key = Key::of::<T, ()>();
         self.declared(Wanted::Extension(TypeName::of::<T>()))?;
@@ -269,8 +306,12 @@ impl<'a> Resolver<'a> {
         exec.extensions.get::<T>().map(Ext::from_arc).ok_or_else(|| not_found(key, LookupKind::Extension))
     }
 
-    /// The execution input `T`, as the transport seeded it. A standalone execution that did not
-    /// seed it answers `LookupError::NotFound` with `LookupKind::Input`.
+    /// The execution input `T`, as the transport seeded it, read without the visibility table.
+    ///
+    /// # Errors
+    ///
+    /// `ExecutionRequired` with no execution, `ExecutionEnded` after it. A standalone execution
+    /// that did not seed it answers `NotFound` with [`LookupKind::Input`].
     pub fn input<T: Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         let key = Key::of::<T, ()>();
         self.declared(Wanted::Single(key))?;
@@ -278,7 +319,9 @@ impl<'a> Resolver<'a> {
         exec.inputs.get::<T>().map(Dep::from_arc).ok_or_else(|| not_found(key, LookupKind::Input))
     }
 
-    /// A handle to the module this resolver reads for.
+    /// A handle to the module this resolver reads for, carrying the current execution when there
+    /// is one. Its reads are runtime lookups: they need no declaration and are not checked by
+    /// `wire()`.
     pub fn module(&self) -> ModuleRef {
         let exec = self.exec.map(|shared| ExecutionRef { shared: Arc::clone(shared), building: self.building.clone() });
         let mut handle = ModuleRef::new(Arc::clone(self.app), self.module, exec);
@@ -286,7 +329,11 @@ impl<'a> Resolver<'a> {
         handle
     }
 
-    /// A handle to the current execution.
+    /// A handle to the current execution: its cancellation, deadline and extensions.
+    ///
+    /// # Errors
+    ///
+    /// `ExecutionRequired` with no execution, `ExecutionEnded` after it.
     pub fn execution(&self) -> Result<ExecutionRef, LookupError> {
         self.declared(Wanted::Execution)?;
         let shared = self.exec_for(Key::of::<ExecutionRef, ()>())?;
@@ -294,7 +341,9 @@ impl<'a> Resolver<'a> {
     }
 
     /// The binding under an erased `key`, asked for as `T`. The one lookup that can ask for a
-    /// `T` the key does not hold, answered with `LookupError::WrongType` (§3.1, §10.2).
+    /// `T` the key does not hold, answered with `LookupError::WrongType` before anything is built.
+    /// `T` must be the key's own type: a key reached through `also_as` is asked for under that
+    /// key.
     pub async fn by_key<T: ?Sized + Send + Sync + 'static>(&self, key: Key) -> Result<Arc<T>, LookupError> {
         self.single::<T>(key).await
     }
@@ -319,7 +368,7 @@ impl<'a> Resolver<'a> {
     /// What `key` names in this module's visibility table. A collection key read as a single is
     /// `WrongKind`. A key with several sources fails any read of it at `wire()`, but a
     /// runtime lookup in a module other than the root can still meet one; it answers
-    /// `Ambiguous` with the modules that export the key (§8.2).
+    /// `Ambiguous` with the modules that export the key.
     fn locate(&self, key: Key) -> Result<Found, LookupError> {
         match self.graph.lookup(self.module, key) {
             Some(Visible::Binding(id)) => Ok(Found::Binding(*id)),
@@ -418,7 +467,9 @@ fn wrong_type<T: ?Sized>(key: Key, kind: BindingKind) -> LookupError {
     LookupError::WrongType { key: key.name(kind), requested: type_name::<T>() }
 }
 
-/// The contributions to one collection, unresolved, in collection order.
+/// The contributions to one collection, unresolved, in collection order: what
+/// [`Resolver::entries`] returns. An iterator of [`Entry`] whose length is known up front;
+/// iterating builds nothing.
 pub struct Entries<'r, T: ?Sized> {
     pub(crate) resolver: &'r Resolver<'r>,
     pub(crate) ids: Arc<[BindingId]>,
@@ -452,6 +503,13 @@ pub struct Entry<'r, T: ?Sized> {
 }
 
 impl<T: ?Sized + Send + Sync + 'static> Entry<'_, T> {
+    /// The contribution's instance, widened to `T`. Building a per-execution contribution caches
+    /// it in the execution, so a second `resolve` answers the same instance; a transient one is
+    /// built on every call.
+    ///
+    /// # Errors
+    ///
+    /// The [`LookupError`] building the contribution produced, `Construct` among them.
     pub async fn resolve(&self) -> Result<Arc<T>, LookupError> {
         let instance = self.resolver.instance(self.id).await?;
         self.resolver

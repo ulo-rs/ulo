@@ -1,11 +1,11 @@
-//! Section 10.1 step 1, the module graph: self-imports, re-exports, exports of unbound keys,
-//! inputs declared by keyed modules, a keyed module keyed again and two registrations of one
-//! identity with different settings. Each test makes `wire()` fail with one `WiringError` variant
-//! and asserts the variant and its fields.
+//! The module-graph pass of `wire()`: self-imports, re-exports, exports of unbound keys, inputs
+//! declared by keyed modules, a keyed module keyed again and two registrations of one identity with
+//! different settings. Each test makes `wire()` fail with one `WiringError` variant and asserts the
+//! variant and its fields.
 //!
-//! Capabilities pinned: 29 (an export is the only exit, `ExportNotBound`), 34 (re-export and its
-//! refusals), 44 (all of them reported by `wire()`, before any instance exists), 45 (typed error,
-//! no panic), 35 (module names in the entries).
+//! Pinned here: an export is the only way out of a module (`ExportNotBound`); re-export and its
+//! refusals; all of them are reported by `wire()`, before any instance exists, as typed errors
+//! rather than panics, with the module names in the entries.
 
 #[macro_use]
 mod common;
@@ -151,7 +151,7 @@ fn export_of_a_key_an_import_provides_says_to_reexport_it() {
     let (imported, near) = entry!(errors, WiringError::ExportNotBound { imported, near, .. } => (*imported, near.is_some()));
     assert!(imported, "an import of the module exports the key");
     assert!(!near);
-    // The help line is text the design fixes (section 10.1 step 1).
+    // The help line is fixed wording.
     let help = errors.to_string();
     assert!(help.contains("re-export it with `reexport`"), "{help}");
 }

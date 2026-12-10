@@ -10,10 +10,11 @@ use crate::transport::{Grpc, GrpcCx, Reply};
 /// after every guard admits.
 pub(crate) type HandlerFn = Arc<dyn Fn(GrpcCx) -> BoxFuture<'static, Result<Reply, BoxError>> + Send + Sync>;
 
-/// One gRPC handler: the value a controller's [`mount`](ulo::Handlers::mount) passes to
+/// One gRPC handler: a method marker and the async function that answers it, the value a
+/// controller's [`mount`](ulo::Handlers::mount) passes to
 /// [`HandlerSpec::new`](ulo::HandlerSpec::new), which the server reads back when it prepares.
-/// `#[ulo_grpc::method(Marker)]` builds this value, and a controller written without it builds it
-/// by hand.
+/// [`#[ulo_grpc::method(Marker)]`](macro@crate::method) builds this value; a controller written
+/// without the attribute builds it by hand, as below.
 ///
 /// The method is the marker `M` that `ulo-build` generated, `pb::user_service::GetUser`: the
 /// server answers `M::PATH` with the call, and [`spec`](Self::spec) writes `M::PATH` and `M::SHAPE`
@@ -21,7 +22,8 @@ pub(crate) type HandlerFn = Arc<dyn Fn(GrpcCx) -> BoxFuture<'static, Result<Repl
 /// which [`HandlerInfo`](ulo::HandlerInfo) reports. The spec takes the rest as for every
 /// transport: enhancers, declared metadata and what the call reads from the container. A spec
 /// whose route or shape differs from the marker's, one built by `HandlerSpec::new` with neither
-/// set among them, is refused when the server prepares, naming both.
+/// set among them, fails `listen()` with `StartupError::Configure`, naming both. A handler value
+/// of another type mounted for [`Grpc`] fails the same way.
 ///
 /// The call runs once per call, after every guard admits, and inside the interceptors. It reads
 /// its request through [`FromCall`](crate::FromCall), one of [`Message<T>`](crate::Message),
@@ -96,7 +98,9 @@ pub struct GrpcHandler {
 }
 
 impl GrpcHandler {
-    /// The handler answering the method `M` with `call`.
+    /// The handler answering the method `M` with `call`, which runs once per call with the
+    /// call's context. `M` is a marker type, written as the first type argument:
+    /// `GrpcHandler::new::<pb::user_service::GetUser, _, _>(get_user)`.
     pub fn new<M, F, Fut>(call: F) -> Self
     where
         M: Method,
@@ -107,8 +111,12 @@ impl GrpcHandler {
         GrpcHandler { path: M::PATH, shape: M::SHAPE, call }
     }
 
-    /// The spec mounting this handler as `name`, the method's identifier as reports print it, with
-    /// the marker's path as its route and the marker's shape as its shape.
+    /// The spec mounting this handler as `name`, with the marker's path as its route and the
+    /// marker's shape as its shape. `name` is the handler's identifier in wiring reports and
+    /// startup errors, and follows the controller's name in the call span's `ulo.handler` field,
+    /// `Controller::name`; the method's name by convention. Enhancers
+    /// and declared metadata go on the returned spec, through
+    /// [`HandlerSpec::method`](ulo::HandlerSpec::method) and [`meta`](ulo::HandlerSpec::meta).
     pub fn spec(self, name: &'static str) -> HandlerSpec<Grpc, GrpcHandler> {
         let (path, shape) = (self.path, self.shape);
         HandlerSpec::new(name, self).route(path).shape(shape)

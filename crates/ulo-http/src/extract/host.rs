@@ -15,8 +15,10 @@ const HOST: &str = "host";
 /// host's auth layer hands an embedded app, `Host<CurrentUser>`. Read from the request as the
 /// pre-dispatch stage left it, so a pre-dispatch tower layer's insertion counts too.
 ///
-/// Absent is `ExtractError::HostMissing`, a deployment fault: it renders 500 with its message
-/// withheld. `Option<Host<T>>` is the spelling for a value the host may leave out, `None` then.
+/// Reads no body, so it sits anywhere in the signature beside a body extractor; it runs where its
+/// parameter sits, after every guard. Absent is `ExtractError::HostMissing`, a deployment fault:
+/// it renders 500 with its message withheld. `Option<Host<T>>` is the spelling for a value the
+/// host may leave out, `None` then.
 /// An embedding whose adapter is declared without `host_extensions` refuses a handler reading either
 /// form when the app listens, unless `T` is supplied on its route: copied from the host's request
 /// by `Embedded::forward::<T>(..)`, or declared with `.supplies::<T>()` after a pre-dispatch entry

@@ -4,9 +4,9 @@
 //! A loader deserialising configuration runs each deserialisation inside [`collect_secrets`] and
 //! registers what it answers with [`CollectedSecrets::register`], so a `Secret<T>` read under
 //! `#[serde(flatten)]` or `#[serde(untagged)]`, where no deserializer sees its name, is still
-//! redacted (integrations DESIGN §2.3). A module or exporter whose `Module::settings` report a URL
-//! writes it through [`setting_url`], so the comparison and the text of `DifferingSettings` carry
-//! no credential (DESIGN §8.3).
+//! redacted. A module or exporter whose `Module::settings` report a URL writes it through
+//! [`setting_url`] or [`setting_url_list`], so the comparison and the text of
+//! [`WiringError::DifferingSettings`](crate::WiringError::DifferingSettings) carry no credential.
 //!
 //! A panic's message is printed by the process's panic hook before ulo catches the panic, and the
 //! default hook prints it raw: a registered secret or a connection string's password in the
@@ -26,9 +26,8 @@ use crate::redact::Secret;
 /// `url` as a module setting reports it: its scheme, host, port and path, never its userinfo,
 /// query or fragment, and its scheme and `[unreadable]` when it does not read as a scheme and an
 /// authority, or when the text kept could precede an `@` of `url`, which would make it part of a
-/// userinfo (DESIGN §8.3). Every integration crate whose `settings` report a URL writes it
-/// through this, so two settings differing only in a credential compare equal and neither is
-/// printed.
+/// userinfo. Every integration crate whose `settings` report a URL writes it through this, so two
+/// settings differing only in a credential compare equal and neither is printed.
 ///
 /// ```
 /// use ulo::secrets::setting_url;
@@ -93,8 +92,8 @@ pub fn setting_url_list(list: &str) -> String {
 }
 
 /// Runs one synchronous deserialisation with the secret collector open on this thread, answering
-/// its value and every secret it produced (integrations §2.3, P6). `ulo-config` installs it around
-/// each deserialisation it runs; `Secret<T>: Deserialize`, behind the `serde` feature, writes into
+/// its value and every secret it produced. `ulo-config` installs it around each deserialisation it
+/// runs; `Secret<T>: Deserialize`, behind the `serde` feature, writes into
 /// it, under `#[serde(flatten)]` and `#[serde(untagged)]` too. A collection open around this one
 /// receives nothing of it. Without the `serde` feature nothing writes, and the answer is empty.
 /// What it collects is also recorded for the hook
@@ -135,10 +134,12 @@ impl CollectedSecrets {
         &self.texts
     }
 
+    /// The number of texts recorded, repeats included.
     pub fn len(&self) -> usize {
         self.texts.len()
     }
 
+    /// Whether nothing was recorded.
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty()
     }

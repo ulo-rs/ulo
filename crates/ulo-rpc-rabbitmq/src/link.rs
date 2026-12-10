@@ -200,7 +200,7 @@ const WRITE_QUEUE: usize = 64;
 /// router, ends a server as a transport failure, the app's shutdown outcome naming the link and
 /// the task and holding the panic redacted with the app's secrets; on a client it fails the calls
 /// waiting on the connection `Unavailable` holding the panic, and the next call connects again
-/// ([`TaskPanics`](ulo_rpc::link::TaskPanics)).
+/// ([`TaskPanics`]).
 pub struct RabbitMq {
     pub(crate) url: String,
     pub(crate) codec: Codec,
@@ -244,7 +244,7 @@ type ClientConnection = (Connection, Tokio, [AbortHandle; 2]);
 /// A link dropped without `close` aborts the tasks holding its channels: an `AbortHandle` dropped
 /// leaves its task running, and a channel keeps its connection open until the process ends.
 /// `close` closes the connections instead, and the tasks end with them. A client connect still
-/// running is aborted too, which leaves lapin's thread for it (transports DESIGN §5.2).
+/// running is aborted too, which leaves lapin's thread for it.
 impl Drop for State {
     fn drop(&mut self) {
         if let Some((_, tasks)) = &self.server {
@@ -266,7 +266,7 @@ type Opened = (Connection, Channel, Consumer);
 /// link's runtime under `connect_within`. Every `connect` arriving while it runs waits on it, so a
 /// call whose own timeout ends its wait leaves the connect running for the next call, and against
 /// a silent broker the link opens one connection per bound rather than one per call, each leaving
-/// a lapin thread behind (transports DESIGN §5.2).
+/// a lapin thread behind.
 struct Connecting {
     /// `true` once `outcome` is written. The task holds the sender, so a task that ends unwritten,
     /// dropped by its runtime's shutdown, closes it.
@@ -511,7 +511,7 @@ impl RabbitMq {
     /// `prepare` and where a client takes the link.
     ///
     /// A connect that runs out leaves lapin's `lapin-io-loop` thread and its socket behind, since
-    /// lapin 4.12 has no way to cancel one (transports DESIGN §5.2): against a silent broker, one
+    /// lapin has no way to cancel one: against a silent broker, one
     /// per `listen` and one per bound for a client, however many calls time out meanwhile.
     pub fn connect_within(mut self, bound: Duration) -> Self {
         self.connect_within = bound;
@@ -999,7 +999,7 @@ struct ServerSide {
 
 /// A held call's reply path holds the table it is held in and the writer's queue, so a side
 /// dropped with calls held, its link dropped without `close`, would keep them, the writer and the
-/// channel it publishes on, which keeps the connection open (F429).
+/// channel it publishes on, which keeps the connection open.
 impl Drop for ServerSide {
     fn drop(&mut self) {
         self.calls.clear();
@@ -1434,7 +1434,7 @@ impl ClientSide {
                         self.publish_held(id, Frame::cancel(id), confirming).await;
                         let _ = answer.send(Ok(()));
                     }
-                        // The server takes the `open` and holds the call, so the `cancel` follows once it
+                    // The server takes the `open` and holds the call, so the `cancel` follows once it
                     // acknowledges it.
                     Some(ClientCall::Streaming { opened: false, until, .. }) => {
                         lock(&self.calls).insert(id, ClientCall::Cancelled);
@@ -1741,7 +1741,7 @@ mod tests {
     }
 
     /// The host a link dials is the one its url names, an IPv6 literal included, and a connect
-    /// bound's message names it as `[host]:port` (F523): amq-protocol-uri 10.6 reads
+    /// bound's message names it as `[host]:port`: amq-protocol-uri 10.6 reads
     /// `amqp://[::1]` as `localhost`. Planted break: `uri` without the IPv6 host.
     #[test]
     fn an_ipv6_host_is_dialled_as_named_and_reported_in_brackets() {
@@ -1771,7 +1771,7 @@ mod tests {
     }
 
     /// A call held once `close` has closed the table is refused, so no call waits on an answer
-    /// the link never sends, and the count `close` wrote stays as it was (F582). Planted break:
+    /// the link never sends, and the count `close` wrote stays as it was. Planted break:
     /// `Calls::hold` inserting into a closed table.
     #[test]
     fn a_call_is_not_held_once_close_has_closed_the_table() {
@@ -1850,7 +1850,7 @@ mod tests {
         }
     }
 
-    /// Q29-9: a pattern reaching one instance is served up to 241 bytes, where its event exchange
+    /// A pattern reaching one instance is served up to 241 bytes, where its event exchange
     /// `ulo.rpc.event.<pattern>` is 255 bytes, AMQP's limit on a name, and refused one byte past
     /// it with the pattern, its length and the limit named. Planted break: the exchange's length
     /// left unchecked, the shared queue alone measured.
@@ -1869,7 +1869,7 @@ mod tests {
         assert_eq!(every, refused, "a pattern no mode can serve is refused other than for its exchange when declared `every_instance`");
     }
 
-    /// Q29-9: an event declared `every_instance` is served on a pattern up to 208 bytes, where its
+    /// An event declared `every_instance` is served on a pattern up to 208 bytes, where its
     /// queue `ulo.rpc.event.<pattern>.<uuid>` is 255 bytes, and refused one byte past it naming
     /// the pattern, its length and the limit, the same pattern reaching one instance still served.
     /// Planted break: the instance's own queue left unchecked, refused at the broker instead.
@@ -1913,7 +1913,7 @@ mod tests {
         (named.what, named.name.len(), named.limit)
     }
 
-    /// Q30-8: a client frame whose name AMQP cannot carry is refused as `NameTooLong`, which
+    /// A client frame whose name AMQP cannot carry is refused as `NameTooLong`, which
     /// `RpcClient` answers `BadRequest` with `name_too_long`: an event's pattern past 241 bytes,
     /// where its exchange's name passes 255, a request's or a stream's past 255, and a header name
     /// past 255, each served one byte shorter. Planted break: the refusals written as plain
@@ -1938,7 +1938,7 @@ mod tests {
         assert_eq!(too_long_of(header), ("header name", 256, 255), "the refusal of a 256-byte header name");
     }
 
-    /// Q30-7: the link refuses the subscriptions `Server::prepare` hands it with the refusal
+    /// The link refuses the subscriptions `Server::prepare` hands it with the refusal
     /// `listen` would make, so the server reports it as `Configure` before any server binds, and
     /// accepts the ones `listen` serves. Planted break: `subscribable` left at its default.
     #[test]
@@ -1952,7 +1952,7 @@ mod tests {
         assert_eq!(refused.to_string(), declared(&unusable).err().expect("`listen` refuses them").to_string(), "the refusal differs from `listen`'s");
     }
 
-    /// Q21-P6: a client connect that panics fails the call waiting on it `Unavailable` holding the
+    /// A client connect that panics fails the call waiting on it `Unavailable` holding the
     /// panic, so `ulo::is_panic` is true of the call's error, its message redacted. A panicking
     /// future stands in for `open_client` through `Connecting::start`, held at a gate until the
     /// call has joined the connect. Planted break: the panic answered as a plain error.
@@ -2022,7 +2022,7 @@ mod tests {
         }
     }
 
-    /// F522 (Q22-P8): a server's `close` publishes the answers queued before it, then closes the
+    /// A server's `close` publishes the answers queued before it, then closes the
     /// connection, from a task its own future does not hold, ending at `CUT_GRACE` on the app's
     /// clock. Each test builds a server side on a connection to a broker in a container, holds a
     /// call whose reply queue a caller consumes on a connection of its own, and stops the writer
@@ -2348,7 +2348,7 @@ mod tests {
         }
     }
 
-    /// F523: `close` closes every client side's connection, whichever `connect` built it and
+    /// `close` closes every client side's connection, whichever `connect` built it and
     /// whenever `close` runs on another thread. Each test connects through the link to a broker in
     /// a container and reads a side's connection as closed when its reply stream ends, or when the
     /// broker's `rabbitmqctl list_connections` no longer lists it: a reply stream also ends when

@@ -251,7 +251,7 @@ async fn after_init_runs_once_per_gateway_from_the_hand_off() {
 }
 
 /// Two HTTP servers, a public port and an admin port, share the one hand-off and each calls its
-/// `bound`; the gateway's `AfterInit` still runs once (F450).
+/// `bound`; the gateway's `AfterInit` still runs once.
 #[tokio::test]
 async fn after_init_runs_once_with_two_http_servers_sharing_the_hand_off() {
     let inits = Inits(Record::new());

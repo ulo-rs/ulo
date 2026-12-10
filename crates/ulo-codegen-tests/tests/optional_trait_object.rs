@@ -1,6 +1,6 @@
 //! `Option<Dep<dyn Trait>>` as an `#[injectable]` field and as a constructor parameter, with
-//! `dyn Trait` and `dyn Trait + Send + Sync` alike (core DESIGN section 3.2: `Option<S>` is an
-//! injection point for any `FromContainer` type `S`).
+//! `dyn Trait` and `dyn Trait + Send + Sync` alike: `Option<S>` is an injection point for any
+//! `FromContainer` type `S`.
 
 use ulo::{App, Connected, Dep, Module, ModuleDef, ModuleIdentity, Signal, injectable};
 

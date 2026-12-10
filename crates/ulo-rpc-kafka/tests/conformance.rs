@@ -195,7 +195,7 @@ const FROZEN: Duration = Duration::from_secs(3);
 /// The ticks of a 50 ms timer that one second of a free runtime thread allows, at the least.
 const FREE_TICKS: u64 = 20;
 
-/// F370: the server's `close` commits the group's stored offsets synchronously, which blocks the
+/// The server's `close` commits the group's stored offsets synchronously, which blocks the
 /// calling thread until the broker answers, or until librdkafka's request timeout once it cannot.
 /// With an offset stored and the broker's container paused, `close` is polled on a current-thread
 /// runtime beside a task ticking every 50 ms: the commit runs on a thread of its own, so the task
@@ -281,7 +281,7 @@ async fn released(relay: &Relay, what: &str) {
     }
 }
 
-/// F428: a server's link dropped without `close`, as it is when its app drops before the close
+/// A server's link dropped without `close`, as it is when its app drops before the close
 /// step, closes its connections: the tasks reading its two consumers hold its side, and a spawned
 /// task runs on with no handle, its consumers still members of their groups. The server's link
 /// reaches the broker through the relay its listener advertises, which counts the connections the
@@ -306,7 +306,7 @@ async fn a_server_link_dropped_without_close_closes_its_connections() {
     let _ = app.close(Signal::new("conformance")).await;
 }
 
-/// F428: a client's link dropped without `close`, with the outbound it answered, as a dropped
+/// A client's link dropped without `close`, with the outbound it answered, as a dropped
 /// `RpcClient` whose spawned close never ran drops them, closes its connections: the reply router
 /// holds the reply consumer and ends only at `close` or on a reply it cannot hand over.
 #[tokio::test(flavor = "multi_thread")]
@@ -321,7 +321,7 @@ async fn a_client_link_dropped_without_close_closes_its_connections() {
     released(&broker.client, "the client's link dropped without `close`").await;
 }
 
-/// F625: a client frame on a pattern Kafka names no topic is refused before it is produced, so the
+/// A client frame on a pattern Kafka names no topic is refused before it is produced, so the
 /// broker's `InvalidTopic`, which the client answers as a retryable `Unavailable`, is never
 /// reached: `NameInvalid` for `/` and `:`, `NameTooLong` past 249 bytes, each frame alone, the
 /// connection carrying the next. `RpcClient` answers them `BadRequest`. Planted break: the check
@@ -344,7 +344,7 @@ async fn a_client_frame_on_a_pattern_kafka_names_no_topic_is_refused_bad_request
     client.emit("orders.created", &()).await.expect("an event on a topic's name is produced on the same connection");
 }
 
-/// F429: a server's link dropped holding a call whose delivery nobody answers closes its
+/// A server's link dropped holding a call whose delivery nobody answers closes its
 /// connections, undrained and drained. A held call's reply path holds the writer's queue and the
 /// table the call is held in, and the table holds the path; the writer holds the producer. The
 /// side's drop clears the table, and the drain's watcher, which waits on the table, holds the side
@@ -409,7 +409,7 @@ async fn a_server_link_dropped_holding_a_call_closes_its_connections() {
 /// 13.6 ms with every producer dropped elsewhere.
 const DROP_STALL: Duration = Duration::from_millis(25);
 
-/// F430: a link's producer is dropped on a thread of its own, at the server's `close`, when a
+/// A link's producer is dropped on a thread of its own, at the server's `close`, when a
 /// server's link drops without it, and when a client's link drops without it. A producer's drop
 /// joins its polling thread and flushes, which on the thread polling every task stalls each of
 /// them. On one thread beside a ticker sleeping a tenth of [`DROP_STALL`] between ticks, a server
@@ -530,7 +530,7 @@ fn closing_and_dropping_links_does_not_stall_the_thread() {
 
 mod tasks;
 
-/// Q22-P10: a panic in each of the server's tasks, the request lane, the control lane, the writer
+/// A panic in each of the server's tasks, the request lane, the control lane, the writer
 /// and the partition watcher, ends the server as a transport failure naming the link and the
 /// task, the panic redacted.
 #[tokio::test]
@@ -542,7 +542,7 @@ async fn a_panicking_server_task_is_a_panicked_failure_the_core_recognises() {
     }
 }
 
-/// Q22-P10: a panic in each of the client's tasks, its reply router and its writer, fails the
+/// A panic in each of the client's tasks, its reply router and its writer, fails the
 /// call waiting on it holding the panic.
 #[tokio::test]
 async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_panic() {
@@ -553,7 +553,7 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
     }
 }
 
-/// F585: the link's lanes, writers and reply routers end with their owner, closed or dropped.
+/// The link's lanes, writers and reply routers end with their owner, closed or dropped.
 #[tokio::test]
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = KraftBroker::start().await;

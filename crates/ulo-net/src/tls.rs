@@ -16,6 +16,25 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 /// `prepare`, so an unreadable file, a bad certificate or a key that does not match it fails
 /// startup as `StartupError::Configure` beside every other configuration error, never inside the
 /// serve loop. ALPN is set per transport at load: `h2` and `http/1.1` for HTTP, `h2` for gRPC.
+///
+/// The PEM constructors build a configuration with rustls's `ring` provider, whatever provider the
+/// process installed as rustls's default, TLS 1.2 and 1.3, and no client authentication;
+/// [`from_config`](Self::from_config) covers anything else, another provider included.
+///
+/// ```
+/// use ulo_net::Tls;
+///
+/// // Nothing is read here.
+/// let tls = Tls::from_pem_files("certs/server.pem", "certs/server.key");
+/// # let _ = tls;
+///
+/// // A transport loads it in its `prepare`.
+/// # let cert = ulo_test_certs::localhost();
+/// let tls = Tls::from_pem(cert.cert_pem(), cert.key_pem());
+/// let config = tls.load(&[b"h2", b"http/1.1"])?;
+/// assert_eq!(config.alpn_protocols, [b"h2".to_vec(), b"http/1.1".to_vec()]);
+/// # Ok::<(), ulo_net::TlsError>(())
+/// ```
 #[derive(Clone)]
 pub struct Tls {
     source: Source,
@@ -29,12 +48,13 @@ enum Source {
 }
 
 impl Tls {
-    /// PEM files: the certificate chain, leaf first, and its private key.
+    /// PEM files: the certificate chain, leaf first, and its private key (PKCS#8, PKCS#1 or SEC1).
+    /// The files are read at [`load`](Self::load), in the server's `prepare`, not here.
     pub fn from_pem_files(cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> Tls {
         Tls { source: Source::PemFiles { cert: cert.into(), key: key.into() } }
     }
 
-    /// PEM bytes already in memory.
+    /// PEM bytes already in memory, laid out as [`from_pem_files`](Self::from_pem_files) reads them.
     pub fn from_pem(cert: impl Into<Vec<u8>>, key: impl Into<Vec<u8>>) -> Tls {
         Tls { source: Source::Pem { cert: cert.into(), key: key.into() } }
     }
@@ -73,6 +93,18 @@ impl Tls {
     /// made by [`from_config`](Self::from_config) it reconciles the given configuration's ALPN
     /// with `alpn` by that constructor's rule instead. The server's runtime crate builds its
     /// acceptor from the result.
+    ///
+    /// Each call reads the files again. An application does not call it; a server does.
+    ///
+    /// # Errors
+    ///
+    /// - [`TlsError::Read`]: a file cannot be read.
+    /// - [`TlsError::Certificate`]: no `CERTIFICATE` section, or one that does not parse.
+    /// - [`TlsError::PrivateKey`]: no key, a key that does not parse or is not RSA, ECDSA or
+    ///   EdDSA, or a key that is not the certificate's.
+    /// - [`TlsError::Alpn`]: a [`from_config`](Self::from_config) configuration that names an
+    ///   application protocol and lacks one in `alpn`.
+    /// - [`TlsError::Rustls`]: rustls refused the configuration for another reason.
     pub fn load(&self, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, TlsError> {
         if let Source::Config(given) = &self.source {
             return reconcile_alpn(given, alpn);
@@ -186,7 +218,12 @@ pub enum CertificateCause {
     NoneFound,
     /// The `index`th section, counting from 0, did not parse.
     #[non_exhaustive]
-    Unparseable { index: usize, reason: String },
+    Unparseable {
+        /// The section's position, from 0.
+        index: usize,
+        /// The PEM parser's message.
+        reason: String,
+    },
 }
 
 impl fmt::Display for CertificateCause {
@@ -206,7 +243,10 @@ pub enum KeyCause {
     NoneFound,
     /// The key section did not parse.
     #[non_exhaustive]
-    Unparseable { reason: String },
+    Unparseable {
+        /// The PEM parser's message.
+        reason: String,
+    },
     /// The section parses as PEM and holds bytes that are no RSA, ECDSA or EdDSA private key the
     /// TLS backend supports.
     Unrecognised,
@@ -231,20 +271,40 @@ impl fmt::Display for KeyCause {
 pub enum TlsError {
     /// A certificate or key file could not be read; `source.kind()` says why.
     #[non_exhaustive]
-    Read { path: PathBuf, source: io::Error },
-    /// The certificate PEM holds no certificate, or one that does not parse. `path` is the file it
-    /// was read from, `None` for PEM given in memory.
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// The read's error.
+        source: io::Error,
+    },
+    /// The certificate PEM holds no certificate, or one that does not parse.
     #[non_exhaustive]
-    Certificate { path: Option<PathBuf>, cause: CertificateCause },
+    Certificate {
+        /// The file it was read from, `None` for PEM given in memory.
+        path: Option<PathBuf>,
+        /// What is wrong with it.
+        cause: CertificateCause,
+    },
     /// The key PEM holds no private key, one that does not parse or is not a supported key, or one
     /// that is not the certificate's.
     #[non_exhaustive]
-    PrivateKey { path: Option<PathBuf>, cause: KeyCause },
+    PrivateKey {
+        /// The file it was read from, `None` for PEM given in memory.
+        path: Option<PathBuf>,
+        /// What is wrong with it.
+        cause: KeyCause,
+    },
     /// A configuration given to [`Tls::from_config`] names an application protocol and omits one
-    /// the transport needs. `required` is what the transport needs, `given` what the configuration
-    /// names and `missing` the part of `required` it lacks.
+    /// the transport needs. Each protocol is its bytes as text, lossily.
     #[non_exhaustive]
-    Alpn { required: Vec<String>, given: Vec<String>, missing: Vec<String> },
+    Alpn {
+        /// What the transport needs.
+        required: Vec<String>,
+        /// What the configuration names.
+        given: Vec<String>,
+        /// The part of `required` it lacks.
+        missing: Vec<String>,
+    },
     /// rustls refused the configuration for another reason.
     Rustls(rustls::Error),
 }

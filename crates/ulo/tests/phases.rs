@@ -1,10 +1,10 @@
-//! Startup phases and what each shutdown phase allows (section 9.4, 9.5).
+//! Startup phases and what each shutdown phase allows.
 //!
-//! Capabilities pinned: 43 (build and connect outbound dependencies, then bind sockets, then
-//! serve: nothing is prepared or bound before `listen`, and `AppHandle::phase` walks Running,
-//! Stopping, Draining, Destroying, Closed as the shutdown sequence runs) and the runtime rows of
-//! section 3 for the phase table: new executions, singleton lookups and `load` in each phase, and
-//! `open_terminal` allowed during the drain only.
+//! Pinned here: the app builds and connects outbound dependencies, then binds sockets, then serves;
+//! nothing is prepared or bound before `listen`; `AppHandle::phase` walks Running, Stopping,
+//! Draining, Destroying, Closed as the shutdown sequence runs; new executions, singleton lookups
+//! and `load` are each allowed or refused by phase; and `open_terminal` is allowed during the drain
+//! only.
 //!
 //! The observations are made from where each phase can be seen: a before-shutdown hook (Stopping),
 //! a server's `drain` (Draining), a module's destroy and shutdown hooks (Destroying), and after

@@ -20,20 +20,28 @@ use hyper::rt::{Read, ReadBuf, ReadBufCursor, Write};
 /// initialized memory and hyper hands out uninitialized memory, so each read zeroes the part of
 /// hyper's buffer it offers first. Around hyper's own I/O, an upgraded connection, it implements
 /// `futures-io`'s `AsyncRead` and `AsyncWrite`, which need no zeroing.
+///
+/// # Panics
+///
+/// A hyper read panics when the `futures-io` reader reports more bytes than the slice it was
+/// offered, which a correct reader never does.
 #[derive(Debug)]
 pub struct FuturesIo<T> {
     inner: T,
 }
 
 impl<T> FuturesIo<T> {
+    /// Wraps `inner`, a `futures-io` stream or hyper's I/O.
     pub fn new(inner: T) -> FuturesIo<T> {
         FuturesIo { inner }
     }
 
+    /// The wrapped stream.
     pub fn get_ref(&self) -> &T {
         &self.inner
     }
 
+    /// The wrapped stream, unwrapped.
     pub fn into_inner(self) -> T {
         self.inner
     }
@@ -191,7 +199,7 @@ mod tests {
         assert!(arrived == data, "the bytes hyper read differ from the stream's");
     }
 
-    /// A read into a buffer hyper has partly filled lands after what is there and leaves it as it
+    /// A read into a buffer hyper has partly filled goes after what is there and leaves it as it
     /// was; a pending poll fills nothing.
     #[test]
     fn a_read_lands_after_what_hyper_s_buffer_holds() {

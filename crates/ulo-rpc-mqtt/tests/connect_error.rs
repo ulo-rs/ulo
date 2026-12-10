@@ -1,4 +1,4 @@
-//! Q34-52: a client's connect that fails says so once. `RpcClient` names the link and the failed
+//! A client's connect that fails says so once. `RpcClient` names the link and the failed
 //! connect around the link's error, so the link hands over rumqttc's own. Planted break: the link
 //! wrapping rumqttc's error in "the MQTT link could not connect", which reads twice.
 

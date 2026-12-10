@@ -1,10 +1,10 @@
-//! Section 10.1 step 4, dependency cycles: a DFS over the resolved edges, the full path printed
-//! with the module of each step.
+//! The cycle pass of `wire()`, a DFS over the resolved edges, which prints the full path with the
+//! module of each step.
 //!
-//! Capabilities pinned: 44 (a cycle is reported by `wire()`, printing its full path), 45 (a
-//! typed entry, not a stack overflow or a hang). An `Option<Dep<_>>` edge to a bound key and a
-//! contribution reading `Many` of its own key are cycles too (tenth response D2): a construction
-//! reads what is bound whether or not the read may come back empty.
+//! Pinned here: a dependency cycle is reported by `wire()` as a typed entry, not a stack overflow
+//! or a hang. An `Option<Dep<_>>` edge to a bound key and a contribution reading `Many` of its own
+//! key are cycles too: a construction reads what is bound whether or not the read may come back
+//! empty.
 
 #[macro_use]
 mod common;
@@ -70,7 +70,7 @@ fn a_dependency_cycle_prints_its_full_path() {
         );
     }
     assert_eq!(errors.len(), 1, "{errors}");
-    // The report writes the path as `X -> Y -> Z -> X` (section 10.1 step 4).
+    // The report writes the path as `X -> Y -> Z -> X`.
     let report = errors.to_string();
     assert!(report.contains("dependency cycle: ") && report.matches(" → ").count() == 3, "{report}");
 }

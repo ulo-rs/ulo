@@ -28,7 +28,7 @@ fn shape_refused(call: &str, outcome: Option<RpcError>) {
     assert_eq!((error.kind(), error.reason()), (ErrorKind::Unimplemented, Some("shape_unsupported")), "`{call}`: {error:?}");
 }
 
-/// A server stream, in order, ending with `end`.
+/// A server stream yields its items in order and ends cleanly.
 pub async fn server_stream<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     if !streams(&fixture.capabilities()) {
@@ -43,7 +43,7 @@ pub async fn server_stream<B: Broker>() {
     fixture.stop().await;
 }
 
-/// A client stream, answered by one reply.
+/// A client stream answered by one reply: the sum of the items sent.
 pub async fn client_stream<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     if !streams(&fixture.capabilities()) {
@@ -79,7 +79,7 @@ pub async fn client_stream_in_order<B: Broker>() {
     fixture.stop().await;
 }
 
-/// A bidirectional stream.
+/// A bidirectional stream answers each item it reads with one of its own, in order.
 pub async fn bidi_stream<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     if !streams(&fixture.capabilities()) {

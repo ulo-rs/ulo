@@ -1,6 +1,6 @@
 //! An embedding dropped without `close`, with the host's server future installed through
 //! `Handle::host` and never taken by `serve`, lets go of that future at the app's drop: no task is
-//! left on the runtime, and the app's singletons drop with the last handle (F433).
+//! left on the runtime, and the app's singletons drop with the last handle.
 //!
 //! rocket binds its listener when `launch` is first polled, so an ignited rocket installed and
 //! never served holds no socket: the test reads the singletons and the runtime's tasks.

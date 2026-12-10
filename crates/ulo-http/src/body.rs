@@ -25,10 +25,12 @@ pub struct HttpBody {
 pub type Body = HttpBody;
 
 impl HttpBody {
+    /// A body with no bytes, which ends at once.
     pub fn empty() -> Self {
         HttpBody::new(http_body_util::Empty::<Bytes>::new())
     }
 
+    /// A body holding `bytes` in one frame, its length known.
     pub fn from_bytes(bytes: impl Into<Bytes>) -> Self {
         HttpBody::new(http_body_util::Full::new(bytes.into()))
     }

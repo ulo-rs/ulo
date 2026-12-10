@@ -6,6 +6,9 @@
 //! `extern crate` alias below provides. The attributes also compile under the re-exporting
 //! crate's own name, `#[ulo_reexport_renamed::controller]`, and as its `service!` macro writes
 //! them.
+//!
+//! The check is a crate of its own, never published, because what it varies is the manifest: a
+//! test inside a crate that lists `ulo` cannot show the attributes compile without it.
 
 extern crate ulo_reexport_renamed as ulo;
 

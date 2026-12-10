@@ -1,4 +1,4 @@
-//! Scenarios: errors.
+//! Errors a handler returns, reshaped or answered by the app's error handlers.
 
 use crate::app::SPARE;
 use crate::wire::{Exchange, same_as_reference, start};

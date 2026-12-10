@@ -1,9 +1,9 @@
-//! Section 10.1 step 3, visibility: every injection point is resolved against its module's table.
+//! The visibility pass of `wire()`: every injection point is resolved against its module's table.
 //!
-//! Capabilities pinned: 29 (an unexported binding is invisible outside its module: `Missing`), 30
-//! (a global's exports reach every module), 44 (reported by `wire()`, every one of them), 35
-//! (module names in the entries). The `+ Send + Sync` spelling hint and the builder hints are text
-//! the design fixes, asserted as text.
+//! Pinned here: an unexported binding is invisible outside its module (`Missing`); a global's
+//! exports reach every module; every violation is reported by `wire()`, with the module names in
+//! the entries. The `+ Send + Sync` spelling hint and the builder hints are fixed wording, asserted
+//! as text.
 
 #[macro_use]
 mod common;

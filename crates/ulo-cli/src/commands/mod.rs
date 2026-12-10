@@ -1,3 +1,7 @@
+//! One module per subcommand, each with the `clap` arguments it parses and the `execute` function
+//! `main` calls, and what `new` and `generate` share: filling a template's slots and the list of
+//! Rust keywords a name may not equal.
+
 #[cfg(feature = "dev")]
 pub mod dev;
 #[cfg(feature = "dev")]

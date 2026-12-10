@@ -1,4 +1,11 @@
+#![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
+//!
+//! ## The crate's items
+//!
+//! A runtime crate implements [`Harness`] in its `tests/conformance.rs`, answers a [`Stoppable`]
+//! from it where its runtime can shut down, and hands the harness to [`runtime_suite!`]. The
+//! scenarios are the functions of [`cases`].
 
 use std::future::Future;
 
@@ -7,7 +14,12 @@ use ulo::{BoxError, BoxFuture, Runtime, Timer};
 pub mod cases;
 
 /// One runtime as the suite drives it.
+///
+/// A runtime crate implements it once, on a unit type in its own tests, and hands the type to
+/// [`runtime_suite!`]. Each stamped test calls [`block_on`](Self::block_on) once, and the methods
+/// below it inside the future that runs; the README's first run implements it over smol.
 pub trait Harness {
+    /// The runtime under test, the value the scenarios spawn tasks and time through.
     type Runtime: Runtime;
 
     /// A runtime value; each scenario takes its own, built inside the future `block_on` runs, so
@@ -35,6 +47,7 @@ pub trait Harness {
 
 /// A running runtime and what shuts it down, as [`Harness::stoppable`] answers them.
 pub struct Stoppable<R> {
+    /// The runtime the scenarios shut down: running when the harness answers it.
     pub runtime: R,
     /// The runtime crate's other clocks on that same runtime, each by the name a failure reports
     /// it under, held to `runtime`'s rule: they time while it runs and refuse once it has shut
@@ -91,6 +104,38 @@ pub type Run = Box<dyn Fn(BoxFuture<'static, ()>) -> BoxFuture<'static, Result<(
 ///
 /// The shut-down scenario run on a harness whose `stoppable` answers `None` fails rather than
 /// passing, so a runtime leaving out the declaration fails too.
+///
+/// Written once, at item level, in a test target. Each stamped test runs its scenario through
+/// [`Harness::block_on`]. Beside the tests the macro defines items named
+/// `__ulo_runtime_conformance_*`, so a second invocation in the same module fails to compile.
+///
+/// The tests it stamps, each named on the left, and the scenario each runs; a `not_applicable`
+/// declaration names the test:
+///
+/// | Test | Scenario |
+/// | --- | --- |
+/// | `a_returned_future_is_finished` | [`task::finished`](cases::task::finished) |
+/// | `a_dropped_handle_detaches` | [`task::detached`](cases::task::detached) |
+/// | `abort_is_aborted_once_the_future_is_dropped` | [`task::aborted`](cases::task::aborted) |
+/// | `a_panic_is_panicked_and_goes_no_further` | [`task::panicked`](cases::task::panicked) |
+/// | `an_end_is_kept_and_abort_after_it_changes_nothing` | [`task::end_kept`](cases::task::end_kept) |
+/// | `a_panic_while_an_aborted_future_drops_is_aborted_and_logged` | [`task::panic_while_aborted`](cases::task::panic_while_aborted) |
+/// | `spawn_with_answers_the_value` | [`value::answered`](cases::value::answered) |
+/// | `spawn_with_answers_finished_once_the_value_is_taken` | [`value::taken`](cases::value::taken) |
+/// | `spawn_with_answers_an_abort` | [`value::aborted`](cases::value::aborted) |
+/// | `spawn_with_answers_a_panic` | [`value::panicked`](cases::value::panicked) |
+/// | `abort_all_aborts_every_task` | [`set::abort_all`](cases::set::abort_all) |
+/// | `join_all_returns_once_every_task_has_ended` | [`set::join_all`](cases::set::join_all) |
+/// | `a_dropped_set_aborts_its_tasks` | [`set::dropped`](cases::set::dropped) |
+/// | `blocking_work_runs_beside_the_runtime_s_tasks` | [`blocking::beside_tasks`](cases::blocking::beside_tasks) |
+/// | `tasks_are_polled_on_no_more_threads_than_the_harness_s_workers` | [`blocking::polled_within_workers`](cases::blocking::polled_within_workers) |
+/// | `blocking_work_runs_off_the_caller_s_thread_and_answers_its_value` | [`blocking::answered`](cases::blocking::answered) |
+/// | `blocking_work_that_panics_is_panicked_and_goes_no_further` | [`blocking::panicked`](cases::blocking::panicked) |
+/// | `the_app_binds_the_runtime_as_one_object` | [`app::one_object`](cases::app::one_object) |
+/// | `a_task_spawned_through_the_app_redacts_its_secrets` | [`app::redacted`](cases::app::redacted) |
+/// | `a_running_runtime_refuses_neither_spawning_nor_timing` | [`refusal::running`](cases::refusal::running) |
+/// | `a_shut_down_runtime_refuses_spawning_and_timing_without_panicking` | [`refusal::shut_down`](cases::refusal::shut_down) |
+/// | `run_on_a_shut_down_runtime_answers_runtime_shut_down` | [`refusal::run_refused`](cases::refusal::run_refused) |
 #[macro_export]
 macro_rules! runtime_suite {
     ($harness:ty $(,)?) => {

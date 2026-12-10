@@ -1,4 +1,4 @@
-//! The handshake's `Origin` check (RFC 6455 §10.2, transports DESIGN §4.1): a browser sends
+//! The handshake's `Origin` check (RFC 6455 §10.2): a browser sends
 //! `Origin` on every WebSocket handshake and no CORS preflight before it, so the server decides
 //! which pages may open a socket, refusing the rest with 403 before the upgrade.
 
@@ -9,10 +9,13 @@ use ulo_transport::ErrorKind;
 
 use crate::connection::Refusal;
 
-/// The pages a gateway's handshake admits, read from the `Origin` header a browser sends. A
-/// handshake without `Origin` is admitted under every setting, since a client outside a browser
-/// usually sends none and a browser always sends one. A refused handshake answers 403 before the
-/// upgrade, its body naming `origins([..])`.
+/// The pages a gateway's handshake admits, read from the `Origin` header a browser sends, set
+/// with [`WsModule::origins`](crate::WsModule::origins) or a standalone server's `origins`.
+///
+/// A handshake without `Origin` is admitted under every setting, since a client outside a browser
+/// usually sends none and a browser always sends one. A handshake carrying two `Origin` fields is
+/// refused under `SameOrigin` and `List`. A refused handshake answers 403 before the upgrade, its
+/// body naming `origins([..])`.
 ///
 /// - [`SameOrigin`](Origins::SameOrigin), the default: the `Origin`'s host and port equal the
 ///   request's `Host`, as below.
@@ -65,9 +68,12 @@ use crate::connection::Refusal;
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Origins {
+    /// The default: a page on the server's own host and port.
     #[default]
     SameOrigin,
+    /// The listed origins, each `http://host` or `https://host` with an optional `:port`.
     List(Vec<String>),
+    /// Every page, `null` included.
     Any,
 }
 

@@ -1,8 +1,8 @@
-//! Section 10.1 as a whole: `wire()` runs six steps, collects every error and stops at none,
-//! reports them in step order, and builds nothing.
+//! `wire()` as a whole: it runs six passes, collects every error and stops at none, reports them in
+//! pass order, and builds nothing.
 //!
-//! Capabilities pinned: 44 (every wiring error before any instance is built or any connection
-//! opened, all of them in one pass), 45 (a typed error, no panic). The per-variant tests live in
+//! Pinned here: every wiring error is reported before any instance is built or any connection
+//! opened, all of them in one report, as typed errors and not panics. The per-variant tests live in
 //! the `wiring_*.rs` files; this file pins what they cannot, that the variants arrive together.
 
 #[macro_use]

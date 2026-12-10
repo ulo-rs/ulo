@@ -1,8 +1,7 @@
-//! An RPC payload that does not decode names what did not fit and never the value the caller sent
-//! (core DESIGN decision 74), on the JSON and CBOR codecs: the error frame's message, `Display`,
-//! `Debug` and `{:#?}` of the `ExtractError`, `Debug` of the `CallError` holding it, and the `warn`
-//! line an event's failure writes. The link is scripted, so a payload reaches the server as
-//! written.
+//! An RPC payload that does not decode names what did not fit and never the value the caller sent,
+//! on the JSON and CBOR codecs: the error frame's message, `Display`, `Debug` and `{:#?}` of the
+//! `ExtractError`, `Debug` of the `CallError` holding it, and the `warn` line an event's failure
+//! writes. The link is scripted, so a payload reaches the server as written.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

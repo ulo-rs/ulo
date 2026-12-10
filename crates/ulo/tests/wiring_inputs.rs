@@ -1,10 +1,6 @@
-//! Execution inputs (section 6.4): a non-optional input read on a path from a handler whose
-//! transport does not seed it (`InputNotSeeded`, step 5) and an input with a second source
-//! (`InputConflict`, step 2).
-//!
-//! Capabilities pinned: 12 (the per-execution-data site, its wiring half), 13 (an optional input
-//! read is not refused), 44. The wiring rows of section 2 for `InputNotSeeded` and
-//! `InputConflict`.
+//! Execution inputs at wiring: a non-optional input read on a path from a handler whose transport
+//! does not seed it is refused (`InputNotSeeded`), as is an input with a second source
+//! (`InputConflict`). An optional input read is not refused.
 
 #[macro_use]
 mod common;

@@ -2,7 +2,7 @@
 //!
 //! A marker is read by its last segment, so `#[guards]`, `#[ulo::guards]` and `#[wrong::guards]`
 //! are all recognised as the marker `guards`. Its qualifier is then checked: the marker is written
-//! bare or under `ulo`, the crate every generated path names (`::ulo`, DESIGN decision 27), with
+//! bare or under `ulo`, the crate every generated path names (`::ulo`), with
 //! or without a leading `::`. Any other qualifier is a compile error at the attribute, since a
 //! macro cannot resolve a path and a crate depending on `ulo` under another name aliases it,
 //! `extern crate framework as ulo;`, for the expansion to compile at all.

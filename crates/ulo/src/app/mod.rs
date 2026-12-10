@@ -1,10 +1,13 @@
 //! The application: the graph plus the singleton store, moving through typestates
-//! `Wired` → `Connected` → `Bound` → serving → closed (§2, §9.4).
+//! [`Wired`] → [`Connected`] → [`Bound`] → serving → closed.
 //!
-//! From `Connected` on it hands out an [`AppHandle`], a `Clone + Send + Sync` view of the shared
-//! state that outlives `serve`. The application value is `Send`.
+//! Start from [`App::builder`], which answers an [`AppBuilder`] for the clock, the runtime and
+//! the timing knobs. From `Connected` on the app hands out an [`AppHandle`], a
+//! `Clone + Send + Sync` view of the shared state that outlives `serve`, and reports its
+//! [`Phase`]. The application value is `Send`.
 //!
 //! [`Bound`] here is the typestate after `listen()`; the timeout enum is [`crate::Bound`].
+//! `ulo_runtime_tokio::run` performs the whole chain for an application that sets no knob.
 
 pub(crate) mod handle;
 pub(crate) mod load;
@@ -50,19 +53,71 @@ use crate::type_name::TypeName;
 pub use handle::{AppHandle, Phase};
 
 /// Wired: the graph is built and every wiring error has been reported. Nothing is built yet.
+/// [`App::connect`] moves on; [`App::handlers`] reads the routes without building anything.
 pub enum Wired {}
 
-/// Connected: singletons built, readiness checks passed, init and bootstrap hooks run.
+/// Connected: singletons built, readiness checks passed, init and bootstrap hooks run. The app
+/// answers lookups and runs standalone executions here; [`App::bind`] queues a transport and
+/// [`App::listen`] binds them.
 pub enum Connected {}
 
-/// Bound: every transport holds its sockets. `serve` consumes this state.
+/// Bound: every transport holds its sockets. [`App::serve`] consumes this state.
 pub enum Bound {}
 
-/// An application in typestate `S`.
+/// A ulo application, in typestate `S`.
+///
+/// Each phase is a method that consumes the app and answers it in the next state, so a phase is
+/// never skipped or run twice:
+///
+/// | State | Reached by | Then |
+/// |---|---|---|
+/// | [`Wired`] | [`AppBuilder::wire`]: the graph validated, nothing built | [`connect`](App::connect) |
+/// | [`Connected`] | [`connect`](App::connect): singletons built, init hooks run | [`get`](App::get), [`execute`](App::execute), [`bind`](App::bind), [`listen`](App::listen), [`close`](App::close) |
+/// | [`Bound`] | [`listen`](App::listen): every queued transport bound | [`addresses`](App::addresses), [`serve`](App::serve) |
+///
+/// ```no_run
+/// use std::time::Duration;
+/// use ulo::{App, controller, handlers, module};
+/// use ulo_http_hyper::Server;
+/// use ulo_runtime_tokio::{Tokio, shutdown_signal};
+///
+/// #[controller]
+/// pub struct HelloController;
+///
+/// #[handlers]
+/// impl HelloController {
+///     #[ulo_http::get("/")]
+///     fn hello(&self) -> &'static str {
+///         "Hello, ulo!"
+///     }
+/// }
+///
+/// #[module(controllers = [HelloController])]
+/// pub struct AppModule;
+///
+/// #[tokio::main]
+/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let app = App::builder(AppModule)
+///         .runtime(Tokio::current())
+///         .drain_timeout(Duration::from_secs(5))
+///         .wire()?
+///         .connect()
+///         .await?
+///         .bind(Server::new("127.0.0.1:3000"))
+///         .listen()
+///         .await?;
+///     println!("listening on {:?}", app.addresses());
+///     let outcome = app.serve(shutdown_signal()).await?;
+///     println!("stopped by {}", outcome.signal);
+///     Ok(())
+/// }
+/// ```
+///
+/// # Dropping
 ///
 /// Keep the `App`, or the future serving it, alive for as long as the app serves: an
 /// [`AppHandle`] is a view, not an owner. The `App` value's drop is the end of the app, whatever
-/// handles are kept; what that drop does is below.
+/// handles are kept.
 ///
 /// Dropping it lets go of the bound transports' servers, as the end of the shutdown's close step
 /// does. For an app that never reaches that step the drop is where they are released: one bound
@@ -104,8 +159,12 @@ pub struct App<S = Wired> {
 }
 
 /// Configures an app before `wire()`: the root module, the `Timer` or the `Runtime` that carries
-/// one, and the four timing knobs. Every knob is timed by the `Timer`; set on a builder with none,
-/// each is a wiring error.
+/// one, the four timing knobs, the trace mode and the transports left unserved. Made by
+/// [`App::builder`]; every method takes and returns it by value.
+///
+/// Every timing knob is timed by the `Timer`; set on a builder with none, each is refused by
+/// `wire()` as `WiringError::KnobWithoutTimer`. An app with no `Runtime` can wire, connect and run
+/// standalone executions, and is refused at `listen()` once it binds a transport.
 pub struct AppBuilder {
     pub(crate) root: Box<dyn Module>,
     pub(crate) config: AppConfig,
@@ -209,6 +268,9 @@ impl Drop for Owner {
 }
 
 impl App {
+    /// The builder for an app whose root module is `root`: the module whose imports, providers
+    /// and controllers make up the application, and whose visibility a lookup naming no module
+    /// uses. Every knob starts unset; [`AppBuilder::wire`] builds the graph.
     pub fn builder(root: impl Module) -> AppBuilder {
         AppBuilder { root: Box::new(root), config: AppConfig::default(), plan: None }
     }
@@ -259,20 +321,30 @@ impl AppBuilder {
         self
     }
 
-    /// In-flight executions at shutdown; ten seconds unset.
+    /// How long the shutdown waits for in-flight executions to end on their own, from the moment
+    /// the transports stop accepting; ten seconds unset, and zero on an app with no `Timer`, which
+    /// cannot take this knob. Those still alive when it ends are
+    /// cancelled, and those whose answer was not committed are counted in `Shutdown::abandoned`.
+    /// Zero cancels them at once. An earlier
+    /// [`shutdown_timeout`](Self::shutdown_timeout) expiry ends the drain too.
     pub fn drain_timeout(mut self, d: Duration) -> Self {
         self.config.drain_timeout = Some(d);
         self
     }
 
-    /// The whole close sequence, from the trigger; unset by default. Set it a few seconds under
-    /// the orchestrator's grace period.
+    /// The cap on the whole close sequence, counted from the trigger; unset by default, which
+    /// leaves each step to its own bounds. Set it a few seconds under the orchestrator's grace
+    /// period. When it expires, a hook mid-run is dropped as `TimedOut { limit: ShutdownCap }`,
+    /// hooks not yet started are `Skipped`, an open drain ends, and each transport's `close` gets
+    /// one poll. It also caps the destroy hooks a failed `connect` runs. Zero is accepted.
     pub fn shutdown_timeout(mut self, d: Duration) -> Self {
         self.config.shutdown_timeout = Some(d);
         self
     }
 
-    /// The `Default` every hook starts with; ten seconds unset. Zero is refused by `wire()` as
+    /// The bound a hook left at [`Bound::Default`](crate::Bound::Default) runs under; ten seconds
+    /// unset. Also bounds each transport's `close` at shutdown when no
+    /// [`shutdown_timeout`](Self::shutdown_timeout) is set. Zero is refused by `wire()` as
     /// `WiringError::ZeroDefault`.
     #[track_caller]
     pub fn hook_timeout(mut self, d: Duration) -> Self {
@@ -281,8 +353,9 @@ impl AppBuilder {
         self
     }
 
-    /// The `Default` every construction and one attempt of every readiness check starts with;
-    /// thirty seconds unset. Zero is refused by `wire()` as `WiringError::ZeroDefault`.
+    /// The bound a construction, and one attempt of a readiness check, left at
+    /// [`Bound::Default`](crate::Bound::Default) runs under; thirty seconds unset. Zero is refused
+    /// by `wire()` as `WiringError::ZeroDefault`.
     #[track_caller]
     pub fn construct_timeout(mut self, d: Duration) -> Self {
         self.config.construct_timeout = Some(d);
@@ -290,9 +363,9 @@ impl AppBuilder {
         self
     }
 
-    /// Whether the app reads and writes W3C trace headers; `TraceMode::On` unset (integrations
-    /// §6.1). Under `Off` no transport's context reaches an execution, no `TraceSource` is resolved
-    /// or called, and `traceparent` and `tracestate` are ordinary headers to every client.
+    /// Whether the app reads and writes W3C trace headers; [`TraceMode::On`] unset. Under `Off` no
+    /// transport's context reaches an execution, no [`TraceSource`] is resolved or called, and
+    /// `traceparent` and `tracestate` are ordinary headers to every client. Needs no `Timer`.
     pub fn trace(mut self, mode: TraceMode) -> Self {
         self.config.trace = mode;
         self
@@ -300,13 +373,17 @@ impl AppBuilder {
 
     /// Declares that this binary serves no `T`: `listen()` passes the controllers of transport `T`
     /// with no server bound for them, where it otherwise refuses each as a `StartupError::Configure`
-    /// entry (transports DESIGN §2.7, X6). For one set of modules shared by two binaries, an HTTP
-    /// API and a worker consuming RPC, each binary names the transports it leaves unserved:
+    /// entry. For one set of modules shared by two binaries, an HTTP API and a worker consuming
+    /// RPC, each binary names the transports it leaves unserved:
     ///
-    /// ```ignore
-    /// # // reason: names the transport crates' markers, which the core does not depend on
+    /// ```
+    /// use ulo::{App, module};
+    ///
+    /// #[module]
+    /// pub struct AppModule;
+    ///
     /// let api = App::builder(AppModule).unserved::<ulo_rpc::Rpc>();
-    /// let worker = App::builder(AppModule).unserved::<ulo_http::Http>().unserved::<ulo_ws::Ws>();
+    /// let worker = App::builder(AppModule).unserved::<ulo_http::Http>();
     /// ```
     ///
     /// `T` is the marker a controller's refusal names. A WebSocket gateway is a `Ws` controller
@@ -321,7 +398,14 @@ impl AppBuilder {
     }
 
     /// Builds the graph and validates everything, collecting every error in one pass. No
-    /// instances, no I/O.
+    /// instances, no I/O, no await.
+    ///
+    /// # Errors
+    ///
+    /// `StartupError::Wiring` holding every error found: a missing or ambiguous binding, a
+    /// cycle, a scope violation, a duplicate module identity with differing settings, a bound or
+    /// knob that needs a `Timer` the builder lacks, a zero bound, and the rest of
+    /// `WiringError`'s variants.
     pub fn wire(self) -> Result<App<Wired>, StartupError> {
         let env = wire::WireEnv {
             timer: self.config.timer.clone(),
@@ -352,12 +436,23 @@ impl App<Wired> {
     }
 
     /// Builds the singletons in dependency order, running each one's readiness check right after
-    /// it, then every `OnModuleInit` hook, then every `OnApplicationBootstrap` hook (§9.2).
+    /// it, then every [`OnModuleInit`](crate::OnModuleInit) hook, then every
+    /// [`OnApplicationBootstrap`](crate::OnApplicationBootstrap) hook. One at a time: no two
+    /// constructions, checks or hooks run at once.
     ///
     /// Then, under `TraceMode::On`, resolves the `dyn TraceSource` the root module sees, if one is
-    /// bound, for `AppHandle::trace_source()` to answer (I15). A source that cannot be read, one
-    /// two exports answer or one bound per execution, fails the connect as
-    /// `ConnectError::Construct` naming it.
+    /// bound, for [`AppHandle::trace_source`] to answer. A source that cannot be read, one two
+    /// exports answer or one bound per execution, fails the connect as `ConnectError::Construct`
+    /// naming it.
+    ///
+    /// Each construction, check and hook runs under its [`Bound`](crate::Bound) with panics caught.
+    /// Dropping the returned future stops the walk at its current await and runs no destroy hook.
+    ///
+    /// # Errors
+    ///
+    /// `StartupError::Connect`, its `error` the first failure: `ConnectError::Construct` for a
+    /// constructor that failed, panicked or overran, `ConnectError::Readiness` for a readiness
+    /// check out of attempts, and `ConnectError::Hook` for an init or bootstrap hook.
     ///
     /// A failure runs the `OnModuleDestroy` hooks of every binding and module that had initialized,
     /// in reverse startup order, each under its bound and all under `shutdown_timeout`; a hook that
@@ -410,14 +505,16 @@ fn trace_source_failure(graph: &crate::graph::Graph, error: LookupError) -> Conn
 }
 
 impl App<Connected> {
-    /// Queues a transport; `listen` binds every queued transport.
+    /// Queues a transport's server; [`listen`](Self::listen) prepares and binds every queued
+    /// server, in the order queued. Nothing is checked or bound here.
     pub fn bind(mut self, server: impl Server) -> App<Connected> {
         self.servers.push(Box::new(server));
         self
     }
 
-    /// Prepares every queued transport, then binds them in the order they were queued
-    /// (transports DESIGN §2.7, X6).
+    /// Prepares every queued transport, then binds them in the order they were queued.
+    ///
+    /// # Errors
     ///
     /// 1. `prepare` on every server: route tables, duplicate checks, TLS loading, CORS
     ///    validation, endpoint parsing, inherited sockets. Every failure is collected and
@@ -430,10 +527,19 @@ impl App<Connected> {
     ///    controller of a transport the app binds no server for, and a WebSocket gateway declared
     ///    `port = own` with no standalone WebSocket server queued.
     /// 2. `bind` on each server in order. When one fails, those already bound are closed before
-    ///    the error returns, so a refused app holds no sockets.
+    ///    the error returns, so a refused app holds no sockets. Those `close` calls run one after
+    ///    another with no bound and no panic catch, and an error one returns is not reported: a
+    ///    `close` that never ends keeps `listen` from returning. A `bind` that panics is not
+    ///    caught either: the panic leaves `listen`, and the servers already bound drop without
+    ///    their `close`.
     ///
     /// Refuses an app that binds a transport with no `Runtime` before either step, one given
     /// `.timer(..)` alone included: `StartupError::Bind` carrying `RuntimeMissing` in its `source`.
+    ///
+    /// A failed `listen` consumes the app without running its shutdown: no destroy or shutdown
+    /// hook runs, and a `close` on a handle taken earlier answers
+    /// [`ShutdownFailure::Dropped`] and runs none either. The singletons drop with the app's
+    /// shared state, at its last handle's drop.
     pub async fn listen(mut self) -> Result<App<Bound>, StartupError> {
         let mut queued = std::mem::take(&mut self.servers);
         if self.shared.config.runtime.is_none()
@@ -483,23 +589,53 @@ impl App<Connected> {
         Ok(App::from_shared(self.shared, Vec::new()))
     }
 
+    /// A `Clone + Send + Sync` view of the app, for a background task or a host embedding it;
+    /// see [`AppHandle`].
     pub fn handle(&self) -> AppHandle {
         AppHandle { shared: Arc::clone(&self.shared) }
     }
 
-    /// `T` with the root module's visibility.
+    /// `T` with the root module's visibility, outside any execution: a singleton, a value, or a
+    /// transient built for this call. An execution-scoped binding answers
+    /// `LookupError::ExecutionRequired`; read it inside [`execute`](Self::execute). From the
+    /// shutdown's destroy step on, a singleton lookup answers `LookupError::Closed`.
+    ///
+    /// ```
+    /// # use ulo::{App, injectable, module};
+    /// # use ulo_runtime_tokio::Tokio;
+    /// pub struct Greeter;
+    ///
+    /// #[injectable]
+    /// impl Greeter {
+    ///     fn new() -> Self {
+    ///         Greeter
+    ///     }
+    /// }
+    ///
+    /// #[module(providers = [Greeter])]
+    /// pub struct AppModule;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let app = App::builder(AppModule).runtime(Tokio::current()).wire()?.connect().await?;
+    /// let greeter = app.get::<Greeter>().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn get<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         self.shared.get_root::<T>().await
     }
 
-    /// The one module of type `M`: `LookupError::AmbiguousModule` if several configurations of
-    /// it are registered. `M` is the type a module's identity names, the owner type for a
-    /// `DynamicModule`.
+    /// The one module of type `M`, as a [`ModuleRef`] that resolves and executes with its
+    /// visibility: `LookupError::AmbiguousModule` if several configurations of it are registered,
+    /// `LookupError::NotFound` with `LookupKind::Module` if none is. `M` is the type a module's
+    /// identity names, the owner type for a `DynamicModule`.
     pub fn module<M: 'static>(&self) -> Result<ModuleRef, LookupError> {
         self.shared.find_module::<M>(None)
     }
 
-    /// The keyed instance `Q` of `M`.
+    /// The instance of `M` imported as `.keyed::<Q>()`. `LookupError::NotFound` with
+    /// `LookupKind::Module` when the graph holds none.
     pub fn module_keyed<M: 'static, Q: 'static>(&self) -> Result<ModuleRef, LookupError> {
         self.shared.find_module::<M>(Some(Qualifier::of::<Q>()))
     }
@@ -512,9 +648,11 @@ impl App<Connected> {
         self.shared.module_of(config)
     }
 
-    /// A standalone execution with the root module's visibility (§6.3). Refused from Draining on
-    /// with `Closed`. `execute` drops the execution when the closure's future completes, which
-    /// fires no cancellation; a subtask that outlives it takes `exec.handle()`.
+    /// A standalone execution with the root module's visibility: a job, a CLI command, a
+    /// scheduled task, a test. Execution-scoped bindings are built in it, the drain waits for it,
+    /// and an [`ExecOptions::deadline`] fires its cancellation. Refused from Draining on with
+    /// `Closed`. `execute` drops the execution when the closure's future completes, which fires
+    /// no cancellation; a subtask that outlives it takes `exec.handle()`.
     ///
     /// A stream built from the execution is consumed inside the closure: it ends when `execute`
     /// returns, and a read it makes afterwards answers `LookupError::ExecutionEnded`.
@@ -567,19 +705,34 @@ impl App<Connected> {
     }
 
     /// Runs the shutdown sequence with no sockets to close: for a job, a CLI command or a test
-    /// that stops after `connect()`.
+    /// that stops after `connect()`. `signal` reaches the before-shutdown and shutdown hooks, and
+    /// [`Shutdown::signal`](crate::Shutdown) reports it, unless a `close` on a handle triggered the
+    /// shutdown first.
+    ///
+    /// # Errors
+    ///
+    /// `ShutdownError` when any step recorded a failure: a hook that failed, panicked, overran or
+    /// was skipped past `shutdown_timeout`. Its `report` holds the same `Shutdown` an `Ok` would. Every
+    /// step runs whatever the earlier ones recorded.
+    ///
+    /// The future owns the app, and dropping it is the `App` value's drop. Dropped before the
+    /// sequence's close step has ended, with no `close` on a handle holding a claim, the hooks not
+    /// yet run never run, and a `close` on a handle then answers [`ShutdownFailure::Dropped`]. An
+    /// [`AppHandle::close`] future held at that moment resumes the sequence instead.
     pub async fn close(self, signal: Signal) -> Result<Shutdown, ShutdownError> {
         shutdown::close(&self.shared, signal).await
     }
 }
 
 impl App<Bound> {
+    /// A `Clone + Send + Sync` view of the app that outlives `serve`: take it before `serve` to
+    /// [`close`](AppHandle::close) the app from another task. See [`AppHandle`].
     pub fn handle(&self) -> AppHandle {
         AppHandle { shared: Arc::clone(&self.shared) }
     }
 
     /// Every address the bound transports listen on, in bind order: port 0 reports the port the
-    /// OS chose (transports DESIGN §2.7, X6). Empty once the shutdown's close step has run, whatever
+    /// OS chose. Empty once the shutdown's close step has run, whatever
     /// each server's `close` returned: a close that timed out, errored or panicked releases its
     /// server too.
     pub fn addresses(&self) -> Vec<BoundAddr> {
@@ -588,7 +741,16 @@ impl App<Bound> {
     }
 
     /// Serves until `signal` resolves, a `close` on any handle, or a transport's `serve` ends,
-    /// whichever comes first, then runs the shutdown sequence and returns its outcome (§9.5).
+    /// whichever comes first, then runs the shutdown sequence and returns its outcome.
+    ///
+    /// `signal` is any future answering a [`Signal`]: `ulo_runtime_tokio::shutdown_signal()` for
+    /// SIGINT and SIGTERM, or one of the caller's own. The core installs no signal handler. A panic
+    /// in `signal` is not caught: it leaves `serve`, the app drops as described under
+    /// [`App`]'s dropping, and no hook runs.
+    ///
+    /// The sequence runs the before-shutdown hooks, stops accepting and drains, cancels what is
+    /// left, runs the destroy hooks, closes every transport and runs the shutdown hooks; a failing
+    /// step never stops it. `Err` carries the same report as `Ok` beside every failure recorded.
     ///
     /// Dropping the returned future releases the servers without running their `close`; see
     /// [`App`].

@@ -1,6 +1,6 @@
 //! `#[injectable]` and `#[controller]`: the struct form, whose fields are injection points, and
 //! the impl form, whose constructor's parameters are injection points. Both write a `Construct`
-//! impl (§4, §5); `#[controller]` also writes `impl Controller`, the mark of a controller.
+//! impl; `#[controller]` also writes `impl Controller`, the mark of a controller.
 
 mod args;
 mod impl_form;
@@ -23,7 +23,6 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// The attribute's name.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Injectable => "injectable",

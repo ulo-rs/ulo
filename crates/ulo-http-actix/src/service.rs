@@ -19,7 +19,9 @@ use ulo_http::{ConnInfo, Request, Routing};
 use crate::Handle;
 use crate::pump::{ResponseBody, request_body};
 
-/// The service an actix `App` mounts, from [`scope`].
+/// The service an actix `App` mounts, from [`scope`]: an `HttpServiceFactory` for
+/// `App::service` and a `ServiceFactory` for `App::default_service`. Built once per worker, as
+/// actix builds every service.
 #[derive(Clone)]
 pub struct ActixScope {
     pub(crate) path: Cow<'static, str>,
@@ -29,7 +31,9 @@ pub struct ActixScope {
 /// The app at `path`, `App::service(ulo_http_actix::scope("/api", &embedded))`, every method and
 /// every path under it. As the fallback, `App::default_service(ulo_http_actix::scope("", &embedded))`,
 /// which answers what no other service matched; `App::service` with `""` mounts it ahead of the
-/// services registered after it instead.
+/// services registered after it instead. `path` is the embedding's `.nested_at` prefix: actix leaves
+/// the prefix on the path, and the app strips `.nested_at` itself, answering a path outside it
+/// with its own 404.
 pub fn scope(path: impl Into<Cow<'static, str>>, handle: &Handle) -> ActixScope {
     ActixScope { path: path.into(), handle: handle.clone() }
 }
@@ -54,7 +58,8 @@ impl ServiceFactory<ServiceRequest> for ActixScope {
     }
 }
 
-/// The per-worker service an [`ActixScope`] builds.
+/// The per-worker service an [`ActixScope`] builds. Each call converts actix's request into the
+/// app's, pumps its payload, and answers through the embedding's `Service::respond`.
 pub struct ActixService {
     handle: Handle,
 }

@@ -1,3 +1,11 @@
+//! The core's clock: the [`Timer`] trait a runtime adapter implements, the [`Bound`] a hook,
+//! construction or readiness check is written with, and [`timeout`] / [`Expiry`], the race every
+//! bounded wait in the core and its transports goes through.
+//!
+//! A bound's expiry and a runtime's refusal to time it are both answered as values, a [`Cut`],
+//! never as a panic, so a shut-down runtime ends the work it bounds with a reason a report can
+//! name.
+
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -6,27 +14,73 @@ use std::time::{Duration, Instant};
 
 use crate::error::Limit;
 
+/// A boxed, pinned, `Send` future: what [`Timer::sleep`], [`Spawn::spawn`](crate::Spawn::spawn)
+/// and the erased transport and hook signatures take and return, so each stays dyn-compatible.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// The error type user code hands the core: a hook's or a server's `Err`, a constructor's failure
+/// through [`ConstructError::failed`](crate::ConstructError::failed). `?` converts any
+/// `std::error::Error + Send + Sync` into it, and `"text".into()` or `format!(..).into()` builds
+/// one from a message.
 pub type BoxError = Box<dyn Error + Send + Sync + 'static>;
 
-/// The app's one clock. Every wait the core times, the drain, a hook, a construction, a
-/// readiness check, runs through it; it is set on the builder and supplied by a runtime adapter.
+/// The app's one clock. Every wait the core times runs through it: the drain, a hook, a
+/// construction, a readiness check and its backoff, the shutdown cap, an execution's deadline.
+///
+/// Set with [`AppBuilder::timer`](crate::AppBuilder::timer), or carried by the [`Runtime`](crate::Runtime)
+/// given to [`AppBuilder::runtime`](crate::AppBuilder::runtime); a runtime adapter crate supplies
+/// it (`ulo_runtime_tokio::Tokio`, `ulo_runtime_smol::Smol`). Services read the app's clock as
+/// `Dep<dyn Timer>`, and code holding an [`AppHandle`](crate::AppHandle) through
+/// [`AppHandle::timer`](crate::AppHandle::timer). An app with no `Timer` runs every item
+/// unbounded, drains for zero time, and refuses an explicit [`Bound::After`] at `wire()`.
 ///
 /// `sleep` returns a boxed `'static` future so the trait stays dyn-compatible and a caller can
 /// spawn what it returns. `now` sits on the same trait because deadlines and sleeps have to read
 /// one clock: measured with `std::time::Instant`, a deadline on a paused test clock never
-/// arrives while sleeps keep resolving. When a `Timer` is configured, services read it as
-/// `Dep<dyn Timer>`.
+/// arrives while sleeps keep resolving.
 ///
 /// A clock whose runtime has shut down refuses to time, as a value and never a panic:
 /// [`try_sleep`](Self::try_sleep) answers `Err(Refused)`, and `sleep` ends at once. `now` still
 /// answers.
+///
+/// A wrapper around another clock forwards all three methods, `try_sleep` included:
+///
+/// ```
+/// use std::sync::atomic::{AtomicUsize, Ordering};
+/// use std::time::{Duration, Instant};
+/// use ulo::{BoxFuture, Refused, Timer};
+///
+/// /// Counts the sleeps asked of the clock it wraps.
+/// struct Counting<T> {
+///     inner: T,
+///     sleeps: AtomicUsize,
+/// }
+///
+/// impl<T: Timer> Timer for Counting<T> {
+///     fn sleep(&self, d: Duration) -> BoxFuture<'static, ()> {
+///         self.sleeps.fetch_add(1, Ordering::Relaxed);
+///         self.inner.sleep(d)
+///     }
+///
+///     fn now(&self) -> Instant {
+///         self.inner.now()
+///     }
+///
+///     // Forwarded, not built from `sleep`: answering `Ok` here would hide the inner clock's
+///     // refusal once its runtime has shut down.
+///     fn try_sleep(&self, d: Duration) -> BoxFuture<'static, Result<(), Refused>> {
+///         self.sleeps.fetch_add(1, Ordering::Relaxed);
+///         self.inner.try_sleep(d)
+///     }
+/// }
+/// ```
 pub trait Timer: Send + Sync + 'static {
     /// Ends once `d` has passed, or at once on a clock whose runtime has shut down, before the
     /// sleep or during it. [`try_sleep`](Self::try_sleep) tells the two ends apart.
     fn sleep(&self, d: Duration) -> BoxFuture<'static, ()>;
 
+    /// The clock's current instant. Every deadline the core compares is read against it, so a
+    /// test clock that is paused or advanced by hand moves deadlines and sleeps together.
     fn now(&self) -> Instant;
 
     /// `sleep`, answering `Err(Refused)` when the clock's runtime has shut down, before the sleep
@@ -82,6 +136,8 @@ pub struct RuntimeShutDown {
 const _: () = assert!(size_of::<RuntimeShutDown>() < 128, "clippy's `result_large_err` fires at 128 bytes");
 
 impl RuntimeShutDown {
+    /// Work ended by `refused` itself, with no earlier failure to carry: `source()` is the
+    /// refusal.
     pub fn new(refused: Refused) -> RuntimeShutDown {
         RuntimeShutDown { source: Box::new(refused) }
     }
@@ -111,19 +167,49 @@ impl Error for RuntimeShutDown {
 
 /// How long a hook, a construction or a readiness check may take.
 ///
-/// `Default` takes the app's default for that kind of item: `hook_timeout` (10 s) for a hook,
-/// `construct_timeout` (30 s) for a construction and for one attempt of a readiness check. The
-/// defaults apply only when a `Timer` is configured; without one an item left at `Default` runs
-/// unbounded. `After(d)` needs a `Timer` and is a wiring error without one. `Unbounded` needs
-/// none and is still contained by `shutdown_timeout` at shutdown.
+/// Written as a trait const, `Construct::CONSTRUCT_TIMEOUT` or a hook trait's `TIMEOUT`, by
+/// `#[injectable(timeout = ..)]`, or through a binding handle's `.timeout(..)` and
+/// `.unbounded()`. Expiry drops the item's future at its current await and reports
+/// `FailureReason::TimedOut`.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo::{BoxError, Bound, Dep, OnModuleInit, injectable};
+///
+/// # struct Pool;
+/// # #[injectable] impl Pool { fn new() -> Self { Pool } }
+/// #[injectable]
+/// struct Migrations {
+///     pool: Dep<Pool>,
+/// }
+///
+/// impl OnModuleInit for Migrations {
+///     // A migration may run long; the app's `hook_timeout` does not apply to it.
+///     const TIMEOUT: Bound = Bound::After(Duration::from_secs(300));
+///
+///     async fn on_module_init(&self) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+/// }
+/// ```
 ///
 /// `Unbounded` is a variant rather than `After(Duration::MAX)` because `Instant + Duration::MAX`
 /// panics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Bound {
+    /// The app's default for the kind of item: [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout)
+    /// (10 s unset) for a hook, [`AppBuilder::construct_timeout`](crate::AppBuilder::construct_timeout)
+    /// (30 s unset) for a construction and for one attempt of a readiness check, and no bound for a
+    /// readiness check as a whole. The defaults apply only when the app has a `Timer`; without
+    /// one an item left at `Default` runs unbounded.
     #[default]
     Default,
+    /// At most this long. Needs a `Timer`: `wire()` refuses it on an app with none as
+    /// `WiringError::BoundWithoutTimer`, and refuses `After(Duration::ZERO)` on any app as
+    /// `WiringError::ZeroBound`.
     After(Duration),
+    /// No bound of its own. Needs no `Timer`. At shutdown a hook is still cut by
+    /// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout) when one is set.
     Unbounded,
 }
 
@@ -154,10 +240,10 @@ pub(crate) struct Defaults {
     pub(crate) construct_timeout: Duration,
 }
 
-/// Applies the §3.9 rule: an explicit bound is `Limit::Item` (or `Limit::Attempt` for a
-/// readiness attempt), `Default` is the app default only when a `Timer` exists, `Unbounded`
-/// is none. The environment pass has already refused an explicit bound with no `Timer`, and an
-/// `After(ZERO)` on every item this resolves, as `WiringError::ZeroBound`.
+/// An explicit bound is `Limit::Item` (or `Limit::Attempt` for a readiness attempt), `Default`
+/// is the app default only when a `Timer` exists, `Unbounded` is none. The environment pass has
+/// already refused an explicit bound with no `Timer`, and an `After(ZERO)` on every item this
+/// resolves, as `WiringError::ZeroBound`.
 pub(crate) fn resolve_bound(bound: Bound, kind: BoundKind, defaults: Option<&Defaults>) -> Resolved {
     // Without a `Timer` nothing can time the item, whatever it wrote.
     let Some(defaults) = defaults else {
@@ -183,12 +269,13 @@ pub(crate) fn resolve_bound(bound: Bound, kind: BoundKind, defaults: Option<&Def
 }
 
 /// What ended a [`timeout`] or an [`Expiry`] before its work: the bound passing on the clock, or
-/// the clock's runtime refusing to time it, having shut down. An enumeration of one operation's
-/// outcomes, closed by design: a caller matches both arms. `Refused` is its
-/// [`source`](Error::source).
+/// the clock's runtime refusing to time it, having shut down. Not `#[non_exhaustive]`: a caller
+/// matches both arms. `Refused` is its [`source`](Error::source).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cut {
+    /// The bound passed on the clock before the work ended.
     Expired,
+    /// The clock's runtime shut down before the bound passed and could not time the rest of it.
     Refused(Refused),
 }
 
@@ -283,6 +370,22 @@ impl Future for Expiry<'_> {
 /// `fut` raced against an [`Expiry`] of `d`: `Err` with the [`Cut`] when the bound ends first,
 /// dropping `fut` at its current await. `fut` is polled first, so work that completes in the poll
 /// the bound passes in counts as done, and the ties with a refusal are the [`Expiry`]'s.
+///
+/// Runtime-free: it waits on `timer` and spawns nothing. Dropping the returned future drops `fut`
+/// and the sleep with it.
+///
+/// ```
+/// use std::time::Duration;
+/// use ulo::{Cut, Timer, timeout};
+///
+/// async fn ping(timer: &dyn Timer) -> Result<(), &'static str> {
+///     match timeout(timer, Duration::from_secs(2), async { /* the probe */ }).await {
+///         Ok(()) => Ok(()),
+///         Err(Cut::Expired) => Err("no answer within two seconds"),
+///         Err(Cut::Refused(_)) => Err("the runtime shut down"),
+///     }
+/// }
+/// ```
 pub async fn timeout<F: Future>(timer: &dyn Timer, d: Duration, fut: F) -> Result<F::Output, Cut> {
     race(Expiry::after(timer, d), fut).await
 }

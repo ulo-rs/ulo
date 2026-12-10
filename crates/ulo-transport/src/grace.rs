@@ -5,7 +5,7 @@ use std::time::Duration;
 /// How long, at most, a link's connection outlives the end of a `close`, completed or cut, the
 /// link's drop, or, on a client, its reply lane's drop: the connection keeps reading until the
 /// peer closes its half, and writes what the link still has queued for it, so that closing does
-/// not reset the peer (transports DESIGN §5.2, "A cut `close`"). At the bound the link drops the
+/// not reset the peer. At the bound the link drops the
 /// connection, with whatever the peer has not read.
 ///
 /// The bound is timed on the app's `Timer` on a server, and on a client with the clock of the
@@ -23,8 +23,8 @@ pub const CUT_GRACE: Duration = Duration::from_secs(2);
 mod tests {
     use super::*;
 
-    /// Every link's tests and the design's "2 s" count on the value, so a change to it is a
-    /// decision. Planted break: any other value.
+    /// Every link's tests count on the value, so changing it changes how long every RPC link holds
+    /// a peer. Planted break: any other value.
     #[test]
     fn the_grace_is_two_seconds() {
         assert_eq!(CUT_GRACE, Duration::from_secs(2));

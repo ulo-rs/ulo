@@ -1,5 +1,5 @@
-//! The gRPC server (transports DESIGN §6.2): HTTP/2 over `ulo-server-hyper`, so endpoints, inherited
-//! sockets and TLS have one story with HTTP's. tonic's own `transport::Server` is not used.
+//! The gRPC server: HTTP/2 over `ulo-server-hyper`, so endpoints, inherited sockets and TLS work
+//! as HTTP's do. tonic's own `transport::Server` is not used.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -44,16 +44,42 @@ const DEFAULT_SHED_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// graceful shutdown, ends once that answer is written.
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
 
-/// The core's `Server` for [`Grpc`]: `app.bind(ulo_grpc::Server::new("0.0.0.0:50051"))`.
+/// The gRPC server, an [`ulo::Server`] for [`Grpc`]: it serves every gRPC handler the app mounts,
+/// on ports of its own, over HTTP/2 only.
 ///
-/// `prepare` builds the path table from the mounted handlers, refusing two handlers for one path
-/// and a handler whose spec's route or shape is not its method marker's, builds the pre-dispatch
-/// stage from `PreDispatch<Grpc>`, refuses `Count::Max(0)` on each count and
-/// `Bound::After(Duration::ZERO)` on `handshake_timeout` and `timeout_grace`, resolves the
-/// endpoints and loads TLS with ALPN `h2`. Health reports SERVING for every known service after
-/// `bind` and NOT_SERVING from the drain on; it runs no scoped pre-dispatch entry. Reflection,
-/// `grpc.reflection.v1` and `v1alpha`, is served in debug builds and behind `reflection(true)` in
-/// release builds, after the scoped entries whose scope matches its path.
+/// ```no_run
+/// use std::time::Duration;
+/// use ulo_grpc::config::{Bound, Count, Tls};
+/// use ulo_grpc::{Encoding, Server};
+///
+/// let server = Server::new("0.0.0.0:50051")
+///     .tls(Tls::from_pem_files("certs/server.pem", "certs/server.key"))
+///     .max_inflight(Count::Max(4096))
+///     .handshake_timeout(Bound::After(Duration::from_secs(10)))
+///     .send_encodings([Encoding::Gzip]);
+/// // app.bind(server).listen().await?
+/// # let _ = server;
+/// ```
+///
+/// `listen()` prepares the server before anything binds, and fails with
+/// `StartupError::Configure` listing every problem it finds: two handlers for one method path, a
+/// handler whose spec's route or shape is not its method marker's, a handler value that is not a
+/// [`GrpcHandler`], a [`PreDispatch`] entry the stage refuses, `Count::Max(0)` on a count,
+/// `Bound::After(Duration::ZERO)` on `handshake_timeout` or `timeout_grace`, an endpoint that
+/// does not resolve or is listed twice, a descriptor set that does not decode while reflection is
+/// on, and TLS that does not load. A port already taken fails `listen()` with
+/// `StartupError::Bind`. TLS negotiates ALPN `h2`.
+///
+/// Beside the handlers it serves `grpc.health.v1` from [`GrpcHealth`], with no scoped pre-dispatch
+/// entry, and `grpc.reflection.v1` and `v1alpha` over the descriptor sets given to
+/// [`file_descriptor_set`](Self::file_descriptor_set), in debug builds and behind
+/// [`reflection(true)`](Self::reflection) in release builds, after the scoped entries whose scope
+/// matches its path. Any other path answers UNIMPLEMENTED.
+///
+/// At shutdown the health statuses turn NOT_SERVING, then each connection receives a GOAWAY and
+/// its calls in flight run on until the app's drain timeout. A call still running at its end is
+/// answered UNAVAILABLE, a reply stream still open ends with UNAVAILABLE in its trailers, and the
+/// connections are then given half a second before they are aborted.
 ///
 /// A gRPC method's path is its proto's, so a controller's `.at(prefix)` does not apply to it, and
 /// `wire()` refuses a prefix on a controller whose handlers are all gRPC methods.
@@ -99,7 +125,10 @@ pub(crate) struct Running {
 }
 
 impl Server {
-    /// A server on `endpoint`: text parsed in `prepare`, an `Endpoint`, or a `SocketAddr`.
+    /// A server on `endpoint`: text, `"0.0.0.0:50051"` or another form [`EndpointSpec`] reads,
+    /// parsed when `listen()` prepares the server; an [`Endpoint`]; or a `SocketAddr`. Port 0
+    /// binds a port the OS chooses, which `App::addresses` reports. Every other setting starts at
+    /// its default.
     pub fn new(endpoint: impl Into<EndpointSpec>) -> Self {
         Server {
             endpoints: vec![endpoint.into()],
@@ -120,13 +149,17 @@ impl Server {
         }
     }
 
-    /// One more endpoint the same server listens on.
+    /// One more endpoint the same server listens on, with the same settings. An address listed
+    /// twice fails `listen()`; two port-0 endpoints are two listeners.
     pub fn endpoint(mut self, endpoint: impl Into<EndpointSpec>) -> Self {
         self.endpoints.push(endpoint.into());
         self
     }
 
-    /// TLS on every endpoint, ALPN `h2`, loaded in `prepare`.
+    /// TLS on every endpoint, ALPN `h2`. The certificate and key are loaded when `listen()`
+    /// prepares the server, and one that does not load fails it; when that is the only problem,
+    /// the entry's error is the `TlsError` itself, so a caller can tell a missing file from a bad
+    /// certificate. Unset, the server speaks plaintext HTTP/2 (h2c).
     pub fn tls(mut self, tls: Tls) -> Self {
         self.tls = Some(tls);
         self
@@ -188,14 +221,19 @@ impl Server {
         self
     }
 
-    /// Serves reflection in a release build; on in debug builds unset.
+    /// Whether `grpc.reflection.v1` and `v1alpha` are served: `true` unset in a debug build,
+    /// `false` in a release build. They describe the descriptor sets given to
+    /// [`file_descriptor_set`](Self::file_descriptor_set); without one they list only the
+    /// reflection service itself.
     pub fn reflection(mut self, enabled: bool) -> Self {
         self.reflection = enabled;
         self
     }
 
-    /// An encoded file descriptor set reflection serves, as `include_proto!` exposes it:
-    /// `.file_descriptor_set(pb::FILE_DESCRIPTOR_SET)`.
+    /// An encoded file descriptor set reflection serves, as `include_proto!` exposes it when
+    /// `ulo-build` was given a descriptor set path:
+    /// `.file_descriptor_set(pb::FILE_DESCRIPTOR_SET)`. Called once per set; a set that does not
+    /// decode fails `listen()`. Read only when reflection is on.
     pub fn file_descriptor_set(mut self, encoded: &'static [u8]) -> Self {
         self.descriptor_sets.push(encoded);
         self

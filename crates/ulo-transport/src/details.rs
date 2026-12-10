@@ -1,6 +1,5 @@
 //! Structured error details, chosen to map one-to-one onto `google.rpc` error details, so gRPC
-//! carries them natively and every other transport writes them as stable JSON (transports DESIGN
-//! §2.4).
+//! carries them natively and every other transport writes them as stable JSON.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -9,11 +8,31 @@ use std::time::Duration;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
 /// A list of typed entries, written as the `details` member of an HTTP problem document and of
-/// the WebSocket and RPC error envelope.
+/// the WebSocket and RPC error envelope, and as `grpc-status-details-bin` on gRPC. Its `Serialize`
+/// impl documents the JSON form. A [`CallError`](crate::CallError) carries one through
+/// [`with_details`](crate::CallError::with_details), and every string in it is redacted as it is
+/// sent.
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use std::time::Duration;
+/// use ulo_transport::{CallError, Detail, Details, ErrorKind, FieldViolation};
+///
+/// let details = Details::new()
+///     .with(Detail::FieldViolations(vec![FieldViolation::new("email", "not an email address")]))
+///     .with(Detail::error_info("QUOTA", "billing.example", BTreeMap::new()))
+///     .with(Detail::RetryAfter(Duration::from_millis(1500)));
+/// let error = CallError::new(ErrorKind::TooManyRequests, "slow down").with_details(details);
+///
+/// assert_eq!(error.details().retry_after(), Some(Duration::from_millis(1500)));
+/// let json = serde_json::to_value(error.details()).unwrap();
+/// assert_eq!(json[2], serde_json::json!({ "type": "retry_after", "seconds": 2 }));
+/// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Details(Vec<Detail>);
 
-/// One structured detail.
+/// One structured detail. `#[non_exhaustive]`: a `match` outside this crate carries a wildcard
+/// arm, and `ErrorInfo` is built through [`Detail::error_info`].
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Detail {
@@ -21,8 +40,16 @@ pub enum Detail {
     FieldViolations(Vec<FieldViolation>),
     /// `google.rpc.ErrorInfo`.
     #[non_exhaustive]
-    ErrorInfo { reason: String, domain: String, metadata: BTreeMap<String, String> },
-    /// `google.rpc.RetryInfo`; HTTP `Retry-After`.
+    ErrorInfo {
+        /// A machine-readable cause, such as `QUOTA_EXCEEDED`.
+        reason: String,
+        /// The service or namespace `reason` belongs to, such as `billing.example.com`.
+        domain: String,
+        /// Further key-value context.
+        metadata: BTreeMap<String, String>,
+    },
+    /// `google.rpc.RetryInfo`; HTTP writes the first one as `Retry-After` on a 429 or a 503, in
+    /// whole seconds rounded up.
     RetryAfter(Duration),
     /// `google.rpc.Help`.
     Help(Vec<Link>),
@@ -33,41 +60,50 @@ pub enum Detail {
 /// One field that failed validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldViolation {
-    /// The field's path, as the request names it.
+    /// The field's path, as the request names it: `email`, `address.city`, `items[0]`.
     pub field: String,
+    /// What the rule requires, written for the caller: `must be an email address`.
     pub description: String,
 }
 
 /// A link a `Help` detail points the caller to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
+    /// What the link is about.
     pub description: String,
+    /// Where it points.
     pub url: String,
 }
 
 impl Details {
+    /// No details.
     pub fn new() -> Self {
         Details::default()
     }
 
+    /// Appends `detail` in place.
     pub fn push(&mut self, detail: Detail) -> &mut Self {
         self.0.push(detail);
         self
     }
 
+    /// Appends `detail`, by value for chaining.
     pub fn with(mut self, detail: Detail) -> Self {
         self.0.push(detail);
         self
     }
 
+    /// The entries in the order added.
     pub fn iter(&self) -> std::slice::Iter<'_, Detail> {
         self.0.iter()
     }
 
+    /// The number of entries.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether there are no entries.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -182,12 +218,14 @@ impl<'a> IntoIterator for &'a Details {
 }
 
 impl FieldViolation {
+    /// A violation of `field`, described by `description`.
     pub fn new(field: impl Into<String>, description: impl Into<String>) -> Self {
         FieldViolation { field: field.into(), description: description.into() }
     }
 }
 
 impl Link {
+    /// A link to `url`, described by `description`.
     pub fn new(description: impl Into<String>, url: impl Into<String>) -> Self {
         Link { description: description.into(), url: url.into() }
     }

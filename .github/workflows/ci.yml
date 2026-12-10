@@ -77,6 +77,9 @@ jobs:
       # directory; selecting library targets documents every crate that has one
       # and no binaries, which is the whole of what this gate is for.
       - run: cargo doc --workspace --all-features --no-deps --lib --locked
+      # A comment on a private item is rendered only here, so a broken link in one
+      # passes the run above.
+      - run: cargo doc --workspace --all-features --no-deps --lib --locked --document-private-items
 
   test:
     name: test

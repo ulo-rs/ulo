@@ -1,4 +1,5 @@
-//! The one way every transport builds its `prepare` failure (transports DESIGN §12, X22).
+//! The one way every transport builds its `prepare` failure: the configuration refusal a server
+//! answers before it binds anything, reported by `listen()` as `StartupError::Configure`.
 //!
 //! A server's `prepare` collects what it finds into [`Failures`] and answers
 //! [`Failures::into_error`], a `PrepareError` naming every type its failures name, so the startup
@@ -48,15 +49,19 @@ fn carries_permanent(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// The failures of one `prepare`, in the order found.
+/// The failures of one `prepare`, in the order found. Anything `Into<Failure>` goes in: a
+/// [`Failure`], a `String` or `&str` naming no type, a `PrepareError`; `Extend` takes the
+/// `Option<Failure>` that [`zero_bound`] and [`zero_count`] answer.
 #[derive(Default)]
 pub struct Failures(Vec<Failure>);
 
 impl Failures {
+    /// No failures.
     pub fn new() -> Self {
         Failures::default()
     }
 
+    /// Adds `failure` after those already found.
     pub fn push(&mut self, failure: impl Into<Failure>) {
         self.0.push(failure.into());
     }
@@ -75,17 +80,21 @@ impl Failures {
         self.0.push(Failure::from_error(error).in_link(link));
     }
 
+    /// Whether nothing failed.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// The number of failures.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
     /// The error `prepare` answers, which `listen()` reports as one `StartupError::Configure`
     /// entry for the transport. It names every type the failures name, and writes one failure as
-    /// its text and several as a list under "N problems:".
+    /// its text and several as a list under "N problems:". It is marked permanent, which
+    /// `ulo::is_permanent` reads as a start retrying cannot mend, when any failure came from an
+    /// error carrying `ulo::Permanent` down its `source()` chain.
     pub fn into_error(self) -> PrepareError {
         let names: Vec<TypeName> = self.0.iter().flat_map(Failure::names).copied().collect();
         let entries: Vec<PrepareEntry> = self.0.iter().flat_map(Failure::entries).collect();
@@ -135,6 +144,27 @@ impl fmt::Debug for Failures {
 /// [`at`](Self::at) the source line that declared what failed, [`about`](Self::about) what that
 /// is, [`scoped`](Self::scoped) the route scopes involved, [`because`](Self::because) why what
 /// failed would never run.
+///
+/// ```
+/// use std::panic::Location;
+/// use ulo::TypeName;
+/// use ulo_transport::prepare::{Failure, Failures};
+///
+/// struct AuthGuard;
+///
+/// let mut failures = Failures::new();
+/// failures.push(
+///     Failure::naming(vec![TypeName::of::<AuthGuard>()], |names| {
+///         format!("`{}` is scoped to `/admin`, which no route serves", names.of(TypeName::of::<AuthGuard>()))
+///     })
+///     .at(Location::caller())
+///     .about("guard")
+///     .scoped(["/admin".to_owned()]),
+/// );
+/// let error = failures.into_error();
+/// assert_eq!(error.entries().len(), 1);
+/// assert_eq!(error.entries()[0].subject(), Some("guard"));
+/// ```
 pub struct Failure {
     inner: Inner,
     location: Option<&'static Location<'static>>,
@@ -241,18 +271,22 @@ impl Failure {
         }
     }
 
+    /// What [`at`](Self::at) set.
     pub fn location(&self) -> Option<&'static Location<'static>> {
         self.location
     }
 
+    /// What [`about`](Self::about) set.
     pub fn subject(&self) -> Option<&str> {
         self.subject.as_deref()
     }
 
+    /// What [`scoped`](Self::scoped) set, empty when it was not called.
     pub fn scopes(&self) -> &[String] {
         &self.scopes
     }
 
+    /// What [`because`](Self::because) set.
     pub fn reason(&self) -> Option<Unreached> {
         self.reason
     }

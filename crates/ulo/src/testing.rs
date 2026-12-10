@@ -1,5 +1,7 @@
-//! Building a module graph with some bindings overridden, without editing the production
-//! modules (§11).
+//! Testing an application: [`TestApp`] wires the production module graph with some bindings or
+//! modules replaced, [`TestServer`] serves it, and [`ScriptedTimer`] is a clock the test moves.
+//!
+//! # Overrides
 //!
 //! An override replaces the recipe of an existing key and keeps its origin module, its scope,
 //! its visibility and its exports. The replaced binding's readiness check and lifecycle hooks, a
@@ -7,14 +9,18 @@
 //! implementation it replaces and are dropped with it; the bindings that implementation read stay
 //! in the graph, built as before, since another binding may read them too. To leave out a
 //! module's bindings, checks and imports together, replace the module with
-//! [`TestApp::replace_module`]. It names no module by default and must match exactly one
-//! binding: one that matches none is a wiring error, which catches stale mocks after refactors,
-//! and one that matches several is a wiring error listing every match. An override cannot change
-//! a key's kind; `override_many` replaces a whole collection.
+//! [`TestApp::replace_module`].
+//!
+//! An override names no module unless it is scoped with `in_module*` or `everywhere`. Unscoped,
+//! it must match exactly one binding in the graph: one that matches none is a wiring error,
+//! which catches a stale mock after a refactor, and one that matches several is a wiring error
+//! listing every match. An override cannot change a key's kind; `override_many` replaces a whole collection.
 //!
 //! An override targets `T @ ()`. A binding written `.qualified::<Q>()` is reached by the same
 //! method on the pending override, after every override kind and before any scope:
 //! `.override_value::<PgPool>(fake).qualified::<Replica>().in_module::<DbModule>()`.
+//!
+//! # Serving
 //!
 //! A test that serves the app over a socket starts it with [`TestServer::start_on`], which takes
 //! any [`Server`](crate::Server), an HTTP, WebSocket or gRPC one, and serves it in a task of the
@@ -31,9 +37,9 @@
 //! A paused tokio clock (`tokio::time::pause`) is the wrong tool for an app that owns servers.
 //! It advances on its own whenever the runtime has nothing else to do, and a server waiting on a
 //! request in flight has only its own timers to run: the clock jumps to them. A request that
-//! should have taken milliseconds then measures 28 to 61 s of clock time, the drain and idle
-//! timers of the servers having fired. Hand the app a scripted clock instead, advance it
-//! where the test means time to pass, and read what the code under test is waiting on:
+//! should have taken milliseconds then measures tens of seconds of clock time, the servers' drain
+//! and idle timers having fired. Hand the app a scripted clock instead, advance it where the test
+//! means time to pass, and read what the code under test is waiting on:
 //!
 //! ```
 //! use std::future::Future;
@@ -90,18 +96,25 @@ use crate::module::{Module, ModuleIdentity};
 use crate::runtime::Runtime;
 use crate::timer::{BoxError, Timer};
 
-/// No override is waiting to be scoped.
+/// The [`TestApp`] state in which no override is waiting to be scoped.
 pub enum Settled {}
 
-/// The last call was an override, which `qualified` may requalify and `in_module*` or
-/// `everywhere` may scope.
+/// The [`TestApp`] state after an `override_*` call: [`qualified`](TestApp::qualified) may
+/// requalify the override, and [`in_module`](TestApp::in_module) and its siblings or
+/// [`everywhere`](TestApp::everywhere) may scope it.
 pub enum Pending {}
 
-/// The last call was `override_many`, which `qualified` may requalify. A collection is
-/// app-wide, so there is no module to scope it to.
+/// The [`TestApp`] state after [`override_many`](TestApp::override_many), which `qualified` may
+/// requalify. A collection is app-wide, so there is no module to scope it to.
 pub enum PendingMany {}
 
-/// The test builder: `TestApp::of(AppModule)`, overrides, then `wire()` or `connect()`.
+/// Builds an application for a test: `TestApp::of(AppModule)`, then overrides, module
+/// replacements and builder knobs, then [`wire`](Self::wire) or [`connect`](Self::connect).
+///
+/// It wraps the [`AppBuilder`] of the production root module, so the graph
+/// under test is the one the application runs, with the replacements applied when it is wired.
+/// Each override returns the builder in its [`Pending`] state, where the next call may qualify or
+/// scope it; any other call settles it.
 ///
 /// ```
 /// # use std::sync::Arc;
@@ -180,6 +193,7 @@ pub(crate) struct Replacement {
 }
 
 impl TestApp {
+    /// A test builder over the module graph rooted at `root`, the application's own root module.
     pub fn of(root: impl Module) -> TestApp<Settled> {
         let mut builder = App::builder(root);
         builder.plan = Some(TestPlan::default());
@@ -189,7 +203,8 @@ impl TestApp {
 
 impl<S> TestApp<S> {
     /// Replaces the recipe of the binding under `T` with a shared value, dropping the binding's
-    /// readiness check and hooks with it (see the [module docs](self)).
+    /// readiness check and hooks with it (see the [module docs](self)). Unscoped, it must match
+    /// exactly one binding when `wire()` runs.
     /// `override_value::<dyn Timer>` is a wiring error: set it with [`timer`](Self::timer).
     /// `override_value::<dyn Runtime>` is one too: set it with [`runtime`](Self::runtime).
     #[track_caller]
@@ -204,8 +219,10 @@ impl<S> TestApp<S> {
         })
     }
 
-    /// Replaces the recipe of the binding under the future's output type, dropping the binding's
-    /// readiness check and hooks with it.
+    /// Replaces the recipe of the binding under the factory's output type with `factory`, an
+    /// async closure whose parameters are injection points, dropping the binding's readiness
+    /// check and hooks with it. The factory's own parameters take the place of the replaced
+    /// binding's dependencies.
     #[track_caller]
     pub fn override_factory<Args, F>(self, factory: F) -> TestApp<Pending>
     where
@@ -224,8 +241,8 @@ impl<S> TestApp<S> {
         })
     }
 
-    /// Replaces the recipe of the binding under the `Ok` type of the future's output, dropping
-    /// the binding's readiness check and hooks with it.
+    /// [`override_factory`](Self::override_factory) for a factory answering a `Result`: the
+    /// binding is the one under the `Ok` type, and an `Err` fails its construction.
     #[track_caller]
     pub fn override_try_factory<Args, F, T, E>(self, factory: F) -> TestApp<Pending>
     where
@@ -301,19 +318,27 @@ impl<S> TestApp<S> {
         TestApp { builder: self.builder.runtime(runtime), _s: PhantomData }
     }
 
+    /// How long the shutdown waits for in-flight executions, as
+    /// [`AppBuilder::drain_timeout`](crate::AppBuilder::drain_timeout) sets it.
     pub fn drain_timeout(self, d: Duration) -> TestApp<Settled> {
         TestApp { builder: self.builder.drain_timeout(d), _s: PhantomData }
     }
 
+    /// The cap on the whole close sequence, as
+    /// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout) sets it.
     pub fn shutdown_timeout(self, d: Duration) -> TestApp<Settled> {
         TestApp { builder: self.builder.shutdown_timeout(d), _s: PhantomData }
     }
 
+    /// The default bound on a lifecycle hook, as
+    /// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout) sets it.
     #[track_caller]
     pub fn hook_timeout(self, d: Duration) -> TestApp<Settled> {
         TestApp { builder: self.builder.hook_timeout(d), _s: PhantomData }
     }
 
+    /// The default bound on a construction, as
+    /// [`AppBuilder::construct_timeout`](crate::AppBuilder::construct_timeout) sets it.
     #[track_caller]
     pub fn construct_timeout(self, d: Duration) -> TestApp<Settled> {
         TestApp { builder: self.builder.construct_timeout(d), _s: PhantomData }
@@ -325,10 +350,26 @@ impl<S> TestApp<S> {
         TestApp { builder: self.builder.trace(mode), _s: PhantomData }
     }
 
+    /// Builds and validates the graph with the overrides and replacements applied, as
+    /// [`AppBuilder::wire`](crate::AppBuilder::wire) does.
+    ///
+    /// # Errors
+    ///
+    /// `StartupError::Wiring` with every error `AppBuilder::wire` reports, and every override
+    /// that matches no binding or, unscoped, several; every replacement whose original no module
+    /// imports, that replaces an original a second time, or that leaves out a key the original
+    /// exports.
     pub fn wire(self) -> Result<App<Wired>, StartupError> {
         self.builder.wire()
     }
 
+    /// [`wire`](Self::wire), then [`App::connect`], which builds the singletons and runs the init
+    /// hooks.
+    ///
+    /// # Errors
+    ///
+    /// What `wire` reports, or what `connect` reports: a failed construction, readiness check or
+    /// init hook.
     pub async fn connect(self) -> Result<App<Connected>, StartupError> {
         self.builder.wire()?.connect().await
     }

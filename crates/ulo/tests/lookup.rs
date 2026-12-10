@@ -1,12 +1,11 @@
-//! Runtime lookups (section 10.2): each `LookupError` variant a caller can branch on, answered from
-//! the app, from a module handle and from inside an execution.
+//! Runtime lookups: each `LookupError` variant a caller can branch on, answered from the app, from
+//! a module handle and from inside an execution.
 //!
-//! Capabilities pinned: 47 (lookups work from the application, a standalone context or a module
-//! handle, with or without an execution, and answer a typed error: not found, wrong type,
-//! execution required, ambiguous module), 37 (the handle's visibility and `with_execution`, the
-//! lookup half), 10 (a single read as a collection and the reverse). The runtime rows of
-//! section 3: `NotReady` from a hook-time lookup, `Closed` from Destroying on, `is_panic` through
-//! `LookupError::Construct`.
+//! Pinned here: lookups work from the application, a standalone context or a module handle, with or
+//! without an execution, and answer a typed error (not found, wrong type, execution required,
+//! ambiguous module); a module handle looks up within its visibility, also `with_execution`; a
+//! single read as a collection and the reverse; `NotReady` from a hook-time lookup, `Closed` from
+//! Destroying on, and `is_panic` through `LookupError::Construct`.
 //!
 //! Assertions are on variants and fields; `NotFound` for an extension or an input is in
 //! `executions.rs`.

@@ -1,4 +1,4 @@
-//! A server's `close` lingers on each connection it ends (F484): the writer shuts its half once
+//! A server's `close` lingers on each connection it ends: the writer shuts its half once
 //! the answers queued before the close are written, and the link reads and discards what the peer
 //! still sends until the peer closes its half or the connection fails. `CUT_GRACE` on the app's
 //! clock after `close` ends, whatever of a connection is still open drops, its writer included. A
@@ -385,7 +385,7 @@ async fn a_peer_that_half_closes_and_never_reads_loses_the_writer_at_the_grace()
 
 /// A connection whose peer shut its half before the close, its writer holding answers the peer
 /// never reads, drops the writer at the grace of the `close` that follows. The server stops
-/// reading a peer once the writer has no room (Q34-48), so the FIN can go unread until the
+/// reading a peer once the writer has no room, so the FIN can go unread until the
 /// `close`, which ends the call the connection holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peer_that_half_closed_before_the_close_loses_the_writer_at_the_grace() {

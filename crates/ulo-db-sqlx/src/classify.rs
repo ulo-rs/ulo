@@ -53,8 +53,8 @@ pub fn is_permanent_error(engine: Engine, error: &sqlx::Error) -> bool {
 }
 
 /// [`is_permanent_error`] for a connection made by host and port, where a file that cannot be found
-/// or read is a certificate file: `Permanent`, from whichever source the path came (the rule
-/// stated on `permanent_or_not` above).
+/// or read is a certificate file: `Permanent`, whether the path came from the URL or from
+/// `PGSSLROOTCERT`, `PGSSLCERT` or `PGSSLKEY`, since nothing else in a TCP connect reads a file.
 pub fn is_permanent_error_over_tcp(engine: Engine, error: &sqlx::Error) -> bool {
     permanent(engine, error, true)
 }

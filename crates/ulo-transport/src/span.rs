@@ -1,6 +1,6 @@
 //! The tracing span each transport wraps `dispatch` in, named and attributed by the
-//! OpenTelemetry semantic conventions (transports DESIGN §2.9), and parented on the call's trace
-//! context through the app's `TraceSource` (integrations §6.4, I7).
+//! OpenTelemetry semantic conventions, and parented on the call's trace context through the app's
+//! `TraceSource`.
 //!
 //! A `tracing` span declares its fields where it is created, so [`call`] declares every field any
 //! transport records, empty, and each transport records its own: HTTP `http.request.method`,
@@ -26,6 +26,29 @@
 //! the span starts and the source starts it inside `call`. `otel.status_code` is declared empty
 //! for the transport to record [`STATUS_ERROR`] on a failure its rule counts as the server's, a
 //! 5xx on HTTP and not a 4xx; a status recorded after the span started still reaches it.
+//!
+//! The constants are the field names, for `Span::record`:
+//!
+//! ```
+//! use ulo::{App, ExecOptions, Execution, Module, ModuleDef, ModuleIdentity};
+//! use ulo_transport::span;
+//!
+//! # struct Root;
+//! # impl Module for Root {
+//! #     fn identity(&self) -> ModuleIdentity { ModuleIdentity::of_type::<Self>() }
+//! #     fn register(&self, _: &mut ModuleDef<'_>) {}
+//! # }
+//! # let app = futures_executor::block_on(App::builder(Root).wire().unwrap().connect()).unwrap();
+//! # let app = app.handle();
+//! // A transport, for one call it serves:
+//! let exec = Execution::open(&app.root(), ExecOptions::new()).expect("the app is accepting work");
+//! let call = span::call(&app, &exec, span::Kind::Server, "http", "GET /users/{id}", Some("UserController::get"));
+//! call.record(span::HTTP_REQUEST_METHOD, "GET");
+//! call.record(span::HTTP_ROUTE, "/users/{id}");
+//! // .. dispatch the call `.instrument(call.clone())`, then:
+//! call.record(span::HTTP_RESPONSE_STATUS_CODE, 500);
+//! call.record(span::OTEL_STATUS_CODE, span::STATUS_ERROR);
+//! ```
 
 use std::sync::Arc;
 
@@ -33,22 +56,40 @@ use tracing::Span;
 use tracing::field::Empty;
 use ulo::{AppHandle, Execution, TraceContext, TraceSource};
 
+/// `otel.name`: the span's display name, `GET /users/{id}` or `users.v1.UserService/GetUser`.
 pub const OTEL_NAME: &str = "otel.name";
+/// `otel.kind`: the span [`Kind`], written by [`call`].
 pub const OTEL_KIND: &str = "otel.kind";
+/// `otel.status_code`: [`STATUS_ERROR`] or [`STATUS_OK`], recorded by the transport.
 pub const OTEL_STATUS_CODE: &str = "otel.status_code";
+/// `ulo.transport`: the transport's key, written by [`call`].
 pub const TRANSPORT: &str = "ulo.transport";
+/// `ulo.handler`: the handler that matched. RPC and WebSocket pass it to [`call`]; HTTP and gRPC
+/// open the span before routing and record it once a route matches.
 pub const HANDLER: &str = "ulo.handler";
+/// `http.request.method`, recorded by HTTP.
 pub const HTTP_REQUEST_METHOD: &str = "http.request.method";
+/// `http.route`: the matched route template, recorded by HTTP.
 pub const HTTP_ROUTE: &str = "http.route";
+/// `url.path`, recorded by HTTP and by a WebSocket connect.
 pub const URL_PATH: &str = "url.path";
+/// `url.scheme`, recorded by HTTP.
 pub const URL_SCHEME: &str = "url.scheme";
+/// `http.response.status_code`, recorded by HTTP.
 pub const HTTP_RESPONSE_STATUS_CODE: &str = "http.response.status_code";
+/// `rpc.system`: `"ulo"` on RPC, `"grpc"` on gRPC.
 pub const RPC_SYSTEM: &str = "rpc.system";
+/// `rpc.service`, recorded by gRPC.
 pub const RPC_SERVICE: &str = "rpc.service";
+/// `rpc.method`, recorded by RPC and gRPC.
 pub const RPC_METHOD: &str = "rpc.method";
+/// `rpc.grpc.status_code`, recorded by gRPC.
 pub const RPC_GRPC_STATUS_CODE: &str = "rpc.grpc.status_code";
+/// `messaging.system`: the broker, recorded by RPC when its link is one; TCP and UDP record none.
 pub const MESSAGING_SYSTEM: &str = "messaging.system";
+/// `ws.event`: a WebSocket message's event name.
 pub const WS_EVENT: &str = "ws.event";
+/// `trace_id`: the call's W3C trace ID, recorded by [`call`] as the module documentation states.
 pub const TRACE_ID: &str = "trace_id";
 
 /// `otel.status_code`'s value for a call that failed by the transport's rule.
@@ -65,8 +106,11 @@ pub enum Kind {
     /// A message received with no reply expected, an RPC event's handler, a consumer of the
     /// producer's span in OpenTelemetry's messaging conventions.
     Consumer,
+    /// An outgoing call: a client's request.
     Client,
+    /// A message sent with no reply expected.
     Producer,
+    /// Work inside the process that neither serves nor makes a call.
     Internal,
 }
 

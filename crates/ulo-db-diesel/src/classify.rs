@@ -41,8 +41,9 @@ const PERMANENT: &[&str] = &[
 /// with Postgres's `database "…" does not exist` and `role "…" does not exist`. A server whose
 /// `lc_messages` is not English writes those messages translated, and a failure it reports is
 /// then retried to the connect bound instead of ending the start at once. A URL the driver cannot
-/// read, or one holding a NUL byte, is permanent by variant. `UnableToSendCommand` and
-/// `BadConnection` are retryable, refused connections and failed lookups among them.
+/// read, or one holding a NUL byte, is permanent by variant. `UnableToSendCommand` is retryable,
+/// and so is `BadConnection` unless its message matches, which leaves refused connections and
+/// failed lookups retryable.
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 pub(crate) fn permanent_or_not(error: BoxError) -> BoxError {
     if permanent(&*error) { Permanent::new(error).into() } else { error }

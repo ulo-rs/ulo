@@ -1,15 +1,15 @@
-//! Scopes at run time (section 6): what is built when, and who shares it.
+//! Scopes at run time: what is built when, and who shares it.
 //!
-//! Capabilities pinned: 17 (every holder of a singleton holds the same non-`Clone` object, a
-//! mutation and an init hook's effect visible to all), 18 (a singleton is built once at connect),
-//! 19 (an execution-scoped binding is built once per execution and shared inside it; released when
-//! the execution ends), 20 (a transient is built at every site), 22 (a controller reading
-//! execution data, directly or through a dependency, is built per call; one that reads none is
-//! built once), and the `Auto` rule for a provider and a controller.
+//! Pinned here: every holder of a singleton holds the same non-`Clone` object, a mutation and an
+//! init hook's effect visible to all; a singleton is built once at connect; an execution-scoped
+//! binding is built once per execution, shared inside it and released when the execution ends; a
+//! transient is built at every site; a controller reading execution data, directly or through a
+//! dependency, is built per call, and one that reads none is built once; and the `Auto` rule for a
+//! provider and a controller.
 //!
 //! A construction counter is a [`Count`] a factory bumps, or a static a hand-written `Construct`
-//! bumps (the trait function has no `self` to carry one). Controllers are called through
-//! `dispatch` over the handlers `AppHandle::mounted` hands out, which needs a runtime.
+//! bumps (the trait function has no `self` to carry one). Controllers are called through `dispatch`
+//! over the handlers `AppHandle::mounted` hands out, which needs a runtime.
 
 #[macro_use]
 mod common;

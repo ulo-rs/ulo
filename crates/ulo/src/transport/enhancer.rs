@@ -13,18 +13,61 @@ use crate::timer::BoxFuture;
 use crate::transport::controller::{ClosureDep, EnhancerDep};
 use crate::transport::{AnyErrorHandler, AnyGuard, AnyInterceptor, ErrorHandler, Guard, Interceptor, Transport};
 
-/// The enhancers one tier declares for one handler: the controller's, or the method's. Each is
-/// declared by type (resolved from the container with the controller module's visibility), by
-/// value (built once and shared), or by closure, whose parameters are injection points.
+/// The guards, interceptors and error handlers one tier declares for one handler: the
+/// controller's, or the method's. A [`HandlerSpec`](crate::HandlerSpec) carries two, set with
+/// `.controller(..)` and `.method(..)`.
 ///
-/// A closure's scope follows the rule a type's does (§3.3). The `_with` forms declare `Auto`:
-/// built once, on first use, when nothing the closure's parameters read needs an execution, and
-/// once per execution otherwise. The `_with_in` forms name the scope instead. Inference reads the
+/// The enhancer attributes write these through `__enhancer_specs!`; a handler mounted by hand
+/// builds them with the methods below. Each enhancer is declared by type (resolved from the
+/// container with the controller module's visibility), by value (built once and shared), or by
+/// closure, whose parameters are injection points.
+///
+/// A closure's scope follows the rule a type's does. The `_with` forms declare `Auto`: built
+/// once, on first use, when nothing the closure's parameters read needs an execution, and once
+/// per execution otherwise. The `_with_in` forms name the scope instead. Inference reads the
 /// parameters, not the body, so a closure that creates per-call state while reading nothing per
 /// call, such as a timer started when it is built, is declared `_with_in::<PerExecution>`.
 ///
-/// Within a tier, declarations keep the order written. The stack runs global, then controller,
-/// then method; error handlers run in the reverse.
+/// Within a tier, declarations keep the order written. Guards and interceptors run global, then
+/// controller, then method; error handlers run in the reverse, each tier last-declared first.
+///
+/// ```
+/// use ulo::{BoxError, Dep, EnhancerSpec, Guard, Interceptor, Next, injectable};
+/// use ulo_http::{Http, HttpCx, Response};
+///
+/// #[injectable]
+/// pub struct Keys;
+///
+/// impl Keys {
+///     fn accepts(&self, key: Option<&str>) -> bool {
+///         key == Some("secret")
+///     }
+/// }
+///
+/// pub struct ApiKey {
+///     keys: Dep<Keys>,
+/// }
+///
+/// impl Guard<Http> for ApiKey {
+///     async fn can_activate(&self, cx: &HttpCx) -> Result<bool, BoxError> {
+///         let key = cx.headers().get("x-api-key").and_then(|v| v.to_str().ok());
+///         Ok(self.keys.accepts(key))
+///     }
+/// }
+///
+/// pub struct Passthrough;
+///
+/// impl Interceptor<Http> for Passthrough {
+///     async fn intercept(&self, _cx: &HttpCx, next: Next<'_, Http>) -> Result<Response, BoxError> {
+///         next.run().await
+///     }
+/// }
+///
+/// let mut method = EnhancerSpec::<Http>::new();
+/// method
+///     .guard_with(|keys: Dep<Keys>| async move { ApiKey { keys } })
+///     .interceptor_value(Passthrough);
+/// ```
 pub struct EnhancerSpec<T: Transport> {
     pub(crate) guards: Vec<Decl<AnyGuard<T>>>,
     pub(crate) interceptors: Vec<Decl<AnyInterceptor<T>>>,
@@ -32,11 +75,13 @@ pub struct EnhancerSpec<T: Transport> {
 }
 
 impl<T: Transport> EnhancerSpec<T> {
+    /// A tier declaring nothing.
     pub fn new() -> Self {
         EnhancerSpec { guards: Vec::new(), interceptors: Vec::new(), error_handlers: Vec::new() }
     }
 
-    /// A guard by type: the binding of `G`, which must be visible from the controller's module.
+    /// A guard by type: the binding of `G`, resolved with the controller module's visibility.
+    /// `wire()` refuses one the module does not bind or cannot see.
     pub fn guard<G: Guard<T>>(&mut self) -> &mut Self {
         self.guards.push(Decl::by_type(widen_guard::<T, G>));
         self
@@ -50,8 +95,8 @@ impl<T: Transport> EnhancerSpec<T> {
 
     /// A guard already built and shared with other handlers: a controller-level `value = expr`,
     /// which `Handlers::mount` builds once into an `Arc` and hands to every handler's mount
-    /// function (transports DESIGN §2.1, X2). Each handler unsizes its own clone of the `Arc`
-    /// into its transport's role, so the role is checked per handler.
+    /// function. Each handler unsizes its own clone of the `Arc` into its transport's role, so
+    /// the role is checked per handler.
     pub fn guard_arc<G: Guard<T>>(&mut self, guard: Arc<G>) -> &mut Self {
         self.guards.push(Decl::Value(widen_guard::<T, G>(guard)));
         self
@@ -83,11 +128,13 @@ impl<T: Transport> EnhancerSpec<T> {
         self
     }
 
+    /// [`guard`](Self::guard) for an interceptor.
     pub fn interceptor<I: Interceptor<T>>(&mut self) -> &mut Self {
         self.interceptors.push(Decl::by_type(widen_interceptor::<T, I>));
         self
     }
 
+    /// [`guard_value`](Self::guard_value) for an interceptor.
     pub fn interceptor_value<I: Interceptor<T>>(&mut self, interceptor: I) -> &mut Self {
         self.interceptors.push(Decl::by_value(interceptor, widen_interceptor::<T, I>));
         self
@@ -124,11 +171,13 @@ impl<T: Transport> EnhancerSpec<T> {
         self
     }
 
+    /// [`guard`](Self::guard) for an error handler.
     pub fn error_handler<E: ErrorHandler<T>>(&mut self) -> &mut Self {
         self.error_handlers.push(Decl::by_type(widen_error_handler::<T, E>));
         self
     }
 
+    /// [`guard_value`](Self::guard_value) for an error handler.
     pub fn error_handler_value<E: ErrorHandler<T>>(&mut self, handler: E) -> &mut Self {
         self.error_handlers.push(Decl::by_value(handler, widen_error_handler::<T, E>));
         self

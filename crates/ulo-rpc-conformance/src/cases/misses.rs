@@ -1,4 +1,4 @@
-//! Scenarios: misses.
+//! Scenarios: a call or an event naming a pattern nothing handles.
 
 use std::time::Duration;
 
@@ -8,7 +8,9 @@ use crate::Broker;
 use crate::rt::sleep;
 use crate::cases::app::{ADD, Add, Fixture, NOBODY, NOBODY_EVENT, Sum, failed, miss_wait};
 
-/// A pattern nothing handles: `Unavailable` where the link declares `miss_signal`, the client's `Timeout` where it does not; either reason accepted.
+/// A request to a pattern nothing handles fails `Unavailable` with the reason `pattern_unhandled`
+/// or `no_destination` where the link holds `miss_signal`, and with the client's own `Timeout`
+/// where it is declared without it.
 pub async fn unhandled_pattern<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     let outcome = fixture.rpc().request::<_, ()>(NOBODY, &()).timeout(miss_wait(&fixture.broker)).await;
@@ -31,7 +33,8 @@ pub async fn unhandled_pattern<B: Broker>() {
     fixture.stop().await;
 }
 
-/// An event nothing handles is logged and acknowledged, so it cannot loop on redelivery.
+/// An event nothing handles is logged and acknowledged, so it cannot loop on redelivery: its emit
+/// succeeds or fails `Unavailable`, and a request a settle budget later is answered.
 pub async fn unhandled_event<B: Broker>() {
     let fixture = Fixture::<B>::start().await;
     match fixture.rpc().emit(NOBODY_EVENT, &1u32).await {

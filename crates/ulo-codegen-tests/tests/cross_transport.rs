@@ -1,10 +1,9 @@
 //! One app serving HTTP, WebSocket, RPC over TCP and gRPC on loopback port 0, each transport with
 //! a call held in its handler, closed by one `close`: the app turns to draining while the four
 //! calls are in flight, every one completes once released, the module's hooks run once each, `serve`
-//! answers `Ok` with nothing abandoned, and the four addresses stop accepting. Capability: one
-//! application across transports, one `close` draining all (G21). The drain's end is rendered per
-//! transport, a handler's own answer to it is kept, a spent shutdown cap still writes each
-//! rendering, and the servers' closes run at once.
+//! answers `Ok` with nothing abandoned, and the four addresses stop accepting. The drain's end is
+//! rendered per transport, a handler's own answer to it is kept, a spent shutdown cap still writes
+//! each rendering, and the servers' closes run at once.
 
 mod support;
 mod wire;

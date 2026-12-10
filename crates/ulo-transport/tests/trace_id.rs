@@ -1,8 +1,8 @@
-//! The call span's `trace_id` (transports DESIGN §2.9): the execution's context's trace ID when it
-//! has one, a bound `TraceSource`'s answer or the caller's `traceparent` in pass-through, and a
-//! generated one otherwise, in W3C form, 32 lowercase hex digits and never all zeros. A generated
-//! ID stays on the span: the execution carries no context afterwards, so a client called
-//! `.within` it writes no `traceparent`.
+//! The call span's `trace_id`: the execution's context's trace ID when it has one, a bound
+//! `TraceSource`'s answer or the caller's `traceparent` in pass-through, and a generated one
+//! otherwise, in W3C form, 32 lowercase hex digits and never all zeros. A generated ID stays on the
+//! span: the execution carries no context afterwards, so a client called `.within` it writes no
+//! `traceparent`.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

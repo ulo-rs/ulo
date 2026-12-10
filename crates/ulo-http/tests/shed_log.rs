@@ -1,8 +1,8 @@
-//! A request shed over `max_inflight` is counted into the server's `ShedLog` (transports DESIGN
-//! §2.8): the first refusal writes a `warn` naming the transport and the server's bound address
-//! at once, and the refusals after it within the interval are written when the server drops with
-//! the app, none lost, each line carrying `since_secs`. The interval and `since_secs`'s value are
-//! pinned on a scripted clock in `ulo-transport`'s unit tests.
+//! A request shed over `max_inflight` is counted into the server's `ShedLog`: the first refusal
+//! writes a `warn` naming the transport and the server's bound address at once, and the refusals
+//! after it within the interval are written when the server drops with the app, none lost, each
+//! line carrying `since_secs`. The interval and `since_secs`'s value are pinned on a scripted clock
+//! in `ulo-transport`'s unit tests.
 //!
 //! One test in this binary: a `tracing` callsite first reached on a thread with no subscriber,
 //! while another thread installs one, can keep the interest it computed without it.

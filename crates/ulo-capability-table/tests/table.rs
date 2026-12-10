@@ -3,6 +3,9 @@
 //! adapter's `Embed::limits`, the backend's `Backend::limits` and the link's `Link::capabilities`.
 //! The file is checked in and this test holds it current. `ULO_CAPABILITIES=overwrite cargo test
 //! -p ulo-capability-table` rewrites it.
+//!
+//! The test is a crate of its own, never published, because it depends on every HTTP host,
+//! backend and RPC link crate at once, which none of those crates does.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;

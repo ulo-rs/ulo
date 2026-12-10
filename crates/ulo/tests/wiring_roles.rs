@@ -1,9 +1,8 @@
-//! Section 10.1 step 2, role keys (section 7): a qualified contribution and a single binding under
-//! a role key are refused, because a transport reads only the role key's unqualified collection.
+//! Role keys in the binding pass of `wire()`: a qualified contribution and a single binding under a
+//! role key are refused, because a transport reads only the role key's unqualified collection.
 //!
-//! Capabilities pinned: 28 (a binding under a role key registers that role; the refusals are the
-//! other half of the rule), 25 (the role key is per transport: `AnyGuard<TA>` is not
-//! `AnyGuard<TB>`), 44.
+//! A binding under a role key registers that role, and the role key is per transport:
+//! `AnyGuard<TA>` is not `AnyGuard<TB>`.
 //!
 //! A role key is known to the freeze when a module contributes under it through
 //! `ModuleDef::enhancer` or a mounted handler's transport reads it; every test here marks it with
@@ -36,7 +35,7 @@ fn qualified_contribution_under_a_role_key() {
     assert_eq!(module, mod_name::<A>());
     assert_eq!(at.line(), line, "the entry points at the contribution");
     assert_eq!(errors.len(), 1, "{errors}");
-    // The help line is text the design fixes (section 12).
+    // The help line is fixed wording.
     assert!(errors.to_string().contains("contribute it unqualified"), "{errors}");
 }
 

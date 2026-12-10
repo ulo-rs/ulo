@@ -19,6 +19,12 @@ use crate::Handle;
 /// axum's drain has no bound of its own; the app's `close` bound contains it.
 ///
 /// The bounds are the ones axum puts on awaiting a `WithGracefulShutdown`.
+///
+/// # Errors
+///
+/// Without serving, after closing the app, when `handle` already has a host future or its
+/// embedding is closed or dropped. Otherwise what `app.serve(signal)` answers: a shutdown that
+/// recorded failures, a host server that ended before the shutdown began among them.
 pub async fn run<L, M, S>(
     app: App<Bound>,
     handle: &Handle,

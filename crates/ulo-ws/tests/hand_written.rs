@@ -463,9 +463,9 @@ impl Handlers for Closing {
     }
 }
 
-/// Q31-13: a close the handler asks for is derived from no kind, so its reason is written as
-/// given on 1011 too, which `Internal` and `Unimplemented` share and a close by kind prefixes.
-/// Planted break: `Connection::close` reasons on a shared code prefixed as a close by kind's.
+/// A close the handler asks for is derived from no kind, so its reason is written as given on 1011
+/// too, which `Internal` and `Unimplemented` share and a close by kind prefixes. Planted break:
+/// `Connection::close` reasons on a shared code prefixed as a close by kind's.
 #[tokio::test]
 async fn a_handler_s_close_on_a_shared_code_carries_its_reason_alone() {
     let app = Running::start(

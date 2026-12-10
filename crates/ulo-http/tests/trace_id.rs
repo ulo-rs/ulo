@@ -1,7 +1,7 @@
-//! The HTTP call span records `trace_id` (transports DESIGN §2.9): the caller's trace ID when the
-//! request carries a `traceparent`, and one generated for the call otherwise, which the handler's
-//! execution does not carry, so nothing it calls out to is handed it. The sources and the format
-//! are pinned against `span::call` itself in `ulo-transport/tests/trace_id.rs`.
+//! The HTTP call span records `trace_id`: the caller's trace ID when the request carries a
+//! `traceparent`, and one generated for the call otherwise, which the handler's execution does not
+//! carry, so nothing it calls out to is handed it. The sources and the format are pinned against
+//! `span::call` itself in `ulo-transport/tests/trace_id.rs`.
 
 mod common;
 

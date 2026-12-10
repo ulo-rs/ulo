@@ -1,4 +1,4 @@
-//! Premise check R2: the pre-scan refuses an alias bomb before saphyr's loader expands it.
+//! The pre-scan refuses an alias bomb before saphyr's loader expands it.
 #![cfg(feature = "yaml")]
 
 use std::fmt::Write as _;

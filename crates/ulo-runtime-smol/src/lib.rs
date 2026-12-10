@@ -1,9 +1,20 @@
-//! The smol runtime for `ulo` (transports DESIGN §8): [`run`], which serves an application on an
-//! executor it builds until the OS asks the process to stop; the core's
-//! [`Runtime`](ulo::Runtime) as [`Smol`], spawning on an `async-executor` [`Executor`] the caller
-//! owns and runs, and timing with `async-io`'s timers; the OS signal future
-//! [`shutdown_signal`] for `serve`; and [`testing::start`], which serves a `TestApp` on a socket. No
-//! tokio in its tree.
+//! The smol runtime for `ulo`: [`run`], which serves an application on an executor it builds until
+//! the OS asks the process to stop; the core's [`Runtime`](ulo::Runtime) as [`Smol`], spawning on
+//! an `async-executor` [`Executor`] the caller owns and runs, and timing with `async-io`'s timers;
+//! the OS signal future [`shutdown_signal`] for `serve`; and [`testing::start`], which serves a
+//! `TestApp` on a socket. No tokio in its tree.
+//!
+//! Start from [`run`] for a `main` that starts no executor, and from [`Smol::new`] with
+//! [`Smol::block_on`] for an application that runs the startup chain itself. A server over hyper runs on smol with
+//! `ulo-listener-smol`'s listener.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-runtime-smol = "=0.1.0-alpha.3"
+//! ```
+//!
+//! No cargo features.
 //!
 //! ```no_run
 //! # #[ulo::module]
@@ -41,6 +52,23 @@
 //! [`with_workers`](Smol::with_workers), the executor runs on threads beside the test's, so a task
 //! may be polled on another thread than the one that spawned it, and [`Smol::current`] answers the
 //! runtime on each of them.
+//!
+//! # Supported
+//!
+//! - One `async-executor` [`Executor`] per [`Smol`], run by the threads the caller chooses.
+//! - Blocking work on `blocking`'s process-wide pool, smol's own.
+//! - SIGINT and SIGTERM on Unix, Ctrl-C on Windows, through `async-signal`.
+//!
+//! # Not supported
+//!
+//! - Refusal after shutdown: an executor has no shutdown, so [`Smol`] never refuses a spawn or a
+//!   sleep, and a task on an executor nothing runs again is never polled.
+//! - A paused or virtual clock: sleeps are `async-io` timers on the system's monotonic clock; a
+//!   test that needs another clock gives the app one with `AppBuilder::timer`.
+//! - Ctrl-Close on Windows, and shutdown signals on platforms other than Unix and Windows.
+//! - Libraries that need a tokio runtime current, `tokio::spawn` or tokio's sockets: none runs here.
+
+#![warn(missing_docs)]
 
 pub mod testing;
 
@@ -87,10 +115,14 @@ thread_local! {
 }
 
 impl Smol {
+    /// The runtime spawning on `executor`, which the caller runs: [`block_on`](Self::block_on) runs
+    /// it on the calling thread, and on no worker until [`with_workers`](Self::with_workers) adds
+    /// some.
     pub fn new(executor: Arc<Executor<'static>>) -> Smol {
         Smol { executor, workers: 0 }
     }
 
+    /// The held executor, for a thread of the caller's own to run with `executor.run(..)`.
     pub fn executor(&self) -> &Arc<Executor<'static>> {
         &self.executor
     }
@@ -124,8 +156,11 @@ impl Smol {
     /// assert_eq!(answer.ok(), Some(42));
     /// ```
     ///
-    /// A worker whose task panicked panics this call once `fut` has completed, unless `fut`
-    /// itself is panicking.
+    /// # Panics
+    ///
+    /// When a worker whose task panicked has ended, once `fut` has completed, unless `fut` itself
+    /// is panicking; and when the OS refuses a worker thread, as `std::thread::spawn` does. A panic
+    /// in `fut` unwinds out of this call after the workers are joined.
     pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
         let stop = Arc::new(Stop { stopped: AtomicBool::new(false), event: Event::new() });
         let workers = (0..self.workers)
@@ -344,6 +379,15 @@ impl RuntimeTask for Task {
 /// An application that sets a builder knob (`drain_timeout`, `shutdown_timeout`, `unserved`, a
 /// test clock), reads the app between two phases, ends on a future of its own or runs on an
 /// executor it sizes writes the chain itself, inside a [`Smol::block_on`] of its own.
+///
+/// # Errors
+///
+/// [`RunError::Startup`] when `wire`, `connect` or `listen` refuses the app, and
+/// [`RunError::Shutdown`] when its shutdown recorded failures.
+///
+/// # Panics
+///
+/// When the OS refuses the signal thread or a worker thread, as `std::thread::spawn` does.
 pub fn run(root: impl Module, servers: impl Servers) -> Result<Shutdown, RunError> {
     let workers = std::thread::available_parallelism().map_or(0, |threads| threads.get() - 1);
     let smol = Smol::new(Arc::new(Executor::new())).with_workers(workers);

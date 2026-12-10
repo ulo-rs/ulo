@@ -1,5 +1,5 @@
 //! `load`: a module wired against the frozen graph and connected through its own readiness
-//! checks and init hooks, after startup (§8.6).
+//! checks and init hooks, after startup.
 //!
 //! What the frozen graph cannot take is refused with `LoadRefusal`, because the graph has
 //! already been handed out: controllers and middleware (routes are bound), contributions to a
@@ -23,7 +23,7 @@ use crate::module::handle::ModuleRef;
 /// `#[module(identity = type)]` module with fields, which answers `RegisteredTwice`. Lazily
 /// loaded modules shut down in reverse load order.
 ///
-/// A load that fails to connect runs the destroy hooks of what it initialized, in reverse (§9.2),
+/// A load that fails to connect runs the destroy hooks of what it initialized, in reverse,
 /// then leaves the app as it found it: the graph it extended is put back and the singletons it
 /// built are dropped, so a later load of the same module wires again from the start.
 pub(crate) async fn load(

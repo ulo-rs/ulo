@@ -1,3 +1,5 @@
+//! [`Paths`], the crate paths a transport attribute's generated code names.
+
 use proc_macro2::TokenStream;
 use quote::quote;
 

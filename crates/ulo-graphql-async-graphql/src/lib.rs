@@ -1,11 +1,93 @@
-//! The async-graphql engine for `ulo-graphql` (transports DESIGN §7): [`AsyncGraphql<S, C>`], bound
-//! under the SPI key, `AsyncGraphql<ApiSchema, GqlContext> as dyn Engine`.
+//! The async-graphql engine for `ulo-graphql`: [`AsyncGraphql<S, C>`], bound under the SPI key,
+//! `AsyncGraphql<ApiSchema, GqlContext> as dyn Engine`, and served by `ulo-graphql-http` and
+//! `ulo-graphql-ws`.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-graphql = "=0.1.0-alpha.3"
+//! ulo-graphql-async-graphql = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! async-graphql = "7"
+//! serde_json = "1"
+//! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+//! ```
 //!
 //! The context type is a parameter of the adapter, since async-graphql takes context as
 //! `Request::data(D)` for any `D` and no adapter can know the application's by convention. Per
 //! call the adapter resolves `C` in the call's execution and inserts it as `Dep<C>` with
 //! `Request::data`, and inserts the `ExecutionRef` itself as a second `data`, which [`dep`] reads.
-//! A resolver reads the context with `ctx.data::<Dep<GqlContext>>()`.
+//! A resolver reads the context with `ctx.data::<Dep<GqlContext>>()`. Request extensions are
+//! handed to async-graphql as the request's extensions.
+//!
+//! ```
+//! use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema};
+//! use ulo::scope::PerExecution;
+//! use ulo::{App, Construct, ConstructError, Dep, Dependencies, ExecOptions, Module, ModuleDef, ModuleIdentity, Resolver};
+//! use ulo_graphql::{Engine, GqlRequest};
+//! use ulo_graphql_async_graphql::AsyncGraphql;
+//!
+//! /// The context, built once per call.
+//! struct GqlContext {
+//!     tenant: String,
+//! }
+//!
+//! impl Construct for GqlContext {
+//!     type Scope = PerExecution;
+//!
+//!     fn dependencies(_: &mut Dependencies) {}
+//!
+//!     async fn construct(_: &Resolver<'_>) -> Result<Self, ConstructError> {
+//!         Ok(GqlContext { tenant: "acme".to_owned() })
+//!     }
+//! }
+//!
+//! struct Query;
+//!
+//! #[Object]
+//! impl Query {
+//!     async fn tenant(&self, ctx: &Context<'_>) -> async_graphql::Result<String> {
+//!         Ok(ctx.data::<Dep<GqlContext>>()?.tenant.clone())
+//!     }
+//! }
+//!
+//! type ApiSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+//!
+//! /// Binds the schema, the context and the engine over both, and exports the engine.
+//! struct ApiSchemaModule;
+//!
+//! impl Module for ApiSchemaModule {
+//!     fn identity(&self) -> ModuleIdentity {
+//!         ModuleIdentity::of_type::<Self>()
+//!     }
+//!
+//!     fn register(&self, m: &mut ModuleDef<'_>) {
+//!         m.value(Schema::new(Query, EmptyMutation, EmptySubscription));
+//!         m.provide::<GqlContext>();
+//!         m.provide::<AsyncGraphql<ApiSchema, GqlContext>>().also_as::<dyn Engine>(|engine| engine);
+//!         m.export::<dyn Engine>();
+//!     }
+//! }
+//!
+//! #[tokio::main(flavor = "current_thread")]
+//! async fn main() {
+//!     let app = App::builder(ApiSchemaModule)
+//!         .runtime(ulo_runtime_tokio::Tokio::current())
+//!         .wire()
+//!         .expect("the application wires")
+//!         .connect()
+//!         .await
+//!         .expect("the application connects");
+//!     // A transport binding does this for each request it carries.
+//!     let engine = app.get::<dyn Engine>().await.expect("the engine is bound");
+//!     let response = app
+//!         .execute(ExecOptions::new(), async |exec| engine.execute(GqlRequest::new("{ tenant }"), exec.handle()).await)
+//!         .await
+//!         .expect("the app accepts work");
+//!     assert_eq!(response.data(), Some(&serde_json::json!({ "tenant": "acme" })));
+//!     let _ = app.close(ulo::Signal::new("done")).await;
+//! }
+//! ```
 //!
 //! # Variables of the wrong type
 //!
@@ -16,8 +98,9 @@
 //! that field, where `ulo-graphql-juniper` answers a request error with no `data`. The two
 //! engines differ here, and a client that branches on `Outcome::RequestError` sees the fault only
 //! from juniper. Closing the gap in this adapter means coercing every supplied variable against
-//! the declared types, which is async-graphql's own job; the difference is filed upstream
-//! (`FRAMEWORK_GAPS.md` F464) and stays until async-graphql coerces before it executes.
+//! the declared types, which is async-graphql's own job.
+
+#![warn(missing_docs)]
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -32,13 +115,19 @@ use ulo::{BoxFuture, Construct, ConstructError, Dep, Dependencies, ExecutionRef,
 use ulo_graphql::{BoxStream, Engine, GqlError, GqlRequest, GqlResponse, Location, RequestFault};
 
 /// The engine over schema `S`, read as `Dep<S>`, with context type `C`, resolved per call from the
-/// execution: `C` is an execution-scoped `#[injectable]` reading `Option<Ext<CurrentUser>>`,
-/// `Dep<Loaders>` and `Option<Dep<RequestHead>>`, the last `Some` over HTTP alone.
+/// execution: `C` is typically an execution-scoped `#[injectable]` reading
+/// `Option<Ext<CurrentUser>>`, `Dep<Loaders>` and `Option<Dep<RequestHead>>`, the last `Some`
+/// over HTTP alone. It implements [`Engine`] for `S = async_graphql::Schema<Q, M, Sub>`.
 ///
 /// `C` is resolved with the visibility of the module that binds the engine, inside the call's
 /// execution, so it need not be exported to the module serving the endpoint. Its binding is read
-/// at each call, not checked when the application wires: a context that is not bound fails each
-/// call with a request error and an `error` log line.
+/// at each call, not checked when the application wires: a context that is not bound, or whose
+/// construction fails, fails each call with [`Outcome::Failed`](ulo_graphql::Outcome::Failed), a
+/// 500 over HTTP, and an `error` log line. The context is resolved before the document is
+/// parsed, so a request that would be a request error, one that does not parse among them, also
+/// answers `Failed` then.
+///
+/// The playground is async-graphql's GraphiQL page. The crate documentation has an example.
 pub struct AsyncGraphql<S, C> {
     pub(crate) schema: Dep<S>,
     pub(crate) _context: PhantomData<fn() -> C>,
@@ -109,7 +198,33 @@ where
 ///
 /// It resolves with the execution's visibility, which is that of the module serving the endpoint
 /// or the gateway; a binding only the engine's module sees is read through a field of the context
-/// instead. A failed lookup is logged and answers the resolver an error whose message is withheld.
+/// instead.
+///
+/// # Errors
+///
+/// An `async_graphql::Error` with the message `internal error` and the lookup error as its source
+/// when `T` cannot be resolved, logged at `error`; one naming the missing data when the context
+/// carries no `ExecutionRef`, which the adapter always inserts.
+///
+/// ```
+/// use async_graphql::{Context, Object};
+/// use ulo_graphql_async_graphql::dep;
+///
+/// /// Bound in the module serving the endpoint.
+/// struct Clock;
+/// impl Clock {
+///     fn now(&self) -> u64 { 0 }
+/// }
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn now(&self, ctx: &Context<'_>) -> async_graphql::Result<u64> {
+///         Ok(dep::<Clock>(ctx).await?.now())
+///     }
+/// }
+/// ```
 pub async fn dep<T: ?Sized + Send + Sync + 'static>(ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Dep<T>> {
     let exec = ctx.data::<ExecutionRef>()?;
     exec.get::<T>().await.map_err(|error| {

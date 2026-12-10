@@ -1,9 +1,20 @@
-//! The tokio runtime for `ulo` (transports DESIGN §8): [`run`], which serves an application on a
-//! tokio runtime it builds until the OS asks the process to stop; the core's
-//! [`Runtime`](ulo::Runtime) as [`Tokio`], its clock alone as [`Timer`], the OS signal future
-//! [`shutdown_signal`] for `serve`, [`spawn`] and [`spawn_in`], and [`testing::start`], which serves a
-//! `TestApp` on a socket. A tokio-based RPC link holds a
-//! `Tokio` of its own and runs its I/O there through [`Tokio::run`].
+//! The tokio runtime for `ulo`: [`run`], which serves an application on a tokio runtime it builds
+//! until the OS asks the process to stop; the core's [`Runtime`](ulo::Runtime) as [`Tokio`], its
+//! clock alone as [`Timer`], the OS signal future [`shutdown_signal`] for `serve`, [`spawn`] and
+//! [`spawn_in`], and [`testing::start`], which serves a `TestApp` on a socket. A tokio-based RPC
+//! link holds a `Tokio` of its own and runs its I/O there through [`Tokio::run`].
+//!
+//! Start from [`run`] for a `main` with no `#[tokio::main]`, and from [`Tokio::current`] with
+//! [`shutdown_signal`] inside one.
+//!
+//! ```toml
+//! [dependencies]
+//! ulo = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ```
+//!
+//! No cargo features. The crate enables tokio's `rt-multi-thread`, `time`, `signal`, `net` and
+//! `sync`.
 //!
 //! ```no_run
 //! # #[ulo::module]
@@ -30,6 +41,25 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Supported
+//!
+//! - Any tokio runtime, current-thread or multi-threaded, held by its `Handle`: tasks and sleeps
+//!   may be started from any thread, a tokio worker, another runtime's or a plain one. On a
+//!   current-thread runtime they make progress only while its thread drives it.
+//! - tokio's paused test clock (`tokio::time::pause`), which [`Tokio`] and [`Timer`] read.
+//! - SIGINT and SIGTERM on Unix, Ctrl-C and Ctrl-Close on Windows.
+//! - A runtime that has shut down: spawning and sleeping are refused as values, not panics.
+//!
+//! # Not supported
+//!
+//! - Shutdown signals on platforms other than Unix and Windows: [`shutdown_signal`] never
+//!   resolves there.
+//! - Sockets on a runtime built without `enable_io`: [`Tokio::require_io`] reports it, and the links
+//!   that check it, `ulo-rpc-tcp`'s and `ulo-rpc-mqtt`'s among them, refuse the configuration. `ulo-listener-tokio` does not check it, so a
+//!   hyper server bound on such a runtime panics inside tokio at the app's `listen`.
+
+#![warn(missing_docs)]
 
 pub mod testing;
 
@@ -74,7 +104,7 @@ pub struct Tokio {
 pub struct NoIoDriver;
 
 impl NoIoDriver {
-    /// For a link that finds the driver missing itself and refuses with the same value.
+    /// The refusal, for a link that finds the driver missing itself and refuses with the same value.
     pub const fn new() -> Self {
         NoIoDriver
     }
@@ -91,12 +121,19 @@ impl fmt::Display for NoIoDriver {
 impl Error for NoIoDriver {}
 
 impl Tokio {
-    /// The tokio runtime current on the calling thread. Panics outside one, at this call, as
-    /// `Handle::current` does; nothing after it looks for a runtime.
+    /// The tokio runtime current on the calling thread; nothing after this call looks for a
+    /// runtime.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime, at this call, as `Handle::current` does. [`try_current`](Self::try_current)
+    /// answers `None` instead.
     pub fn current() -> Tokio {
         Tokio::from_handle(Handle::current())
     }
 
+    /// The runtime `handle` belongs to, for code that holds a handle rather than running inside the
+    /// runtime: a `main` that built one, or a link built on a thread with none.
     pub fn from_handle(handle: Handle) -> Tokio {
         Tokio { handle, io: Arc::new(OnceLock::new()) }
     }
@@ -106,6 +143,7 @@ impl Tokio {
         Handle::try_current().ok().map(Tokio::from_handle)
     }
 
+    /// The held runtime's handle.
     pub fn handle(&self) -> &Handle {
         &self.handle
     }
@@ -329,8 +367,11 @@ pub struct Timer {
 }
 
 impl Timer {
-    /// The clock of the tokio runtime current on the calling thread. Panics outside one, at this
-    /// call, as `Handle::current` does.
+    /// The clock of the tokio runtime current on the calling thread.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime, at this call, as `Handle::current` does.
     pub fn current() -> Timer {
         Timer { handle: Handle::current() }
     }
@@ -340,10 +381,12 @@ impl Timer {
         Handle::try_current().ok().map(|handle| Timer { handle })
     }
 
+    /// The clock of the runtime `handle` belongs to.
     pub fn from_handle(handle: Handle) -> Timer {
         Timer { handle }
     }
 
+    /// The held runtime's handle.
     pub fn handle(&self) -> &Handle {
         &self.handle
     }
@@ -475,7 +518,12 @@ mod os {
     }
 }
 
-/// Spawns `fut` on the current tokio runtime.
+/// Spawns `fut` on the current tokio runtime, `tokio::spawn` under this crate's name. Dropping the
+/// handle detaches the task.
+///
+/// # Panics
+///
+/// Outside a tokio runtime, as `tokio::spawn` does.
 pub fn spawn<F>(fut: F) -> JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
@@ -490,6 +538,10 @@ where
 ///
 /// The drain tracks executions, not tasks; a task that should hold shutdown open runs inside one
 /// this way rather than detached.
+///
+/// # Panics
+///
+/// Outside a tokio runtime, as `tokio::spawn` does.
 pub fn spawn_in<F>(exec: &ExecutionRef, fut: F) -> JoinHandle<Option<F::Output>>
 where
     F: Future + Send + 'static,
@@ -550,6 +602,12 @@ where
 /// An application that sets a builder knob (`drain_timeout`, `shutdown_timeout`, `unserved`, a
 /// test clock), reads the app between two phases, ends on a future of its own or runs on a
 /// runtime it configures writes the chain itself, on a runtime it starts.
+///
+/// # Errors
+///
+/// [`RunError::Runtime`] when the OS refuses the runtime or the signal thread,
+/// [`RunError::Startup`] when `wire`, `connect` or `listen` refuses the app, and
+/// [`RunError::Shutdown`] when its shutdown recorded failures.
 ///
 /// # Panics
 ///
@@ -676,7 +734,8 @@ fn listening(bound: &BoundAddr) {
 /// text and `Debug` is `Display`, so a `main` returning it prints the report.
 #[non_exhaustive]
 pub enum RunError {
-    /// The tokio runtime could not be built: the OS refused a thread or the I/O driver.
+    /// The tokio runtime, or the thread reading the signals, could not be built: the OS refused a
+    /// thread or the I/O driver.
     Runtime(io::Error),
     /// `wire`, `connect` or `listen` refused the app, and nothing served.
     Startup(StartupError),

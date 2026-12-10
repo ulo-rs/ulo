@@ -1,6 +1,7 @@
 //! Self-imports (step 1) and dependency cycles (step 4), each printed as a full path. An import
 //! cycle through other modules is not refused: an import is a visibility fact, and nothing the
-//! graph orders by reads the import graph as acyclic (§8.2, §9.2).
+//! graph orders by reads the import graph as acyclic. Collection order places each module once
+//! and connect order follows bindings, not imports.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

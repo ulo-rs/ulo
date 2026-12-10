@@ -11,9 +11,12 @@
 //! let client = ClientConfig::builder().with_root_certificates(cert.roots()).with_no_client_auth();
 //! ```
 //!
-//! Nothing is read from disk, so no test depends on where a fixture sits relative to it, and a
-//! certificate is valid from the moment it is made, so none expires under a suite that has not
-//! changed.
+//! Nothing is read from disk, so no test depends on where a fixture sits relative to it, and every
+//! certificate is made by the run that uses it, so none expires under a suite that has not changed.
+//!
+//! The crate is never published. It is a dev-dependency of the crates whose tests serve TLS, which
+//! cargo strips on publishing, and a dependency of `ulo-grpc-interop`, whose `certs DIR` command
+//! writes the interop job's certificates with it.
 
 use std::sync::OnceLock;
 
@@ -37,6 +40,7 @@ impl Certified {
         Certified { cert_pem: cert.pem(), key_pem: key.serialize_pem(), cert_der: cert.der().clone() }
     }
 
+    /// The certificate as PEM.
     pub fn cert_pem(&self) -> &str {
         &self.cert_pem
     }
@@ -46,6 +50,7 @@ impl Certified {
         &self.key_pem
     }
 
+    /// The certificate as DER, the form rustls reports a peer's certificate in.
     pub fn cert_der(&self) -> &CertificateDer<'static> {
         &self.cert_der
     }
@@ -68,6 +73,7 @@ pub struct Ca {
 }
 
 impl Ca {
+    /// A new CA with a key of its own, its certificate allowed to sign certificates at any depth.
     pub fn new() -> Ca {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -84,6 +90,7 @@ impl Ca {
         Certified { cert_pem: cert.pem(), key_pem: key.serialize_pem(), cert_der: cert.der().clone() }
     }
 
+    /// The CA's own certificate as PEM, for a peer configured with a trust file.
     pub fn cert_pem(&self) -> String {
         self.issuer.pem()
     }

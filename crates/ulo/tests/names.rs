@@ -1,10 +1,9 @@
-//! How a wiring report names types and modules (section 10.1, the collision rule): every name is
-//! cut to its last path segment, and a name that would print like a different one in the same
-//! report prints with its full path, only that name.
+//! How a wiring report names types and modules: every name is cut to its last path segment, and a
+//! name that would print like a different one in the same report prints with its full path, only
+//! that name.
 //!
-//! Capabilities pinned: 35 (module identity printed as a readable name in every error), 44 (the
-//! report is one pass over every entry's names). The assertions here are on text because the rule
-//! is about text.
+//! The rule holds for module identities in every error and over the names of all of a report's
+//! entries together. The assertions here are on text because the rule is about text.
 
 #[macro_use]
 mod common;

@@ -1,4 +1,4 @@
-//! `RpcClientModule`: binds an `RpcClient` over one link (transports DESIGN §5.4).
+//! `RpcClientModule`: binds an `RpcClient` over one link.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,7 +10,13 @@ use ulo_transport::Count;
 use crate::client::{RpcClient, UnusableLink, ZeroBytes, ZeroCount, ZeroTimeout};
 use crate::link::Link;
 
-/// Binds `RpcClient` over link `L`, exported, usually keyed so two clients coexist:
+/// The module that binds an [`RpcClient`] over link `L` in an app, exported to the importing
+/// module. Use it to call another service from inside an app; outside one, build the client with
+/// [`RpcClient::new`].
+///
+/// The client is a singleton under the module's qualifier: `.keyed::<Billing>()` binds it as
+/// `Dep<RpcClient, Billing>`, so two clients of two services coexist. A handler or a provider
+/// injects it as a dependency.
 ///
 /// ```
 /// # use std::time::Duration;
@@ -53,6 +59,8 @@ struct Instance(u64);
 static INSTANCES: AtomicU64 = AtomicU64::new(0);
 
 impl<L: Link> RpcClientModule<L> {
+    /// A client module over `link`, with the client's defaults: a five-second timeout, no idle
+    /// timeout, and 1,024 items or 4 MiB of reply items held unread per stream.
     pub fn for_root(link: L) -> Self {
         RpcClientModule {
             link: Arc::new(link),
