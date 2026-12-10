@@ -121,16 +121,34 @@ impl Activation {
     /// # Errors
     ///
     /// What [`unavailable`](Self::unavailable) answers when no socket is left to take, and
-    /// [`ActivationError::Io`] when the socket cannot be made non-blocking.
+    /// [`ActivationError::Io`] when the socket cannot be made non-blocking, which leaves it in the
+    /// table.
     pub fn take(&self, name: &ListenerName) -> Result<TcpListener, ActivationError> {
-        let listener = self
+        self.take_indexed(name).map(|(_, listener)| listener)
+    }
+
+    /// `take`, with the socket's position among `LISTEN_FDS` for [`restore`](Self::restore). A
+    /// socket that cannot be made non-blocking is put back before the error returns.
+    pub(crate) fn take_indexed(&self, name: &ListenerName) -> Result<(usize, TcpListener), ActivationError> {
+        let taken = self
             .sockets()
             .iter_mut()
             .filter(|socket| socket.answers_to(name))
-            .find_map(|socket| socket.listener.take());
-        let Some(listener) = listener else { return Err(self.unavailable(name)) };
-        listener.set_nonblocking(true).map_err(|error| ActivationError::Io(Arc::new(error)))?;
-        Ok(listener)
+            .find_map(|socket| socket.listener.take().map(|listener| (socket.index, listener)));
+        let Some((index, listener)) = taken else { return Err(self.unavailable(name)) };
+        if let Err(error) = listener.set_nonblocking(true) {
+            self.restore(index, listener);
+            return Err(ActivationError::Io(Arc::new(error)));
+        }
+        Ok((index, listener))
+    }
+
+    /// Puts a socket taken from position `index` back, for the next `take` naming it to find. Its
+    /// position keeps the order `take` hands out the sockets one name answers for.
+    pub(crate) fn restore(&self, index: usize, listener: TcpListener) {
+        if let Some(socket) = self.sockets().iter_mut().find(|socket| socket.index == index) {
+            socket.listener = Some(listener);
+        }
     }
 
     fn sockets(&self) -> MutexGuard<'_, Vec<Inherited>> {
