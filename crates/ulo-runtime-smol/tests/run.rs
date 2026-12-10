@@ -4,7 +4,8 @@
 //! signal; a second signal while a hook holds the shutdown ends the process at once with the
 //! signal's status and one line on stderr; with no subscriber set, `run` writes the `listening`
 //! line to stderr. In this process, a startup that fails, a port already held or an init hook's
-//! error, answers `RunError::Startup` and serves nothing.
+//! error, answers `RunError::Startup` and serves nothing, and a `RunError::Runtime` reports its OS
+//! error once.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
@@ -434,4 +435,18 @@ fn an_init_hook_s_error_is_a_startup_error_and_nothing_binds() {
     }
     assert!(!reached.bind.load(Ordering::SeqCst), "the server bound after an init hook failed");
     assert!(!reached.serve.load(Ordering::SeqCst), "the server served after an init hook failed");
+}
+
+/// The OS error's text appears once in the report a chain reporter prints: in the variant's text,
+/// which leaves its source to the `io::Error`'s own.
+#[test]
+fn a_runtime_error_prints_its_io_error_once() {
+    let error = RunError::Runtime(std::io::Error::other("no threads left"));
+    let mut report = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(next) = source {
+        report.push_str(&format!(": {next}"));
+        source = next.source();
+    }
+    assert_eq!(report.matches("no threads left").count(), 1, "the report repeats the OS error: {report}");
 }

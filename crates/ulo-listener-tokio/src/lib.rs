@@ -23,9 +23,9 @@
 //! ```
 //!
 //! It adopts the sockets `ulo-net` bound or inherited, so endpoints, port 0 and socket activation
-//! behave as on every other listener. Adopting needs a tokio runtime current: an app whose
-//! runtime is `ulo_runtime_tokio::Tokio` binds its servers inside one, and any other app's `bind` is
-//! refused naming the listener.
+//! behave as on every other listener. Adopting needs a tokio runtime current, built with
+//! `enable_io`: an app whose runtime is `ulo_runtime_tokio::Tokio` binds its servers inside one,
+//! and any other app's `bind` is refused naming the listener.
 //!
 //! # Supported
 //!
@@ -39,8 +39,7 @@
 //! - A `listen` awaited on a thread with no tokio runtime current, which is where an app on another
 //!   runtime binds: the bind fails, since tokio's sockets register with the current runtime's
 //!   reactor. A smol app uses `ulo-listener-smol`.
-//! - A tokio runtime built without `enable_io`: adopting a socket panics inside tokio, at the
-//!   app's `listen`, rather than failing the bind.
+//! - A tokio runtime built without `enable_io`: the app's `listen` fails naming the listener.
 //! - Unix domain sockets.
 
 #![warn(missing_docs)]
@@ -62,13 +61,11 @@ use ulo_net::rustls::ServerConfig;
 /// One socket adopted into tokio's reactor, with its TLS acceptor when the server has TLS.
 ///
 /// [`Listener::adopt`] fails with an `io::Error` naming the endpoint when no tokio runtime is
-/// current on the calling thread. The TLS handshake runs on the connection's task, not in
-/// [`Listener::accept`].
-///
-/// # Panics
-///
-/// [`Listener::adopt`] panics, as `tokio::net::TcpListener::from_std` does, when the current tokio
-/// runtime was built without `enable_io`.
+/// current on the calling thread, and when the current one was built without `enable_io`; the
+/// socket is closed in both cases. tokio refuses the second case by panicking, and the listener
+/// catches the panic: the panic hook still runs, the default one writing tokio's message to
+/// stderr, and a build with `panic = "abort"` aborts there. The TLS handshake runs on the
+/// connection's task, not in [`Listener::accept`].
 pub struct TokioListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
@@ -85,7 +82,20 @@ impl Listener for TokioListener {
                 listener.endpoint()
             )));
         }
-        let tcp = TcpListener::from_std(listener.into_std())?;
+        let endpoint = listener.endpoint().clone();
+        let std = listener.into_std();
+        // tokio has no fallible way to ask whether the current runtime has an I/O driver: on one
+        // built without `enable_io`, registering the socket panics. The runtime is checked present
+        // above, so the I/O driver is the panic left to catch.
+        let tcp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| TcpListener::from_std(std))) {
+            Ok(adopted) => adopted?,
+            Err(_) => {
+                return Err(io::Error::other(format!(
+                    "the tokio listener cannot adopt {endpoint}: the current tokio runtime has no I/O driver; build it with \
+                     `enable_io` or `enable_all`"
+                )));
+            }
+        };
         Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from) })
     }
 

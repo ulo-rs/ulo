@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::ServerConfig;
+use rustls::crypto::CryptoProvider;
 use rustls_pki_types::pem::{self, PemObject};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -17,9 +18,10 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 /// startup as `StartupError::Configure` beside every other configuration error, never inside the
 /// serve loop. ALPN is set per transport at load: `h2` and `http/1.1` for HTTP, `h2` for gRPC.
 ///
-/// The PEM constructors build a configuration with rustls's `ring` provider, whatever provider the
-/// process installed as rustls's default, TLS 1.2 and 1.3, and no client authentication;
-/// [`from_config`](Self::from_config) covers anything else, another provider included.
+/// The PEM constructors build a configuration with the crypto provider the process installed as
+/// rustls's default (`CryptoProvider::install_default`), read at [`load`](Self::load), or with
+/// rustls's `ring` provider when none is installed; loading installs none. They enable TLS 1.2 and
+/// 1.3 and no client authentication; [`from_config`](Self::from_config) covers anything else.
 ///
 /// ```
 /// use ulo_net::Tls;
@@ -61,7 +63,8 @@ impl Tls {
 
     /// A rustls configuration built by the caller, for what the PEM constructors cannot say:
     /// verifying client certificates (`with_client_cert_verifier`), a certificate resolver that
-    /// picks by SNI, session tickets, a crypto provider other than the default.
+    /// picks by SNI, session tickets, a crypto provider other than the one the PEM constructors
+    /// pick.
     ///
     /// The server still sets the ALPN protocols its transport needs, so HTTP/2 is not switched off
     /// by accident. At [`load`](Self::load) the given `alpn_protocols` are read against the
@@ -120,9 +123,7 @@ impl Tls {
             ),
             Source::Config(_) => unreachable!("a given configuration returned above"),
         };
-        // An explicit provider rather than the process default, which panics when the build
-        // enables both rustls backends and nothing installed one.
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = CryptoProvider::get_default().map_or_else(ring, Arc::clone);
         // rustls would refuse these bytes inside `with_single_cert` with a free-text error; asking
         // the provider first keeps the cause a variant of ours.
         if provider.key_provider.load_private_key(key.clone_key()).is_err() {
@@ -142,6 +143,17 @@ impl Tls {
         config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
         Ok(Arc::new(config))
     }
+}
+
+/// rustls's `ring` provider, the backend this crate enables, for a process that installed no
+/// default. Named here rather than taken from `ServerConfig::builder`, which installs a process
+/// default as a side effect and panics when the build enables both rustls backends.
+// rustls 0.23.48 deprecates `ring::default_provider` for lacking post-quantum key exchange and
+// offers no other way to build the `ring` provider. `allow` rather than `expect`, since older 0.23
+// releases carry no deprecation.
+#[allow(deprecated)]
+fn ring() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 fn key_path(source: &Source) -> Option<PathBuf> {

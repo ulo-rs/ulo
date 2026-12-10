@@ -2,12 +2,14 @@
 
 use std::future::{Future, poll_fn};
 use std::io;
-use std::pin::pin;
+use std::panic::AssertUnwindSafe;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use ulo::{BoxError, Refused, Runtime};
+use ulo::{BoxError, Refused, Runtime, TaskHandle};
 use ulo_http::ConnInfo;
 use ulo_net::BoundListener;
 use ulo_net::rustls::ServerConfig;
@@ -68,10 +70,12 @@ struct Signals {
     draining: Watch<bool>,
     /// Raised by `close`: the connections still open are aborted.
     closing: Watch<bool>,
-    /// Raised once nothing is left serving: `run` has ended with every connection, or `drain` or
-    /// `close` released the listeners of a `run` that never started. `drain` and `close` wait on
-    /// it.
+    /// Raised once nothing is left serving: `run` and every accept loop it spawned have ended,
+    /// each loop after its connections' tasks, or `drain` or `close` released the listeners of a
+    /// `run` that never started. `drain` and `close` wait on it.
     finished: Watch<bool>,
+    /// The [`Live`] parts of a `run` not yet dropped.
+    live: AtomicUsize,
 }
 
 impl Signals {
@@ -115,7 +119,12 @@ impl<L: Listener> Serve<L> {
             runtime,
             handshake_timeout: config.handshake_timeout,
             read_count: config.read_count.clone(),
-            signals: Arc::new(Signals { draining: Watch::new(false), closing: Watch::new(false), finished: Watch::new(false) }),
+            signals: Arc::new(Signals {
+                draining: Watch::new(false),
+                closing: Watch::new(false),
+                finished: Watch::new(false),
+                live: AtomicUsize::new(0),
+            }),
             turns: Turns::default(),
         })
     }
@@ -131,13 +140,15 @@ impl<L: Listener> Serve<L> {
     /// its handshake, which the drain abandons. A second call, or one after `drain` or `close`,
     /// returns at once.
     ///
-    /// Dropping the future marks the run finished, so a waiting `drain` or `close` returns; the
-    /// accept loops it spawned are aborted, and each aborts its connection tasks. That `drain` or
-    /// `close` can return before the aborted tasks have ended.
+    /// Dropping the future aborts the connections, as [`close`](Self::close) does, and the accept
+    /// loops it spawned end once their connections' tasks have. A waiting `drain` or `close`
+    /// returns then, not at the drop.
     ///
     /// # Errors
     ///
-    /// An accept loop that panicked. A failed accept is not an error: the loop logs it and retries.
+    /// An accept loop that panicked, once the connections it accepted have been aborted and their
+    /// tasks have ended; the other loops abort theirs and end as they do for a dropped future. A
+    /// failed accept is not an error: the loop logs it and retries.
     pub async fn run<F, Fut>(&self, connection: F) -> Result<(), BoxError>
     where
         F: Fn(Accepted<L>) -> Fut + Send + Sync + 'static,
@@ -145,11 +156,13 @@ impl<L: Listener> Serve<L> {
     {
         let taken = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).take();
         let Some(listeners) = taken else { return Ok(()) };
-        let _finish = Finish(Arc::clone(&self.signals));
+        let mut run = Running { _live: Live::new(&self.signals), signals: Arc::clone(&self.signals), loops: Vec::new() };
         let connection = Arc::new(connection);
-        let mut loops = TaskSet::new(Arc::clone(&self.runtime) as Arc<dyn ulo::Spawn>);
         for listener in listeners {
-            loops.spawn(accept_loop(
+            // Held by the spawned future from here, so a loop the runtime drops unrun still lets
+            // `finished` rise.
+            let live = Live::new(&self.signals);
+            let accepting = accept_loop(
                 listener,
                 Arc::clone(&connection),
                 Arc::clone(&self.runtime),
@@ -157,9 +170,23 @@ impl<L: Listener> Serve<L> {
                 self.read_count.clone(),
                 Arc::clone(&self.signals),
                 self.turns.clone(),
-            ));
+            );
+            run.loops.push(self.runtime.spawn(Box::pin(async move {
+                let _live = live;
+                accepting.await;
+            })));
         }
-        while let Some(end) = loops.join_next().await {
+        while !run.loops.is_empty() {
+            let (index, end) = poll_fn(|cx| {
+                for (index, accepting) in run.loops.iter_mut().enumerate() {
+                    if let Poll::Ready(end) = Pin::new(accepting).poll(cx) {
+                        return Poll::Ready((index, end));
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+            run.loops.swap_remove(index);
             if let ulo::TaskEnd::Panicked(panic) = end {
                 return Err(format!("an accept loop panicked: {panic}").into());
             }
@@ -221,12 +248,40 @@ impl<L: Listener> Drop for AbortOnDrop<'_, L> {
     }
 }
 
-/// Marks `run` finished however its future ends, dropped included.
-struct Finish(Arc<Signals>);
+/// One part of a `run` still serving: the run itself and each accept loop hold one, and the last
+/// to drop raises `finished`. A loop's drops when its task ends, after its connections' tasks.
+struct Live(Arc<Signals>);
 
-impl Drop for Finish {
+impl Live {
+    fn new(signals: &Arc<Signals>) -> Live {
+        signals.live.fetch_add(1, Ordering::AcqRel);
+        Live(Arc::clone(signals))
+    }
+}
+
+impl Drop for Live {
     fn drop(&mut self) {
-        Signals::raise(&self.0.finished);
+        if self.0.live.fetch_sub(1, Ordering::AcqRel) == 1 {
+            Signals::raise(&self.0.finished);
+        }
+    }
+}
+
+/// `run`'s accept loops. Dropped with loops still running, it raises `closing`, so each loop
+/// aborts its connections, waits for their tasks to end and returns. The handles are dropped
+/// rather than aborted, which detaches the loops: aborting one would drop its connections' handles
+/// with no one waiting for their tasks to end.
+struct Running {
+    _live: Live,
+    signals: Arc<Signals>,
+    loops: Vec<TaskHandle>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.loops.is_empty() {
+            Signals::raise(&self.signals.closing);
+        }
     }
 }
 
@@ -240,7 +295,8 @@ enum Woke<T> {
 
 /// Accepts on one listener until the drain, then waits for its connections to end. `close` aborts
 /// the connections still running, waiting for each abort to take effect, and the loop then
-/// returns. Dropping the listener at the drain is what stops accepting.
+/// returns. Dropping the listener at the drain is what stops accepting. A panic aborts the
+/// connections and waits for their tasks to end before it unwinds out of the loop's task.
 async fn accept_loop<L, F, Fut>(
     listener: L,
     connection: Arc<F>,
@@ -255,6 +311,40 @@ async fn accept_loop<L, F, Fut>(
     Fut: Future<Output = ()> + Send + 'static,
 {
     let mut connections = TaskSet::new(Arc::clone(&runtime) as Arc<dyn ulo::Spawn>);
+    let panicked = {
+        let mut accepting =
+            pin!(accepting(listener, connection, runtime, handshake_timeout, read_count, signals, turns, &mut connections));
+        poll_fn(|cx| match std::panic::catch_unwind(AssertUnwindSafe(|| accepting.as_mut().poll(cx))) {
+            Ok(Poll::Ready(())) => Poll::Ready(None),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(panic) => Poll::Ready(Some(panic)),
+        })
+        .await
+    };
+    if let Some(panic) = panicked {
+        connections.abort_all();
+        connections.join_all().await;
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// The body of [`accept_loop`]. The connections are the caller's `TaskSet`, so a panic here leaves
+/// them to the caller to abort and wait for.
+#[allow(clippy::too_many_arguments)]
+async fn accepting<L, F, Fut>(
+    listener: L,
+    connection: Arc<F>,
+    runtime: Arc<dyn Runtime>,
+    handshake_timeout: Option<Duration>,
+    read_count: ReadCount,
+    signals: Arc<Signals>,
+    turns: Turns,
+    connections: &mut TaskSet,
+) where
+    L: Listener,
+    F: Fn(Accepted<L>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     loop {
         let woke = {
             let busy = !connections.is_empty();

@@ -12,6 +12,7 @@ mod support;
 use std::convert::Infallible;
 use std::future::pending;
 use std::io;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -26,7 +27,7 @@ use ulo_server_hyper::{Accepted, FuturesIo, Incoming, Listener, ReadCount, Serve
 use ulo_net::rustls::ServerConfig;
 use ulo_net::{BoundListener, Endpoint};
 
-use support::{Counting, PATIENCE, on_smol, within};
+use support::{Counting, Lingering, PATIENCE, on_smol, within};
 
 /// A listener over `async-net` whose connections need no handshake.
 struct Plain {
@@ -458,5 +459,134 @@ fn a_serve_dropped_unserved_releases_its_listeners() {
         drop(serve);
         let rebound = std::net::TcpListener::bind(addr).unwrap_or_else(|error| panic!("{addr} was not released by the dropped `Serve`: {error}"));
         assert_eq!(rebound.local_addr().expect("the rebound address"), addr);
+    });
+}
+
+/// Whether `fut` is ready on one poll.
+async fn ready_on_one_poll<F: Future>(mut fut: Pin<&mut F>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx).is_ready())).await
+}
+
+#[test]
+fn a_dropped_run_finishes_only_once_its_connections_have_ended() {
+    on_smol(|smol| async move {
+        let lingering = Lingering::new(smol);
+        let runtime: Arc<dyn Runtime> = Arc::new(lingering.clone());
+        let listener = port_zero();
+        let addr = listener.local_addr();
+        let serve = Serve::<Plain>::new(vec![listener], None, &ServeConfig::default(), Arc::clone(&runtime)).expect("adopted");
+        let (started, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let mut run = {
+            let (started, dropped) = (Arc::clone(&started), Arc::clone(&dropped));
+            Box::pin(serve.run(move |accepted: Accepted<Plain>| {
+                let (started, dropped) = (Arc::clone(&started), Arc::clone(&dropped));
+                async move {
+                    let _io = accepted.io;
+                    let _dropped = Dropped(dropped);
+                    started.store(true, Ordering::SeqCst);
+                    // Ignores the drain: only an abort ends it.
+                    pending::<()>().await;
+                }
+            }))
+        };
+        assert!(!ready_on_one_poll(run.as_mut()).await, "`run` ended with its listener open");
+        let _held = TcpStream::connect(addr).await.expect("the server accepts");
+        within("the connection reaching the closure", async {
+            while !started.load(Ordering::SeqCst) {
+                runtime.sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        drop(run);
+
+        // The gate holds each abort until it lets that one through, first asked first. Only the
+        // connection is aborted: a loop aborted rather than left to end would be first, and
+        // releasing it would leave the connection running.
+        let mut drain = pin!(serve.drain());
+        assert!(!ready_on_one_poll(drain.as_mut()).await, "the drain returned while the dropped run's connection was still running");
+        within("the connection's abort reaching the gate", async {
+            while lingering.gate.held() == 0 {
+                runtime.sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        lingering.gate.release_first();
+        within("the drain", drain).await;
+        assert!(dropped.load(Ordering::SeqCst), "the drain returned before the connection's task had ended");
+    });
+}
+
+/// A listener that accepts one connection and panics at the next accept.
+struct PanicsAtSecond {
+    tcp: TcpListener,
+    accepts: AtomicUsize,
+}
+
+impl Listener for PanicsAtSecond {
+    type Io = FuturesIo<TcpStream>;
+
+    fn adopt(listener: BoundListener, _tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
+        Ok(PanicsAtSecond { tcp: TcpListener::try_from(listener.into_std())?, accepts: AtomicUsize::new(0) })
+    }
+
+    async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
+        assert_eq!(self.accepts.fetch_add(1, Ordering::SeqCst), 0, "the listener panics at its second accept");
+        let (stream, peer) = self.tcp.accept().await?;
+        let local = stream.local_addr().ok();
+        Ok(Incoming::plain(FuturesIo::new(stream), peer, local))
+    }
+}
+
+#[test]
+fn a_loop_that_panicked_ends_only_once_its_connections_have_ended() {
+    // On one thread the loop's task finishes the poll in which it panicked before the test's task
+    // runs again, so the checks below see the loop after its panic, never partway through it.
+    let smol = ulo_runtime_smol::Smol::new(Arc::new(ulo_runtime_smol::Executor::new())).with_workers(0);
+    smol.clone().block_on(async move {
+        let lingering = Lingering::new(smol);
+        let runtime: Arc<dyn Runtime> = Arc::new(lingering.clone());
+        let listener = port_zero();
+        let addr = listener.local_addr();
+        let serve = Serve::<PanicsAtSecond>::new(vec![listener], None, &ServeConfig::default(), Arc::clone(&runtime)).expect("adopted");
+        let (started, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let mut run = {
+            let (started, dropped) = (Arc::clone(&started), Arc::clone(&dropped));
+            pin!(serve.run(move |accepted: Accepted<PanicsAtSecond>| {
+                let (started, dropped) = (Arc::clone(&started), Arc::clone(&dropped));
+                async move {
+                    let _io = accepted.io;
+                    let _dropped = Dropped(dropped);
+                    started.store(true, Ordering::SeqCst);
+                    pending::<()>().await;
+                }
+            }))
+        };
+        assert!(!ready_on_one_poll(run.as_mut()).await, "`run` ended with its listener open");
+        let _held = TcpStream::connect(addr).await.expect("the server accepts");
+        within("the connection reaching the closure, its abort held", async {
+            while !started.load(Ordering::SeqCst) || lingering.gate.held() == 0 {
+                runtime.sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+
+        let mut answer = None;
+        std::future::poll_fn(|cx| {
+            if let std::task::Poll::Ready(ended) = run.as_mut().poll(cx) {
+                answer = Some(ended);
+            }
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let mut drain = pin!(serve.drain());
+        assert!(!ready_on_one_poll(drain.as_mut()).await, "the drain returned while the panicked loop's connection was still running");
+        lingering.gate.release_first();
+        let answer = match answer {
+            Some(answer) => answer,
+            None => within("`run` answering the panic", run).await,
+        };
+        assert!(answer.is_err_and(|error| error.to_string().contains("panics at its second accept")), "`run` did not answer the panic");
+        within("the drain", drain).await;
+        assert!(dropped.load(Ordering::SeqCst), "the drain returned before the connection's task had ended");
     });
 }
