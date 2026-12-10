@@ -244,6 +244,51 @@ fn a_module_binding_dyn_timer_is_a_second_source() {
     assert_eq!(sources, 2, "the app's clock and the module's");
 }
 
+/// A root importing a module that exports its own `dyn Timer`, beside a service reading one.
+fn root_with_a_second_clock() -> Mod<A> {
+    Mod::<A>::new(|m| {
+        m.import(Mod::<Svc>::new(|m| {
+            m.singleton(|| async { Frozen::new() }).also_as::<dyn Timer>(|a| a);
+            m.export::<dyn Timer>();
+        }));
+        m.singleton(|_t: Dep<dyn Timer>| async { Svc });
+    })
+}
+
+/// The app's entry among the `dyn Timer` report's sources, as `(file, line)`.
+fn app_source(errors: &ulo::WiringErrors) -> (String, u32) {
+    let sources = entry!(errors, WiringError::Ambiguous { sources, .. } => sources.clone());
+    let (_, at) = sources
+        .iter()
+        .find(|(module, _)| module.to_string().contains("AppBuilder::"))
+        .unwrap_or_else(|| panic!("no source is the app's: {errors}"));
+    (at.file().to_owned(), at.line())
+}
+
+#[tokio::test]
+async fn the_apps_clock_binding_names_the_builder_call_that_supplied_it() {
+    let line = line!() + 1;
+    let errors = wire_err_with(App::builder(root_with_a_second_clock()).timer(Frozen::new()));
+    assert_eq!(app_source(&errors), (file!().to_owned(), line), "{errors}");
+
+    let line = line!() + 1;
+    let errors = wire_err_with(App::builder(root_with_a_second_clock()).runtime(ulo_runtime_tokio::Tokio::current()));
+    assert_eq!(app_source(&errors), (file!().to_owned(), line), "a runtime with no `.timer(..)` supplies the clock: {errors}");
+
+    let builder = App::builder(root_with_a_second_clock()).runtime(ulo_runtime_tokio::Tokio::current());
+    let line = line!() + 1;
+    let errors = wire_err_with(builder.timer(Frozen::new()));
+    assert_eq!(app_source(&errors), (file!().to_owned(), line), "an explicit timer supplies the clock: {errors}");
+
+    let line = line!() + 1;
+    let errors = wiring_errors(ulo::testing::TestApp::of(root_with_a_second_clock()).timer(Frozen::new()).wire());
+    assert_eq!(app_source(&errors), (file!().to_owned(), line), "through `TestApp::timer`: {errors}");
+
+    let line = line!() + 1;
+    let errors = wiring_errors(ulo::testing::TestApp::of(root_with_a_second_clock()).runtime(ulo_runtime_tokio::Tokio::current()).wire());
+    assert_eq!(app_source(&errors), (file!().to_owned(), line), "through `TestApp::runtime`: {errors}");
+}
+
 // ---- Zero bounds (A3): refused on every item `resolve_bound` resolves, whatever the clock. ----
 
 const ZERO: Duration = Duration::ZERO;

@@ -38,6 +38,9 @@ pub(crate) struct WireEnv {
     /// When set, bound beside it under `dyn Runtime`. Its clock is `timer`, the same object unless a
     /// `.timer(..)` was given, in either order with `.runtime(..)`.
     pub(crate) runtime: Option<Arc<dyn Runtime>>,
+    /// The builder calls that supplied `timer` and `runtime`, recorded as each binding's location.
+    pub(crate) timer_at: Option<&'static Location<'static>>,
+    pub(crate) runtime_at: Option<&'static Location<'static>>,
     /// The builder knobs that were set: each is a wiring error without a `Timer` (step 6).
     pub(crate) knobs_set: Vec<&'static str>,
     /// The default knobs set to zero, with the call that set each (step 6).
@@ -49,7 +52,7 @@ pub(crate) struct WireEnv {
 pub(crate) fn wire(root: Box<dyn Module>, env: &WireEnv, plan: Option<TestPlan>) -> Result<Graph, WiringErrors> {
     let mut registry = register::register_all(root, plan.as_ref());
     if let Some(timer) = &env.timer {
-        add_timer_module(&mut registry, timer, env.runtime.as_ref());
+        add_timer_module(&mut registry, env, timer);
     }
     let mut graph = Graph::empty();
     let mut steps = Steps::default();
@@ -214,12 +217,14 @@ fn check(graph: &mut Graph, declared: &Declared, env: &WireEnv, steps: &mut Step
 struct TimerModule;
 
 /// First in collection order: it imports nothing, and every module sees it as a global.
-fn add_timer_module(registry: &mut Registry, timer: &Arc<dyn Timer>, runtime: Option<&Arc<dyn Runtime>>) {
+fn add_timer_module(registry: &mut Registry, env: &WireEnv, timer: &Arc<dyn Timer>) {
+    let runtime = env.runtime.as_ref();
     let label = if runtime.is_some() { "AppBuilder::runtime" } else { "AppBuilder::timer" };
     let identity = ModuleIdentity::of_type::<TimerModule>().label(label);
     let mut node = ModuleNode::new(identity.clone());
     node.global = true;
-    let location = Location::caller();
+    // Both builder calls that set a clock record their caller; the fallback is never taken.
+    let location = env.timer_at.unwrap_or(Location::caller());
     let key = Key::of::<dyn Timer, ()>();
     node.bindings.push(BindingRecord::new(
         key,
@@ -232,6 +237,7 @@ fn add_timer_module(registry: &mut Registry, timer: &Arc<dyn Timer>, runtime: Op
     ));
     node.exports.push(ExportRecord { key, reexport: false, location });
     if let Some(runtime) = runtime {
+        let location = env.runtime_at.unwrap_or(location);
         let key = Key::of::<dyn Runtime, ()>();
         node.bindings.push(BindingRecord::new(
             key,

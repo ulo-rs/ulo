@@ -194,7 +194,7 @@ impl AppShared {
         terminal: bool,
         opened_by: Option<Arc<Building>>,
     ) -> Result<Execution, Closed> {
-        // A span in `opts` is read by `execute` alone; a transport traces through `span::call`.
+        // A span in `opts` is taken by the caller, `execute` or `Execution::open`, before this.
         // Entered before the phase check, so a drain that begins after the check passes finds
         // the entry; a refusal drops it again. The phase check counts a refused terminal
         // execution itself.
@@ -244,9 +244,8 @@ impl AppShared {
     {
         let span = opts.span.take();
         let exec = self.open(module, opts, false, opened_by)?;
-        if let (Some(span), Some(source)) = (&span, self.trace_source.get()) {
-            let own = source.start(span, exec.shared.trace());
-            exec.set_trace(own);
+        if let Some(span) = &span {
+            self.start_trace(&exec, span);
         }
         let run = async {
             match self.deadline_sleep(&exec) {
@@ -260,6 +259,16 @@ impl AppShared {
         };
         drop(exec);
         Ok(out)
+    }
+
+    /// Hands `span`, not yet entered, and `exec`'s inbound context to the app's `TraceSource` and
+    /// records the answer as `exec`'s own context. No source bound, or `TraceMode::Off`, which
+    /// leaves the source unset, starts nothing.
+    pub(crate) fn start_trace(&self, exec: &Execution, span: &tracing::Span) {
+        if let Some(source) = self.trace_source.get() {
+            let own = source.start(span, exec.shared.trace());
+            exec.set_trace(own);
+        }
     }
 
     /// The sleep that ends at `exec`'s deadline on the app's `Timer`. A deadline already past

@@ -110,7 +110,9 @@ pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
 ///
 /// Also runs when `connect` or a [`load`](crate::AppHandle::load) fails after this type had
 /// initialized: its init hook completed, or, with none, it was built and checked. What it records
-/// there is in the startup error's `teardown`. A failed `listen()` does not run it.
+/// there is in the startup error's `teardown`. A failed `listen()` runs it too, for every type that
+/// had initialized, after closing the servers already bound; what it records there is in
+/// `StartupError::Bind`'s `teardown` or in `ConfigureErrors::teardown`.
 ///
 /// From the first destroy hook on, a singleton lookup through [`App::get`](crate::App) or an
 /// [`AppHandle`](crate::AppHandle) answers `LookupError::Closed`; the singletons this type
@@ -132,6 +134,8 @@ pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
 /// At shutdown the hook is also cut by
 /// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
 /// started when it expires is skipped.
+/// A shutdown whose `close` or `serve` future is dropped while the hook runs cuts it there, and
+/// the `close` or `serve` that resumes the shutdown runs it again from its start.
 pub trait OnModuleDestroy: Construct<Scope: HookCapable> {
     /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
@@ -160,6 +164,8 @@ pub trait OnModuleDestroy: Construct<Scope: HookCapable> {
 /// The hook is also cut by
 /// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
 /// started when it expires is skipped.
+/// A shutdown whose `close` or `serve` future is dropped while the hook runs cuts it there, and
+/// the `close` or `serve` that resumes the shutdown runs it again from its start.
 pub trait BeforeApplicationShutdown: Construct<Scope: HookCapable> {
     /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
@@ -187,6 +193,8 @@ pub trait BeforeApplicationShutdown: Construct<Scope: HookCapable> {
 /// The hook is also cut by
 /// [`AppBuilder::shutdown_timeout`](crate::AppBuilder::shutdown_timeout), and a hook not yet
 /// started when it expires is skipped.
+/// A shutdown whose `close` or `serve` future is dropped while the hook runs cuts it there, and
+/// the `close` or `serve` that resumes the shutdown runs it again from its start.
 ///
 /// ```
 /// use ulo::{OnApplicationShutdown, Signal, injectable};

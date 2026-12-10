@@ -180,6 +180,8 @@ async fn guards_are_built_one_by_one_and_lower_stages_wait() {
     assert_eq!(log.events(), strs(&["build g1", "guard g1", "build r1", "guard r1"]));
     let rejected = err.downcast_ref::<GuardRejected>().expect("a refusal is a GuardRejected");
     assert_eq!(rejected.guard, type_name::<G>());
+    assert_eq!(rejected.to_string(), "guard `G` refused the call", "the report names the guard short");
+    assert_eq!(format!("{rejected:#}"), format!("guard `{}` refused the call", type_name::<G>()));
     drop(handler);
     close(app).await;
 }

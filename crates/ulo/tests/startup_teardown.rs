@@ -625,7 +625,12 @@ async fn a_trace_source_failure_runs_every_destroy_hook_in_reverse() {
         m.execution(|| async { PerCallSource }).also_as::<dyn ulo::TraceSource>(|a| a);
     }))
     .await;
-    assert!(matches!(&error, StartupError::Connect { error, .. } if matches!(**error, ConnectError::Construct { .. })), "got: {error}");
+    assert!(
+        matches!(&error, StartupError::Connect { error, .. }
+            if matches!(&**error, ConnectError::TraceSource { error: ulo::LookupError::ExecutionRequired { .. }, .. })),
+        "a lookup that is not a construction is not reported as one; got: {error}"
+    );
+    assert!(ulo::is_permanent(&error), "the graph decides the lookup: {error}");
     assert_eq!(destroyed(&log), ["s2 destroy", "s1 destroy"], "the source is read once every init stage completed");
 }
 

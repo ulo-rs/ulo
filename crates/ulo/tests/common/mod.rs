@@ -584,6 +584,7 @@ pub struct TestServer<T> {
     app: Option<ulo::AppHandle>,
     fail_prepare: bool,
     fail_bind: bool,
+    panic_bind: bool,
     permanent: bool,
     shut_down: bool,
     close: CloseMode,
@@ -599,6 +600,7 @@ impl<T: Transport> TestServer<T> {
             app: None,
             fail_prepare: false,
             fail_bind: false,
+            panic_bind: false,
             permanent: false,
             shut_down: false,
             close: CloseMode::Ok,
@@ -614,6 +616,12 @@ impl<T: Transport> TestServer<T> {
 
     pub fn fail_bind(mut self) -> Self {
         self.fail_bind = true;
+        self
+    }
+
+    /// `bind` panics with `bind <name> panicked`.
+    pub fn panic_bind(mut self) -> Self {
+        self.panic_bind = true;
         self
     }
 
@@ -662,6 +670,9 @@ impl<T: Transport> ulo::Server for TestServer<T> {
 
     async fn bind(&mut self, _mounted: ulo::Mounted<'_, T>) -> Result<(), BoxError> {
         self.log.push(format!("bind {}", self.name));
+        if self.panic_bind {
+            panic!("bind {} panicked", self.name);
+        }
         if self.fail_bind { Err(self.refusal("bind refused")) } else { Ok(()) }
     }
 

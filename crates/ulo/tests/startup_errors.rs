@@ -136,6 +136,9 @@ async fn a_bind_that_the_dead_runtime_refused_is_permanent_and_carries_the_shutd
         .unwrap_or_else(|| panic!("the `Permanent` does not hold a `RuntimeShutDown`: {source}"));
     assert_eq!(shut_down.reason(), ulo::RUNTIME_SHUT_DOWN);
     assert!(shut_down.source().is_some_and(|e| e.is::<ulo::Refused>()), "the runtime's `Refused` is the cause");
+    // The report reads as the wrapped error, the marker's label left out.
+    let text = source.to_string();
+    assert!(text.starts_with(&shut_down.to_string()) && !text.contains("permanent failure"), "{text}");
 }
 
 mod ulo_dummy {
@@ -203,6 +206,23 @@ async fn permanence_follows_the_error_and_the_phase() {
     let runtimeless = listen_err(App::builder(Empty), vec![server(TestServer::<TA>::new("a", &log))]).await;
     assert!(matches!(runtimeless, StartupError::Bind { .. }));
     assert!(ulo::is_permanent(&runtimeless), "`RuntimeMissing` is permanent");
+}
+
+/// A reporter that prints each error down `source()` prints a `Permanent`'s label, then the
+/// wrapped error's text once, and a search by type down the chain reaches the wrapped error.
+#[test]
+fn a_permanent_prints_the_wrapped_text_once_in_a_chain_report() {
+    let error = Permanent::new(Boom::new("db refused"));
+    let mut texts = vec![error.to_string()];
+    let mut found = false;
+    let mut next = error.source();
+    while let Some(cause) = next {
+        found |= cause.is::<Boom>();
+        texts.push(cause.to_string());
+        next = cause.source();
+    }
+    assert_eq!(texts, ["permanent failure", "db refused"]);
+    assert!(found, "the wrapped error is not down the chain");
 }
 
 #[tokio::test]

@@ -48,16 +48,23 @@ fn status(up: bool) -> &'static str {
 /// reason is read rather than moved: its chain is flattened here, as the core flattens one, and the
 /// text redacted.
 fn redacted(reason: &BoxError, app: &AppHandle) -> String {
-    let error: &(dyn Error + 'static) = &**reason;
+    let mut error: &(dyn Error + 'static) = &**reason;
+    let mut links = 0;
+    while error.is::<ulo::Permanent>()
+        && links < MAX_CHAIN
+        && let Some(wrapped) = error.source()
+    {
+        error = wrapped;
+        links += 1;
+    }
     let mut text = error.to_string();
     let mut next = error.source();
-    let mut links = 0;
     while let Some(cause) = next {
         if links == MAX_CHAIN {
             break;
         }
         let message = cause.to_string();
-        if !message.is_empty() && !text.contains(&message) {
+        if !cause.is::<ulo::Permanent>() && !message.is_empty() && !text.contains(&message) {
             text.push_str(": ");
             text.push_str(&message);
         }

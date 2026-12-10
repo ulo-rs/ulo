@@ -219,7 +219,7 @@ impl<S, B> SingleBinding for Binding<S, B> {}
 /// that reads execution data, are refused at `wire()` as
 /// [`WiringError::HooksOnPerExecution`](crate::WiringError::HooksOnPerExecution). Sealed.
 #[diagnostic::on_unimplemented(
-    message = "closure hooks and readiness checks exist on singleton handles only",
+    message = "closure hooks and readiness checks exist on singleton and `Auto` handles only",
     label = "this binding is execution-scoped or transient",
     note = "register the factory with `singleton(..)`, or move the hook to a singleton"
 )]

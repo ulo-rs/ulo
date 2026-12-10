@@ -24,6 +24,13 @@
 //! Stop accepting still runs, and each `close` still starts with nothing left of the cap: one that
 //! does not finish on its first poll is dropped and recorded as `ShutdownFailure::Close` with
 //! `TimedOut { limit: ShutdownCap }`.
+//!
+//! A runner dropped mid-sequence leaves its position in `Progress`, and the next runner resumes
+//! from it. A hook, a transport's `drain` and a transport's `close` each count as done once they
+//! have completed: the drop cuts the one under way, and the resumed sequence runs it again.
+//!
+//! A `listen()` that fails after `connect` runs the destroy step alone, as this shutdown, through
+//! `listen_failed`.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -53,8 +60,8 @@ pub(crate) struct ShutdownCell {
     triggered: Notify,
     outcome: OnceCell<Result<Shutdown, ShutdownError>>,
     /// Where the sequence stands. A caller whose future is dropped mid-sequence leaves it here,
-    /// and the next `serve` or `close` caller to take over the outcome resumes from it, so no
-    /// hook runs twice.
+    /// and the next `serve` or `close` caller to take over the outcome resumes from it: nothing
+    /// that completed runs again, and a hook, `drain` or `close` the drop cut runs again.
     progress: async_lock::Mutex<Progress>,
     /// Who lets go of the servers once the `App` value has dropped: its drop, or the last `close`
     /// claim to drop.
@@ -138,11 +145,21 @@ pub(crate) struct Progress {
     cap: Option<Cap>,
     /// The step under way, as the hooks it runs in order, or nothing between hook steps.
     plan: Option<Vec<(HookOwner, usize)>>,
-    /// How many hooks of `plan`, or transports of the close step, have started. One that started
-    /// is never started again.
+    /// How many hooks of `plan` have completed. A hook whose runner dropped before it completed
+    /// runs again in the runner that resumes the step.
     cursor: usize,
     accepting_stopped: bool,
     drain_end: Option<DrainEnd>,
+    /// The token every server's `drain` receives, a resumed drain's included.
+    drain_token: Option<DrainToken>,
+    /// Per server, in bind order: whether its `drain` future completed. A resumed drain enters
+    /// again each server whose future had not.
+    drained: Vec<bool>,
+    /// Per server, in bind order: how its `close` ended, `None` while it has not. A resumed close
+    /// step runs again each `close` that had not ended.
+    closed: Vec<Option<Result<(), FailureReason>>>,
+    /// Set by a failed `listen()`, whose teardown is the destroy step alone.
+    destroy_only: bool,
     failures: Vec<ShutdownFailure>,
     abandoned: usize,
     terminal_abandoned: usize,
@@ -278,8 +295,19 @@ pub(crate) async fn run_sequence(shared: &Arc<AppShared>, signal: Signal) -> Res
 }
 
 async fn sequence(shared: &Arc<AppShared>, signal: Signal) -> Result<Shutdown, ShutdownError> {
+    let (report, failures) = steps(shared, signal).await;
+    if failures.is_empty() { Ok(report) } else { Err(ShutdownError { report, failures: Arc::from(failures) }) }
+}
+
+/// The steps not yet completed, from where the last runner left them. A runner arriving once they
+/// have all completed records nothing.
+async fn steps(shared: &Arc<AppShared>, signal: Signal) -> (Shutdown, Vec<ShutdownFailure>) {
     let mut progress = shared.shutdown.progress.lock().await;
-    let p = &mut *progress;
+    steps_held(shared, signal, &mut progress).await
+}
+
+/// [`steps`] under a progress lock the caller already holds.
+async fn steps_held(shared: &Arc<AppShared>, signal: Signal, p: &mut Progress) -> (Shutdown, Vec<ShutdownFailure>) {
 
     if p.stage == Stage::Trigger {
         p.failures.extend(shared.shutdown.take_cause());
@@ -301,7 +329,12 @@ async fn sequence(shared: &Arc<AppShared>, signal: Signal) -> Result<Shutdown, S
     if p.stage == Stage::Destroy {
         shared.phase.advance(Phase::Destroying);
         run_hook_step(shared, HookKind::OnModuleDestroy, &signal, p).await;
-        p.stage = Stage::Close;
+        if p.destroy_only {
+            shared.phase.advance(Phase::Closed);
+            p.stage = Stage::Done;
+        } else {
+            p.stage = Stage::Close;
+        }
     }
     if p.stage == Stage::Close {
         close_servers(shared, p).await;
@@ -319,15 +352,14 @@ async fn sequence(shared: &Arc<AppShared>, signal: Signal) -> Result<Shutdown, S
     // counts too.
     let terminal_skipped = p.terminal_abandoned.saturating_add(shared.phase.terminal_refused());
     let report = Shutdown { signal, abandoned: p.abandoned, terminal_skipped };
-    if p.failures.is_empty() {
-        Ok(report)
-    } else {
-        Err(ShutdownError { report, failures: Arc::from(std::mem::take(&mut p.failures)) })
-    }
+    (report, std::mem::take(&mut p.failures))
 }
 
 /// One shutdown hook step over every binding and module, in reverse connect order, each hook
 /// under its own bound and the cap. Failures are appended; the step never stops early.
+///
+/// A hook counts as run once it has completed and what it recorded is appended, with no await in
+/// between: a runner dropped mid-hook leaves that hook to the runner that resumes the step.
 pub(crate) async fn run_hook_step(shared: &Arc<AppShared>, kind: HookKind, signal: &Signal, progress: &mut Progress) {
     let graph = shared.graph();
     let timer = shared.config.timer.as_deref();
@@ -337,9 +369,10 @@ pub(crate) async fn run_hook_step(shared: &Arc<AppShared>, kind: HookKind, signa
     let plan = slot.get_or_insert_with(|| shutdown_plan(&graph, kind));
 
     while let Some(&(owner, index)) = plan.get(*cursor) {
+        if let Some(hook) = hooks_of(&graph, owner).get(index) {
+            failures.extend(run_shutdown_hook(shared, &graph, timer, owner, hook, signal, cap).await);
+        }
         *cursor += 1;
-        let Some(hook) = hooks_of(&graph, owner).get(index) else { continue };
-        failures.extend(run_shutdown_hook(shared, &graph, timer, owner, hook, signal, cap).await);
     }
     *slot = None;
     *cursor = 0;
@@ -392,31 +425,74 @@ pub(crate) async fn tear_down(shared: &Arc<AppShared>, initialized: &[HookOwner]
     failures
 }
 
+/// The teardown of a `listen()` that failed after `connect`: every server in `bound`, those its
+/// `bind` had bound, closed at once as the close step closes them, then the shutdown's destroy
+/// step, all under a `shutdown_timeout` cap starting now. Answers what both recorded, the closes'
+/// failures first, in bind order.
+///
+/// The destroy step runs as the app's one shutdown, under its progress lock: a `close` on a handle
+/// that arrives during it waits for it and runs no hook again. A shutdown a `close` started before
+/// it is that shutdown's to report: this call waits for it, or, its runner dropped, resumes and
+/// finishes it and answers its failures. A failed `listen()` runs no
+/// before-shutdown or on-shutdown hook of its own, the app never having served.
+pub(crate) async fn listen_failed(shared: &Arc<AppShared>, bound: &[Arc<dyn ErasedServer>]) -> Vec<ShutdownFailure> {
+    let graph = shared.graph();
+    let timer = shared.config.timer.as_deref();
+    let cap = cap_from_now(timer, shared.config.shutdown_timeout);
+    let hook_timeout = shared.config.defaults().map(|defaults| defaults.hook_timeout);
+    let mut ended: Vec<Option<Result<(), FailureReason>>> = bound.iter().map(|_| None).collect();
+    close_each(bound, close_bound(timer, cap, hook_timeout), &graph.secrets, &mut ended).await;
+    let mut failures = close_failures(bound, ended);
+    // One hold of the lock from the check to the end of the step, so a `close` waiting on it
+    // finds the step done rather than running it in this call's place.
+    let mut progress = shared.shutdown.progress.lock().await;
+    if progress.stage == Stage::Trigger {
+        progress.cap = cap;
+        progress.destroy_only = true;
+        progress.stage = Stage::Destroy;
+    }
+    let (_, recorded) = steps_held(shared, Signal::new("listen failed"), &mut progress).await;
+    failures.extend(recorded);
+    failures
+}
+
 /// Steps 2 to 4: stop accepting, the drain, then cancel and abandon. Answers
 /// `(abandoned, terminal abandoned)` for the report.
 ///
 /// Each transport's `Server::drain` future runs inside the drain window beside the wait for live
 /// executions: the window ends once every one of them has completed and no execution is live,
 /// or at its deadline, where a transport's unfinished drain future is dropped.
+///
+/// The window's end is fixed by the runner that stops accepting. A runner that resumes the step
+/// enters again, with the same token, every server's `drain` whose future had not completed, and
+/// waits for them to the same end.
 pub(crate) async fn drain(shared: &Arc<AppShared>, progress: &mut Progress) -> (usize, usize) {
     let timer = shared.config.timer.as_deref();
     let servers = servers_of(shared);
-    let mut drains: Vec<BoxFuture<'_, ()>> = Vec::new();
     if !progress.accepting_stopped {
         progress.accepting_stopped = true;
         shared.phase.advance(Phase::Draining);
         shared.draining.fire();
         progress.drain_end = Some(drain_end(timer, shared.config.drain(), progress.cap));
-        let token = DrainToken::new();
-        drains = servers.iter().map(|server| server.drain(token.clone())).collect();
+        progress.drain_token = Some(DrainToken::new());
+        progress.drained = vec![false; servers.len()];
     }
+    let token = progress.drain_token.get_or_insert_with(DrainToken::new).clone();
+    let end = progress.drain_end.unwrap_or(DrainEnd::Now);
+    let drained = &mut progress.drained;
+    let drains: Vec<(usize, BoxFuture<'_, ()>)> = servers
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| !drained.get(index).copied().unwrap_or(true))
+        .map(|(index, server)| (index, server.drain(token.clone())))
+        .collect();
 
     let settled = async {
-        settle(drains).await;
+        settle(drains, drained).await;
         shared.live.until_empty().await;
     };
     let mut settled = pin!(settled);
-    match (progress.drain_end.unwrap_or(DrainEnd::Now), timer) {
+    match (end, timer) {
         (DrainEnd::Open, _) => settled.await,
         // The window's end only ends the wait, so it runs on `sleep`: a runtime that has shut
         // down ends it at once.
@@ -437,9 +513,18 @@ pub(crate) async fn drain(shared: &Arc<AppShared>, progress: &mut Progress) -> (
     shared.live.cancel_all()
 }
 
-async fn settle(mut pending: Vec<BoxFuture<'_, ()>>) {
+/// Polls each server's `drain` until it completes, marking its index in `drained` as it does.
+async fn settle(mut pending: Vec<(usize, BoxFuture<'_, ()>)>, drained: &mut [bool]) {
     poll_fn(|cx| {
-        pending.retain_mut(|f| f.as_mut().poll(cx).is_pending());
+        pending.retain_mut(|(index, f)| {
+            if f.as_mut().poll(cx).is_pending() {
+                return true;
+            }
+            if let Some(done) = drained.get_mut(*index) {
+                *done = true;
+            }
+            false
+        });
         if pending.is_empty() { Poll::Ready(()) } else { Poll::Pending }
     })
     .await
@@ -454,53 +539,62 @@ async fn settle(mut pending: Vec<BoxFuture<'_, ()>>) {
 /// The closes start in reverse bind order, the first poll of each in that order. Every bound is
 /// taken as the step starts, all of them then ending where the cap ends. Without a `Timer`
 /// there is neither bound, and `close` runs unbounded.
+///
+/// Each `close` that ends is recorded as it ends, so a runner dropped mid-step leaves the runner
+/// that resumes it the closes that had not ended, which it runs again under a bound taken as it
+/// resumes.
 async fn close_servers(shared: &Arc<AppShared>, progress: &mut Progress) {
     let servers = servers_of(shared);
-    // A runner dropped mid-step started every close already; its successor starts none again.
-    if progress.cursor >= servers.len() {
-        progress.cursor = 0;
-        return;
+    if progress.closed.len() != servers.len() {
+        progress.closed = servers.iter().map(|_| None).collect();
     }
-    progress.cursor = servers.len();
     let graph = shared.graph();
     let timer = shared.config.timer.as_deref();
     let hook_timeout = shared.config.defaults().map(|defaults| defaults.hook_timeout);
-    let closes: Vec<_> = servers
-        .iter()
-        .rev()
-        .map(|server| Box::pin(bounded_close(&**server, close_bound(timer, progress.cap, hook_timeout), &graph.secrets)))
-        .collect();
-    let mut ended = join_all(closes).await;
-    // `ended` follows the reverse bind order the closes started in.
-    ended.reverse();
-    for (server, ended) in servers.iter().zip(ended) {
-        if let Err(reason) = ended {
-            progress.failures.push(ShutdownFailure::Close { transport: server.transport_name(), reason });
-        }
-    }
-    progress.cursor = 0;
+    let bound = close_bound(timer, progress.cap, hook_timeout);
+    close_each(&servers, bound, &graph.secrets, &mut progress.closed).await;
+    let ended = std::mem::take(&mut progress.closed);
+    progress.failures.extend(close_failures(&servers, ended));
 }
 
-/// Every future of `futures` polled until it ends, each in its turn on every poll, answering
-/// their outputs in the order given.
-async fn join_all<F: Future + Unpin>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut pending: Vec<Option<F>> = futures.into_iter().map(Some).collect();
-    let mut outputs: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+/// Runs the `close` of every server whose slot in `ended` is `None`, all at once in reverse bind
+/// order, each under `bound`, writing how each ended into its slot as it ends.
+async fn close_each(servers: &[Arc<dyn ErasedServer>], bound: CloseBound<'_>, secrets: &SecretRegistry, ended: &mut [Option<Result<(), FailureReason>>]) {
+    let mut pending: Vec<(usize, BoxFuture<'_, Result<(), FailureReason>>)> = servers
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|&(index, _)| ended.get(index).is_some_and(Option::is_none))
+        .map(|(index, server)| (index, Box::pin(bounded_close(&**server, bound, secrets)) as BoxFuture<'_, _>))
+        .collect();
     poll_fn(|cx| {
-        for (slot, output) in pending.iter_mut().zip(outputs.iter_mut()) {
-            if let Some(future) = slot
-                && let Poll::Ready(out) = Pin::new(future).poll(cx)
-            {
-                *output = Some(out);
-                *slot = None;
+        pending.retain_mut(|(index, close)| match close.as_mut().poll(cx) {
+            Poll::Pending => true,
+            Poll::Ready(out) => {
+                if let Some(slot) = ended.get_mut(*index) {
+                    *slot = Some(out);
+                }
+                false
             }
-        }
-        if pending.iter().all(Option::is_none) { Poll::Ready(()) } else { Poll::Pending }
+        });
+        if pending.is_empty() { Poll::Ready(()) } else { Poll::Pending }
     })
     .await;
-    outputs.into_iter().flatten().collect()
 }
 
+/// The `ShutdownFailure::Close` of each server whose `close` failed, in bind order.
+fn close_failures(servers: &[Arc<dyn ErasedServer>], ended: Vec<Option<Result<(), FailureReason>>>) -> Vec<ShutdownFailure> {
+    servers
+        .iter()
+        .zip(ended)
+        .filter_map(|(server, ended)| match ended {
+            Some(Err(reason)) => Some(ShutdownFailure::Close { transport: server.transport_name(), reason }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
 enum CloseBound<'t> {
     Unbounded,
     /// The cap has expired: the `close` gets its first poll and no more.

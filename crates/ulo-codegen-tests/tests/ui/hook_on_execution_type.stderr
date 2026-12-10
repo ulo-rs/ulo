@@ -1,4 +1,4 @@
-error[E0277]: lifecycle hooks are only allowed on singletons
+error[E0277]: lifecycle hooks are only allowed on singleton and `Auto` types
  --> tests/ui/hook_on_execution_type.rs:9:6
   |
 9 | impl OnModuleInit for Session {

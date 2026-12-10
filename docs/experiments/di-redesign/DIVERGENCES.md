@@ -447,8 +447,9 @@ Shutdown:
   its deadline, where an unfinished `drain` is dropped. `close` runs per transport in reverse bind
   order, one after another, unbounded. [E 12]
 - **A shutdown runner dropped mid-sequence resumes** from the recorded position in the next `serve`
-  or `close` caller, with the same cap and deadline; a hook or `close` that started is not run
-  again. [E 13]
+  or `close` caller, with the same cap and deadline. A step counts as done once it has completed:
+  a hook, a transport's `drain` or a `close` the drop cut runs again from its start, and one that
+  had completed does not (core DESIGN §9.5). [E 13]
 - **A refused terminal execution is counted** in `Shutdown::terminal_skipped`, refused from the
   drain's end. [E R4, D additions]
 
