@@ -24,8 +24,9 @@
 //!   name is resolved on, then `listen` to [`Core::listen`], whose `adopt` closure turns the
 //!   [`BoundListener`](ulo_net::BoundListener) into the link's [`Accept`];
 //! - a client's `usable` to [`Core::check_client`], and `connect` to [`Core::dial`], handing it a
-//!   closure that connects one address, then to [`Core::connect`] with the socket's [`Reader`] and
-//!   [`Writer`];
+//!   closure that connects one address, then, with [`Core::client_tls`] answering a configuration,
+//!   through a TLS client's handshake on the socket, and to [`Core::connect`] with the socket's or
+//!   the TLS stream's [`Reader`] and [`Writer`];
 //! - `drain` and `close` to [`Core::drain`] and [`Core::close`].
 //!
 //! The link supplies the sockets and the runtime: every task the core starts is spawned on the
@@ -53,16 +54,19 @@
 //!   server answers it `bad_request` with `payload_too_large`; an item of a streamed request in
 //!   flight is delivered to the server as `in_too_large`, which the server answers; an event, or a
 //!   frame whose first 4 KiB name no call, is dropped unanswered. The connection reads the next
-//!   frame either way. A reply frame over `max_frame` arriving at a client drops its connection.
+//!   frame either way. A reply frame over `max_frame` arriving at a client is read to its declared
+//!   length and dropped the same way, and the call its first 4 KiB name fails `bad_request` with
+//!   `payload_too_large`, a streamed reply's item also sending the server `cancel` for it; the
+//!   connection reads the next frame. A reply frame whose first 4 KiB name no call drops the
+//!   client's connection.
 //! - A server reads a connection's next frame only while that connection's writer has room, so a
 //!   peer that does not read its answers stops being read.
 //! - A server connection idle for `idle_timeout` ([`DEFAULT_IDLE_TIMEOUT`] unset) is sent `goaway`
 //!   and closed. The accept loop stops accepting at `max_connections`, unlimited unset.
 //! - Each connection's frames go out in the order their sends were called.
-//! - At the drain every connection is sent `goaway`, one registered after it included, except one
-//!   whose writer queue is full, whose next request is answered `unavailable` instead. The
-//!   inbound stream ends once the draining server holds no call, and the link answers a later
-//!   request `unavailable` itself.
+//! - At the drain every connection is sent `goaway`, one registered after it included, queued
+//!   behind the replies its writer already holds. The inbound stream ends once the draining
+//!   server holds no call, and the link answers a later request `unavailable` itself.
 //! - Every connection, a server's and a client's, ends at `close`: its writer shuts its half once
 //!   what was queued is written, and the connection reads and discards what the peer still sends
 //!   until the peer closes its half, the whole connection dropped

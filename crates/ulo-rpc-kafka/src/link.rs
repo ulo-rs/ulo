@@ -319,15 +319,16 @@ impl Kafka {
 
     /// Partitions for each topic the link creates, a handler's topic at `bind` and the client's
     /// reply topic; 1 unset. The control topic is created with one. A topic that already exists
-    /// keeps its own. A server's `prepare` refuses a value below 1.
+    /// keeps its own. A value below 1 is refused where the link is taken: by a server's `prepare`,
+    /// and by `RpcClient::new` as `UnusableLink`.
     pub fn topic_partitions(mut self, partitions: i32) -> Self {
         self.partitions = partitions;
         self
     }
 
     /// The replication factor for each topic the link creates, the control topic included; 1
-    /// unset. A topic that already exists keeps its own. A server's `prepare` refuses a value below
-    /// 1.
+    /// unset. A topic that already exists keeps its own. A value below 1 is refused where the link
+    /// is taken: by a server's `prepare`, and by `RpcClient::new` as `UnusableLink`.
     pub fn replication_factor(mut self, replication: i32) -> Self {
         self.replication = replication;
         self
@@ -523,14 +524,22 @@ impl Link for Kafka {
     /// Refuses, besides a link with no runtime, brokers naming no broker, an entry that is not
     /// `[scheme://]host:port` as [`brokers`](Kafka::brokers) reads one or holds `@`, or `ssl://`
     /// entries mixed with plaintext ones or without the `tls` feature; a [`sasl`](Kafka::sasl)
-    /// mechanism the build lacks or a user or password holding a NUL byte; and a `reply_topic(..)
-    /// Kafka names no topic, by the rule a pattern follows,
-    /// as `NameInvalid` or `NameTooLong`. `RpcClient::new` refuses the client as `UnusableLink`
-    /// and `RpcClientModule`'s init hook fails the app's `connect`, so a client that could never
-    /// connect or create its reply topic fails at startup. A server's `prepare` reports it too.
+    /// mechanism the build lacks or a user or password holding a NUL byte; a `topic_partitions` or
+    /// `replication_factor` below 1; and a `reply_topic(..)` Kafka names no topic, by the rule a
+    /// pattern follows, as `NameInvalid` or `NameTooLong`. `RpcClient::new` refuses the client as
+    /// `UnusableLink` and `RpcClientModule`'s init hook fails the app's `connect`, so a client that
+    /// could never connect or create its reply topic fails at startup. A server's `prepare`
+    /// reports it too.
     fn usable(&self) -> Result<(), BoxError> {
         self.runtime()?;
         self.config()?;
+        if self.partitions < 1 || self.replication < 1 {
+            return Err(format!(
+                "the Kafka link's `topic_partitions` ({}) and `replication_factor` ({}) must each be at least 1",
+                self.partitions, self.replication
+            )
+            .into());
+        }
         match &self.reply_topic {
             Some(topic) => reply_topic_of(topic),
             None => Ok(()),
@@ -539,13 +548,6 @@ impl Link for Kafka {
 
     async fn prepare(&mut self, app: &AppHandle) -> Result<(), BoxError> {
         self.usable()?;
-        if self.partitions < 1 || self.replication < 1 {
-            return Err(format!(
-                "the Kafka link's `topic_partitions` ({}) and `replication_factor` ({}) must each be at least 1",
-                self.partitions, self.replication
-            )
-            .into());
-        }
         if self.connect_within.is_zero() {
             return Err("the Kafka link's `connect_within` is zero, so no server could bind within it".into());
         }
@@ -2341,6 +2343,25 @@ mod tests {
                 };
                 let source = std::error::Error::source(&refused).expect("the refusal carries the link's").to_string();
                 assert!(source.contains(refusal), "`{brokers}`: {source}");
+            }
+        });
+    }
+
+    /// A `topic_partitions` or `replication_factor` below 1, with which the client could never
+    /// create its reply topic, is refused where the client takes the link. Planted break: the
+    /// check in `prepare` alone, which builds both clients.
+    #[test]
+    fn a_partition_or_replication_count_below_one_is_refused_where_the_client_takes_the_link() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        runtime.block_on(async {
+            let handed: Arc<dyn Runtime> = Arc::new(Tokio::current());
+            for link in [Kafka::brokers("127.0.0.1:9").topic_partitions(0), Kafka::brokers("127.0.0.1:9").replication_factor(-1)] {
+                let refused = match ulo_rpc::RpcClient::new(link, Arc::clone(&handed)) {
+                    Ok(_) => panic!("a client was built with a count below 1"),
+                    Err(refused) => refused,
+                };
+                let source = std::error::Error::source(&refused).expect("the refusal carries the link's").to_string();
+                assert!(source.contains("must each be at least 1"), "{source}");
             }
         });
     }

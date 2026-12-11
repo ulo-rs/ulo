@@ -35,8 +35,12 @@
 //! # Delivery
 //!
 //! No guarantee and no order: a datagram may be lost, duplicated by the network or overtaken, and
-//! nothing resends one. A request or a reply lost on the way is the caller's own `Timeout`, an
-//! event lost is reported to no one, and a request the network duplicates runs its handler twice.
+//! nothing resends one. A request or a reply lost on the way is the caller's own `Timeout`, and an
+//! event lost is reported to no one. A request the network duplicates while the first copy is in
+//! flight is dropped by the server, which keys a call by the sender's address and id, so its
+//! handler runs once and the caller reads the first copy's answer; a copy arriving after that
+//! answer was sent runs the handler again, its answer dropped by the client. An event the network
+//! duplicates runs its handler twice.
 //! The caller names the server it sends to ([`DeliveryMode::Addressed`](ulo_rpc::DeliveryMode::Addressed)), so a handler of an event
 //! declared `every_instance` is refused at startup.
 //!

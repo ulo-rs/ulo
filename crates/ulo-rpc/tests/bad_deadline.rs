@@ -355,6 +355,29 @@ async fn a_readable_deadline_still_sets_the_execution_s() {
     running.stop().await;
 }
 
+/// The server reads `deadline-ms` under any case of its name, the first value it finds whatever
+/// the spelling: `Deadline-Ms: 0` is the spent budget, answered `timeout`, ahead of a
+/// `deadline-ms` a caller sent after it, and `DEADLINE-MS: abc` is refused `bad_deadline`.
+/// Planted break: the exact-case lookup, which runs both calls under the later or no deadline.
+#[tokio::test(flavor = "current_thread")]
+async fn the_deadline_is_read_under_any_case_of_its_name() {
+    let running = Running::start().await;
+    let mut spent = CallHeaders::new();
+    spent.insert("Deadline-Ms", "0");
+    spent.insert("deadline-ms", "4999");
+    let settled = running.deliver(Frame::req(1, STALL, spent, Data::new(b"null".as_slice()))).await;
+    assert!(
+        matches!(settled.frames.as_slice(), [Frame::Err { id: 1, error, .. }] if error.kind == ErrorKind::Timeout),
+        "a call carrying `Deadline-Ms: 0` ahead of `deadline-ms: 4999` was not answered `timeout`: {settled:?}"
+    );
+    let mut unreadable = CallHeaders::new();
+    unreadable.insert("DEADLINE-MS", "abc");
+    let settled = running.deliver(Frame::req(2, UNARY, unreadable, Data::new(b"null".as_slice()))).await;
+    refused(&settled, 2, "a request whose `DEADLINE-MS` is \"abc\"");
+    assert_eq!(running.runs.count(), 0, "handlers that ran for a spent or unreadable deadline spelled in another case");
+    running.stop().await;
+}
+
 /// A zero `deadline-ms` is a budget already spent: a request and a streamed request are answered
 /// `err` of kind `timeout` and acknowledged, and an event rejected, with no handler run and the
 /// error handler offered nothing, whatever spaces or leading zeros spell the zero. Planted
