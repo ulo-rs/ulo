@@ -142,8 +142,11 @@ impl Drop for State {
 }
 
 impl Redis {
-    /// The link on `url`, `redis://host:6379` or `rediss://host:6380`, parsed in `prepare` and
-    /// connected lazily. `rediss://` needs the crate's `tls` feature.
+    /// The link on `url`, `redis://host:6379` or `rediss://host:6380`, connected lazily.
+    /// `rediss://` needs the crate's `tls` feature. A url that does not parse, `rediss://` without
+    /// that feature among them, is refused where the link is taken: by a server's `prepare`,
+    /// failing `bind`, and by `RpcClient::new` as `UnusableLink`, or `RpcClientModule` failing the
+    /// app's `connect`.
     pub fn url(url: impl Into<String>) -> Self {
         Redis {
             url: url.into(),
@@ -260,6 +263,7 @@ impl Link for Redis {
         if self.connect_within.is_zero() {
             return Err("the Redis link's `connect_within` is zero, so no connection to Redis could be made within it".into());
         }
+        client(&self.url)?;
         Ok(())
     }
 

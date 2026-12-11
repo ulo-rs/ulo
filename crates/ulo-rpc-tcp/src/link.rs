@@ -4,11 +4,12 @@ use std::sync::Arc;
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
+use tokio::io::AsyncRead as TokioRead;
+use tokio::io::AsyncWrite as TokioWrite;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use ulo::{AppHandle, Bound, BoundAddr, BoxError, Permanent, Runtime, Timer};
-use ulo_net::rustls::ServerConfig;
+use ulo_net::rustls::{ClientConfig, ServerConfig};
 use ulo_net::{BoundListener, EndpointSpec, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::config::Count;
@@ -54,9 +55,10 @@ use ulo_runtime_tokio::{NoIoDriver, Tokio};
 /// polled on any executor or on a plain thread. A link built outside a runtime and given none
 /// refuses in `usable`, so a client is refused where it takes the link and a server's `listen()`
 /// fails, and in `connect`. A runtime built without its IO driver (`enable_io`) is refused the
-/// same way ([`Tokio::require_io`]), a server's as a permanent `Configure`. A client's link also refuses in `usable` what
-/// its `connect` would refuse on every call: an endpoint that is neither an IP address and port nor
-/// a host name and port, an inherited socket, and `tls` set.
+/// same way ([`Tokio::require_io`]), a server's as a permanent `Configure`. A client's link also
+/// refuses in `usable` what its `connect` would refuse on every call: an endpoint that is neither
+/// an IP address and port nor a host name and port, an inherited socket, `tls` set, and, with
+/// `client_tls` set, a host name that is no DNS name.
 ///
 /// A host name, `billing:7000`, is resolved through the system resolver, `ToSocketAddrs`, so
 /// `/etc/hosts`, nsswitch and the search list apply, on the held runtime's blocking pool
@@ -79,10 +81,22 @@ impl Tcp {
         Tcp { core: Core::new(endpoint.into()), runtime: Tokio::try_current() }
     }
 
-    /// TLS on the server's endpoint, loaded in `prepare`, with no ALPN. The client side speaks
-    /// plain TCP: a client is refused a link with it set where it takes the link.
+    /// TLS on the server's endpoint, loaded in `prepare`, with no ALPN. A client is refused a link
+    /// with it set where it takes the link: a client's TLS is [`client_tls`](Self::client_tls).
     pub fn tls(mut self, tls: Tls) -> Self {
         self.core.set_tls(tls);
+        self
+    }
+
+    /// TLS on every connection a client opens, with `config` as given: its roots, its client
+    /// certificate and its ALPN, none needed. The server's certificate is checked against the
+    /// host name the endpoint gives, `billing:7000`, sent as SNI, or against its IP address. A
+    /// handshake that fails, a certificate the roots do not trust among its causes, fails the
+    /// connect, and the call `Unavailable`; the next call connects again. A client is refused a
+    /// host name that is no DNS name where it takes the link, and a server's `prepare` refuses a
+    /// link with it set.
+    pub fn client_tls(mut self, config: Arc<ClientConfig>) -> Self {
+        self.core.set_client_tls(config);
         self
     }
 
@@ -96,10 +110,13 @@ impl Tcp {
     /// end and drops, scanning its first 4 KiB for the call it names: where those bytes name one,
     /// `t` and `id` ahead of the payload as `RpcClient` writes them, the call is answered
     /// `bad_request` with `payload_too_large`, and the connection reads the next frame either way.
-    /// 1 MiB unset, which bounds the request frames a server holds at 1 GiB under its default
-    /// `max_inflight`; a value above the 4-byte prefix's range is bounded by it. Zero is refused in
-    /// `prepare`, and so is a value below the size of that answer, 246 bytes in JSON and 198 in
-    /// CBOR at a three-digit limit, which a server could not write.
+    /// A reply frame over a client's limit fails the call its first 4 KiB name the same way, a
+    /// streamed reply's item also sending the server `cancel`, and the connection reads on; one
+    /// naming no call ends the connection, failing every call on it `unavailable`. 1 MiB unset,
+    /// which bounds the request frames a server holds at 1 GiB under its default `max_inflight`;
+    /// a value above the 4-byte prefix's range is bounded by it. Zero is refused in `prepare`, and
+    /// so is a value below the size of that answer, 246 bytes in JSON and 198 in CBOR at a
+    /// three-digit limit, which a server could not write.
     pub fn max_frame(mut self, bytes: u64) -> Self {
         self.core.set_max_frame(bytes);
         self
@@ -197,7 +214,7 @@ impl Link for Tcp {
     }
 
     async fn connect(&self, handed: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
-        self.core.check_client()?;
+        let tls = self.core.client_tls()?;
         let runtime = self.runtime()?;
         let stream = self.core.dial(&runtime, |addr| {
             let connecting = runtime.run(TcpStream::connect(addr));
@@ -205,11 +222,20 @@ impl Link for Tcp {
         })
         .await?;
         let _ = stream.set_nodelay(true);
-        let (reader, writer) = stream.into_split();
+        let (reader, writer) = match tls {
+            None => {
+                let (reader, writer) = stream.into_split();
+                (Box::pin(reader.compat()) as Reader, Box::pin(writer.compat_write()) as Writer)
+            }
+            Some((config, name)) => {
+                let handshake = runtime.run(TlsConnector::from(config).connect(name, stream));
+                halves(handshake.await??)
+            }
+        };
         let runtime: Arc<dyn Runtime> = Arc::new(runtime);
         // The connection's tasks run on the link's runtime and its grace on the handed one's clock.
         let timer = Arc::clone(handed) as Arc<dyn Timer>;
-        Ok(self.core.connect(&runtime, timer, Box::pin(reader.compat()), Box::pin(writer.compat_write())))
+        Ok(self.core.connect(&runtime, timer, reader, writer))
     }
 
     async fn drain(&self) {
@@ -259,8 +285,8 @@ impl Accept for TokioListener {
     }
 }
 
-/// A TLS connection's two halves, each on `futures-io`'s traits.
-fn halves(stream: TlsStream<TcpStream>) -> (Reader, Writer) {
+/// A TLS connection's two halves, a server's or a client's, each on `futures-io`'s traits.
+fn halves<S: TokioRead + TokioWrite + Send + 'static>(stream: S) -> (Reader, Writer) {
     let (reader, writer): (ReadHalf<_>, WriteHalf<_>) = tokio::io::split(stream);
     (Box::pin(reader.compat()), Box::pin(writer.compat_write()))
 }

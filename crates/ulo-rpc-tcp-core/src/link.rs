@@ -15,14 +15,15 @@ use futures_util::future::{Either, join, select};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{AsyncReadExt, AsyncWriteExt, FutureExt, SinkExt, StreamExt, select_biased};
 use ulo::{Bound, BoundAddr, BoxError, BoxFuture, Refused, Runtime, RuntimeShutDown, Spawn, TaskHandle, Timer};
-use ulo_net::rustls::ServerConfig;
+use ulo_net::rustls::pki_types::ServerName;
+use ulo_net::rustls::{ClientConfig, ServerConfig};
 use ulo_net::{Activation, BindError, BoundListener, Endpoint, EndpointSpec, HostPort, Lookup, ResolveCause, ResolveError, Target, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::{Ack, CallerGone, Capabilities, Codec, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, NoTimer, Outbound, Pattern, ReplyPath, ReplyTo};
 use ulo_transport::sync::{Watch, ordered};
 use ulo_transport::{CUT_GRACE, Count, Detail, Details, ErrorKind, TaskSet};
 
-use crate::leading::{self, Calling};
+use crate::leading::{self, Calling, Replying};
 
 /// The `ErrorInfo` domain of every reason `ulo-rpc` and its links write.
 const DOMAIN: &str = "ulo.rpc";
@@ -145,6 +146,7 @@ pub struct Core {
     /// How a host name becomes addresses: the system resolver unless `set_lookup` replaced it.
     lookup: Lookup,
     tls: Option<Tls>,
+    client_tls: Option<Arc<ClientConfig>>,
     codec: Codec,
     max_frame: Option<u64>,
     idle_timeout: Bound,
@@ -214,6 +216,7 @@ impl Core {
             endpoint,
             lookup: Lookup::system(),
             tls: None,
+            client_tls: None,
             codec: Codec::Json,
             max_frame: None,
             idle_timeout: Bound::Default,
@@ -236,10 +239,18 @@ impl Core {
         }
     }
 
-    /// The server's certificate, loaded in [`prepare`](Self::prepare). The client side speaks
-    /// plain TCP, so [`check_client`](Self::check_client) refuses a link with it set.
+    /// The server's certificate, loaded in [`prepare`](Self::prepare).
+    /// [`check_client`](Self::check_client) refuses a link with it set: a client's TLS is
+    /// [`set_client_tls`](Self::set_client_tls).
     pub fn set_tls(&mut self, tls: Tls) {
         self.tls = Some(tls);
+    }
+
+    /// The configuration a client's connections speak TLS with, read through
+    /// [`client_tls`](Self::client_tls); [`prepare`](Self::prepare) refuses a server's link with
+    /// it set, a server's certificate being [`set_tls`](Self::set_tls).
+    pub fn set_client_tls(&mut self, config: Arc<ClientConfig>) {
+        self.client_tls = Some(config);
     }
 
     /// The codec every frame is written in, both sides; JSON unset. A client and a server of one
@@ -316,7 +327,7 @@ impl Core {
 
     /// Everything that can fail before a socket, reported together with `usable`, the link's own
     /// refusal: the endpoint, a host name resolving to no address, an inherited socket, the TLS
-    /// configuration, a zero `max_frame` or one below the size of the server's own answer to a
+    /// configuration, a client's TLS configuration set, a zero `max_frame` or one below the size of the server's own answer to a
     /// frame over it, a zero `idle_timeout` and a zero `max_connections`.
     /// `timer` is the app's, `AppHandle::timer`, which bounds each server connection's linger.
     ///
@@ -357,6 +368,9 @@ impl Core {
             },
             None => None,
         };
+        if self.client_tls.is_some() {
+            problems.push("`client_tls` sets a client's TLS; a server's certificate is `tls`".to_owned());
+        }
         match self.max_frame {
             Some(0) => problems.push("`.max_frame(0)` would refuse every frame".to_owned()),
             Some(bytes) => {
@@ -447,11 +461,29 @@ impl Core {
     /// What a client connects to, as written: under `ulo dev`, resolving would turn the address of
     /// the socket the command holds into that socket, which a client cannot connect through. Text
     /// is an IP address and port or a host name and port, which `dial` resolves. Refused: other
-    /// text, an inherited socket, and `tls` set, the client side speaking plain TCP. Each refusal
-    /// is permanent, so a link's `usable` reports it where the client takes the link; a host name
+    /// text, an inherited socket, `tls` set, it being a server's certificate, and, with
+    /// `client_tls` set, a host name that is no DNS name a certificate can carry. Each refusal is
+    /// permanent, so a link's `usable` reports it where the client takes the link; a host name
     /// resolving to no address is not one, since a later connect may find it.
     pub fn check_client(&self) -> Result<(), BoxError> {
-        self.client_target().map(drop)
+        self.client_tls().map(drop)
+    }
+
+    /// The configuration set by [`set_client_tls`](Self::set_client_tls) and the name the
+    /// server's certificate is checked against, sent as SNI when it is a DNS name: the host name
+    /// the endpoint gives, or its IP address. `None` without `client_tls`, when the link connects
+    /// in plain TCP. A link wraps the socket [`dial`](Self::dial) answers in a TLS client on these
+    /// before it hands the halves to [`connect`](Self::connect). Fails with what
+    /// [`check_client`](Self::check_client) refuses.
+    pub fn client_tls(&self) -> Result<Option<(Arc<ClientConfig>, ServerName<'static>)>, BoxError> {
+        let target = self.client_target()?;
+        let Some(config) = &self.client_tls else { return Ok(None) };
+        let name = match target {
+            Dial::Addr(addr) => ServerName::IpAddress(addr.ip().into()),
+            Dial::Host(host) => ServerName::try_from(host.host().to_owned())
+                .map_err(|error| format!("the TCP link's host `{}` is no name a TLS certificate can carry: {error}", host.host()))?,
+        };
+        Ok(Some((Arc::clone(config), name)))
     }
 
     fn client_target(&self) -> Result<Dial, BoxError> {
@@ -463,7 +495,7 @@ impl Core {
             }
         };
         if self.tls.is_some() {
-            return Err("the TCP link's client side speaks no TLS; `Tcp::tls` sets a server's certificate".into());
+            return Err("`tls` sets a server's certificate; a client's TLS is `client_tls`".into());
         }
         Ok(target)
     }
@@ -527,7 +559,8 @@ impl Core {
         let (codec, limit) = (self.codec, self.max_frame());
         let (frames, replies) = mpsc::channel(REPLY_QUEUE);
         let (lane, dropped) = oneshot::channel::<()>();
-        drop(runtime.spawn(Box::pin(read_replies(Reading::new(reader), Arc::clone(state), at, codec, limit, frames, lane, lingering, released))));
+        let cancels = queue.clone();
+        drop(runtime.spawn(Box::pin(read_replies(Reading::new(reader), Arc::clone(state), at, codec, limit, frames, cancels, lane, lingering, released))));
         // Queued at the call, so frames go out in the order their sends were called.
         let send = Box::new(move |_pattern: Pattern, frame: Frame, _reply_to: Option<ReplyTo>| -> BoxFuture<'static, Result<(), BoxError>> {
             let queued = encode(codec, limit, &frame).map(|bytes| queue.send(bytes));
@@ -541,20 +574,16 @@ impl Core {
         Outbound { send, replies: Box::pin(replies) }
     }
 
-    /// Sends `goaway` on every server connection; one registered afterwards sends its own. A
-    /// connection whose writer queue is full gets none, and its caller learns of the drain from
-    /// the `unavailable` its next call is answered with. From here the inbound stream ends once
-    /// the server holds no call.
+    /// Queues `goaway` on every server connection, behind the replies already queued, a full
+    /// writer queue's included; one registered afterwards queues its own. Nothing waits for the
+    /// writers to take it. From here the inbound stream ends once the server holds no call.
     pub async fn drain(&self) {
         self.state.phase.modify(|phase| advance(phase, DRAINING));
         let Ok(goaway) = self.codec.encode_frame(&Frame::Goaway) else { return };
         let queues: Vec<ordered::Sender<Bytes>> = lock(&self.state.connections).values().cloned().collect();
         for queue in queues {
-            // A connection whose queue is full is busy writing replies; its caller learns of the
-            // drain from the `unavailable` its next call is answered with.
-            if queue.try_send(goaway.clone()).is_err() {
-                tracing::debug!("a TCP connection's write queue was full at the drain; it received no `goaway`");
-            }
+            // Queued at the call, past a full queue's bound; the room is not awaited.
+            drop(queue.send(goaway.clone()));
         }
     }
 
@@ -664,6 +693,12 @@ async fn reached(state: &State, at: u8) {
 /// the link closes or drops or the reply lane is dropped, when it hands the reader to `lingering`,
 /// the connection's writer task, and the reply lane ends. A dropped lane also sends `released`,
 /// which starts the connection's grace.
+///
+/// A reply frame over `limit` is read to its declared end and dropped, and the call its leading
+/// bytes name fails `bad_request` with `payload_too_large`, an `err` handed on in the frame's
+/// place; a streamed reply's `item` also queues `cancel` for the call on `cancels`, the
+/// connection's writer, so its server stops producing. The connection reads the next frame. A
+/// frame whose leading bytes name no call ends the connection, failing every call on it.
 #[allow(clippy::too_many_arguments)]
 async fn read_replies(
     mut reading: Reading,
@@ -672,6 +707,7 @@ async fn read_replies(
     codec: Codec,
     limit: u64,
     mut frames: mpsc::Sender<Frame>,
+    cancels: ordered::Sender<Bytes>,
     mut lane: oneshot::Sender<()>,
     lingering: oneshot::Sender<Reading>,
     released: oneshot::Sender<()>,
@@ -682,8 +718,27 @@ async fn read_replies(
                 Ok(Read::Frame(bytes)) => bytes,
                 Ok(Read::End) => return Some(LaneEnd::Lost),
                 Ok(Read::Over(len)) => {
-                    tracing::debug!(len, limit, "a reply frame was over the link's `max_frame`; the TCP connection is dropped");
-                    return Some(LaneEnd::Lost);
+                    let (kind, id) = match reading.over_with(len, |leading| leading::reply(codec, leading)).await {
+                        Ok(Some(reply)) => reply,
+                        Ok(None) => {
+                            tracing::debug!(len, limit, "a reply frame over the link's `max_frame` named no call in its leading bytes; the TCP connection is dropped");
+                            return Some(LaneEnd::Lost);
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, "the TCP connection ended inside a reply frame over the link's `max_frame`");
+                            return Some(LaneEnd::Lost);
+                        }
+                    };
+                    tracing::debug!(len, limit, id, "a reply frame was over the link's `max_frame`; its call fails and the connection reads the next frame");
+                    if kind == Replying::Item {
+                        match encode(codec, limit, &Frame::cancel(id)) {
+                            // Queued at the call; nothing waits for the room.
+                            Ok(cancel) => drop(cancels.send(cancel)),
+                            Err(error) => tracing::debug!(%error, id, "the `cancel` for a call whose reply item was over the link's `max_frame` did not encode"),
+                        }
+                    }
+                    let failed = Frame::err(id, over_limit_reply(len, limit));
+                    return frames.send(failed).await.err().map(|_| LaneEnd::Dropped);
                 }
                 Err(error) => {
                     tracing::debug!(%error, "the TCP connection's reply lane ended");
@@ -802,9 +857,15 @@ impl Reading {
     /// `None` when they name none. The whole declared length is read and dropped, so the next
     /// read is the next frame's prefix. `Err` when the connection ends first.
     async fn over(&mut self, codec: Codec, len: u64) -> io::Result<Option<(Calling, u64)>> {
+        self.over_with(len, |leading| leading::call(codec, leading)).await
+    }
+
+    /// [`over`](Self::over) with the leading bytes read by `scan` in place of a call's scan: a
+    /// client reads the reply they belong to.
+    async fn over_with<T>(&mut self, len: u64, scan: impl FnOnce(&[u8]) -> Option<T>) -> io::Result<Option<T>> {
         let mut leading = vec![0u8; usize::try_from(len).map_or(LEADING, |len| len.min(LEADING))];
         self.reader.read_exact(&mut leading).await?;
-        let call = leading::call(codec, &leading);
+        let call = scan(&leading);
         let mut left = len - leading.len() as u64;
         let mut skipped = vec![0u8; usize::try_from(left).map_or(SKIPPED, |left| left.min(SKIPPED))];
         while left > 0 {
@@ -1200,6 +1261,17 @@ fn over_limit_answer(id: u64, len: u64, limit: u64) -> Frame {
         Details::new().with(Detail::error_info("payload_too_large", DOMAIN, BTreeMap::new())),
     );
     Frame::err(id, error)
+}
+
+/// What a client fails a call with when a reply frame of `len` bytes for it is over its
+/// `max_frame` of `limit`: `bad_request` with `payload_too_large`, as the server answers a request
+/// over its own, since the same reply would come again.
+fn over_limit_reply(len: u64, limit: u64) -> ErrorBody {
+    ErrorBody::new(
+        ErrorKind::BadRequest,
+        format!("a reply frame of {len} bytes is over the client's `max_frame` of {limit} bytes"),
+        Details::new().with(Detail::error_info("payload_too_large", DOMAIN, BTreeMap::new())),
+    )
 }
 
 /// The encoded size of the largest answer to a frame over `limit`: the largest `id` and the
@@ -1710,6 +1782,60 @@ mod tests {
         });
         assert_eq!(call, Some((Calling::Req, 3)));
         assert_eq!(leading::SCANS.with(std::cell::Cell::get) - before, 1, "scans of one over-limit frame's leading bytes");
+    }
+
+    /// What a client connection's reply lane hands on, and what it queues on the connection's
+    /// writer, reading `bytes` until they end.
+    fn replies(bytes: Vec<u8>) -> (Vec<Frame>, Vec<Frame>) {
+        let core = Core::new(EndpointSpec::from(SocketAddr::from(([127, 0, 0, 1], 0))));
+        let (frames, mut handed) = mpsc::channel(REPLY_QUEUE);
+        let (cancels, mut queued) = ordered::channel(4);
+        let (lane, _lane) = oneshot::channel();
+        let (lingering, _lingering) = oneshot::channel();
+        let (released, _released) = oneshot::channel();
+        block_on(read_replies(reading(bytes, 1500), Arc::clone(&core.state), 0, Codec::Json, LIMIT, frames, cancels, lane, lingering, released));
+        let handed = std::iter::from_fn(|| handed.try_recv().ok()).collect();
+        let queued = std::iter::from_fn(|| queued.recv().now_or_never().flatten())
+            .map(|bytes| Codec::Json.decode_frame(&bytes).expect("a queued frame decodes"))
+            .collect();
+        (handed, queued)
+    }
+
+    fn reply(frame: &Frame) -> Vec<u8> {
+        framed(&Codec::Json.encode_frame(frame).expect("a reply encodes"))
+    }
+
+    fn padded(len: usize) -> ulo_rpc::Data {
+        ulo_rpc::Data::new(format!("\"{}\"", "x".repeat(len)))
+    }
+
+    /// A reply frame over the client's limit fails the call its leading bytes name `bad_request`
+    /// with `payload_too_large`, and the reply lane reads on: the call after it is answered. A
+    /// streamed reply's item over the limit also queues `cancel` for its call; a `res` queues
+    /// nothing. Planted break: an over-limit reply ending the connection, which fails every call
+    /// on it and hands on no `err`.
+    #[test]
+    fn a_reply_over_the_limit_fails_its_call_and_the_connection_reads_on() {
+        let after = Frame::res(9, padded(8));
+        for (over, cancelled) in [(Frame::res(7, padded(LEADING * 2)), false), (Frame::item(7, padded(LEADING * 2)), true)] {
+            let len = Codec::Json.encode_frame(&over).expect("a reply encodes").len() as u64;
+            let mut bytes = reply(&over);
+            bytes.extend(reply(&after));
+            let (handed, queued) = replies(bytes);
+            assert_eq!(handed, vec![Frame::err(7, over_limit_reply(len, LIMIT)), after.clone()], "{over:?}");
+            let cancels = if cancelled { vec![Frame::cancel(7)] } else { Vec::new() };
+            assert_eq!(queued, cancels, "what an over-limit {over:?} queues on the writer");
+        }
+    }
+
+    /// A reply frame over the limit whose leading bytes name no call ends the connection: no frame
+    /// after it is read.
+    #[test]
+    fn a_reply_over_the_limit_naming_no_call_ends_the_connection() {
+        let unnamed = format!(r#"{{"d":"{}","t":"res","id":3}}"#, "x".repeat(LEADING * 2));
+        let mut bytes = framed(unnamed.as_bytes());
+        bytes.extend(reply(&Frame::res(9, padded(8))));
+        assert_eq!(replies(bytes), (Vec::new(), Vec::new()));
     }
 
     /// A connection that ends inside an over-limit frame, in its leading bytes or past them, ends

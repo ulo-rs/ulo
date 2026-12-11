@@ -4,8 +4,9 @@
 //! alone, then reads the rest of the frame's declared length and drops it. Where those bytes name
 //! the call, `t` and `id` ahead of the payload as `RpcClient` writes them, the server answers the
 //! call `BadRequest` with `payload_too_large`; where they do not, the payload written first, it
-//! answers nothing. Either way the connection reads the next frame. `max_frame` set on both links
-//! carries the larger payload.
+//! answers nothing. Either way the connection reads the next frame. A reply frame past the
+//! client's limit fails its call the same way, and the client's connection reads on. `max_frame`
+//! set on both links carries the larger payload.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -37,6 +38,11 @@ impl Echo {
     #[ulo_rpc::message("frame.echo_len")]
     async fn echo_len(&self, text: ulo_rpc::Payload<String>) -> Result<usize, CallError> {
         Ok(text.0.len())
+    }
+
+    #[ulo_rpc::message("frame.repeat")]
+    async fn repeat(&self, len: ulo_rpc::Payload<usize>) -> Result<String, CallError> {
+        Ok("x".repeat(len.0))
     }
 
     /// `total_len` for the one test that reads [`HELD_ENDED`]: the count rises once the call's
@@ -177,6 +183,19 @@ async fn a_server_at_the_default_answers_a_streamed_request_item_past_one_mib_ba
     let items = stream::iter(vec!["x".repeat(16), "x".repeat(2 * MIB)]);
     let refused = client.send_stream::<_, usize>("frame.total_len", items).await.expect_err("the server read an item past 1 MiB");
     assert!(payload_too_large(&refused), "{refused:?}");
+    running.stop().await;
+}
+
+/// A reply over the client's limit fails its call `BadRequest` with `payload_too_large`, and the
+/// client's next call is answered. Planted break: an over-limit reply ending the connection, which
+/// fails the call `Unavailable`.
+#[tokio::test]
+async fn a_reply_frame_past_the_client_s_limit_fails_its_call_bad_request() {
+    let running = Running::start(loopback().max_frame(4 * MIB as u64)).await;
+    let client = running.client(|link| link);
+    let refused = client.request::<_, String>("frame.repeat", &(2 * MIB)).await.expect_err("the client read a reply past 1 MiB");
+    assert!(payload_too_large(&refused), "{refused:?}");
+    assert_eq!(client.request::<_, String>("frame.repeat", &16).await.expect("the next call is answered").len(), 16);
     running.stop().await;
 }
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::pin::pin;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -70,8 +70,14 @@ const DEFAULT_SHED_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// answered `err` of kind `unavailable` with a `RetryAfter` detail,
 /// [`shed_retry_after`](Self::shed_retry_after). Once the drain has begun, the server keeps serving
 /// the calls in flight after the link's inbound stream ends. An inbound stream that ends before
-/// the drain is a link failure: `serve` returns an error, which shuts the app down, and the calls
-/// in flight are aborted at once, their callers sent no answer.
+/// the drain is a link failure: every call in flight is cancelled, its execution with
+/// `CancelReason::Explicit`, and answered `err` of kind `unavailable` with the shutdown phrase on
+/// its reply path, and the refusals already under way are sent; `serve` then returns an error,
+/// which shuts the app down. A call to a pattern no handler takes writes its own
+/// `pattern_unhandled` answer. `serve` waits for those answers within the app's drain window, and
+/// a call that has not written its answer by then, its reply path blocked, is aborted unanswered
+/// and logged at `warn`. An event's handler still running is aborted, its delivery left unsettled for
+/// a broker to redeliver.
 ///
 /// # Shutdown
 ///
@@ -360,6 +366,7 @@ impl<L: Link> ulo::Server for Server<L> {
             unhandled_events: AtomicU64::new(0),
             settling: Watch::new(Settling::default()),
             turns: Turns::default(),
+            lost: AtomicBool::new(false),
         }));
         Ok(())
     }
@@ -403,6 +410,7 @@ impl<L: Link> ulo::Server for Server<L> {
         // The link's own end before the drain is a link failure, which starts the shutdown; after
         // it, the calls in flight finish under the core's drain.
         if !shared.app.is_draining() {
+            answer_in_flight(&shared, &self.closing, &mut tasks).await;
             return Err(format!("the {} link stopped delivering before the drain", L::NAME).into());
         }
         loop {
@@ -559,6 +567,30 @@ async fn abandon(shared: &Shared, tasks: &mut TaskSet, unread: usize) {
     }
     tasks.abort_all();
     tasks.join_all().await;
+}
+
+/// `serve`'s end when the link's inbound stream ends before the drain: every call in flight is
+/// cancelled and answers `err` of kind `unavailable` with the shutdown phrase from its own task,
+/// a call to a pattern no handler takes writing its own `pattern_unhandled`, and this waits until
+/// each has written its answer and every refusal is sent, bounded by the app's drain window and by
+/// `close`. An event's handler is not waited for; the tasks still running when `serve` returns are
+/// aborted with its task set.
+async fn answer_in_flight(shared: &Shared, closing: &Watch<bool>, tasks: &mut TaskSet) {
+    shared.cancel_in_flight();
+    let answered = async {
+        while !shared.answered() {
+            if tasks.join_next().await.is_none() {
+                break;
+            }
+        }
+    };
+    let window = shared.timer.sleep(shared.app.drain_timeout());
+    if let Either::Right(_) = select(pin!(answered), select(window, pin!(closed(closing)))).await {
+        tracing::warn!(
+            link = shared.link,
+            "the RPC server's link stopped delivering, and calls in flight had not written their `unavailable` by the end of the drain window; their callers get no answer"
+        );
+    }
 }
 
 /// Each routed pattern with the instances its handler declares, in order: what `Link::subscribable`

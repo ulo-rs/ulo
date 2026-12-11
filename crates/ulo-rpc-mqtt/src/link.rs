@@ -244,9 +244,10 @@ impl Mqtt {
     /// which usually fails to parse. A user cannot hold `:`; a password can hold `:` and `@`.
     /// A path, query or fragment is ignored.
     ///
-    /// Nothing is parsed or connected here. A server's `prepare` refuses a url that does not parse,
-    /// failing `bind`; a client meets it at each call, which fails `Unavailable`. The server side
-    /// connects at `bind`, the client side on its first call.
+    /// Nothing is parsed or connected here. A url that does not parse is refused where the link is
+    /// taken: by a server's `prepare`, failing `bind`, and by `RpcClient::new` as `UnusableLink`,
+    /// or `RpcClientModule` failing the app's `connect`. The server side connects at `bind`, the
+    /// client side on its first call.
     ///
     /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
     /// it one with [`with_handle`](Self::with_handle).
@@ -452,6 +453,7 @@ impl Link for Mqtt {
         if self.connect_within.is_zero() {
             return Err("the MQTT link's `connect_within` is zero, so no connection to the broker could be made within it".into());
         }
+        Target::parse(&self.url)?;
         Ok(())
     }
 

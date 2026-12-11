@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -75,6 +75,9 @@ pub(crate) struct Shared {
     pub(crate) settling: Watch<Settling>,
     /// Every call's task, which `Server::close` polls once before the link closes.
     pub(crate) turns: Turns,
+    /// Set when the link's inbound stream ended before the drain: a call cancelled `Explicit`
+    /// from then on is one `Server::serve` cancelled, answered with the shutdown phrase.
+    pub(crate) lost: AtomicBool,
 }
 
 /// What the drain window waits for that opens no execution: the link's inbound stream read to
@@ -121,6 +124,24 @@ pub(crate) struct Live {
 impl Shared {
     fn calls(&self) -> MutexGuard<'_, HashMap<u64, Live>> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Cancels every call in flight `Explicit`, each then answering `err` of kind `unavailable`
+    /// with the shutdown phrase from its own task: what `Server::serve` does when the link's
+    /// inbound stream ends before the drain. An event has no id, is held by no entry and is not
+    /// cancelled here.
+    pub(crate) fn cancel_in_flight(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        let execs: Vec<ExecutionRef> = self.calls().values().map(|live| live.exec.clone()).collect();
+        for exec in execs {
+            exec.cancel_with(CancelReason::Explicit);
+        }
+    }
+
+    /// Whether every call that answers has written its answer: no call is registered and no
+    /// refusal is unsent.
+    pub(crate) fn answered(&self) -> bool {
+        self.calls().is_empty() && self.settling.read(|settling| settling.refusals == 0)
     }
 }
 
@@ -340,6 +361,10 @@ fn unhandled(shared: &Arc<Shared>, incoming: Incoming, link: LinkInfo, reply: Op
     };
     exec.seed(incoming.headers.clone());
     exec.seed(link.clone());
+    // Registered as a routed call is, so `serve` ending before the drain waits for its answer.
+    let serial = shared.serial.fetch_add(1, Ordering::Relaxed);
+    shared.calls().insert(id, Live { serial, exec: exec.handle(), inbound: None });
+    let registered = Registered { shared: Arc::clone(shared), id, serial };
     let error = CallError::new(ErrorKind::Unavailable, format!("no handler for pattern `{}`", incoming.pattern))
         .with_details(Details::new().with(reason("pattern_unhandled")))
         .with_source(NoHandler::new(&incoming.pattern));
@@ -355,6 +380,7 @@ fn unhandled(shared: &Arc<Shared>, incoming: Incoming, link: LinkInfo, reply: Op
                 answer(&shared, None, &handle, &cx, &reply, id, Outcome::Done(outcome), &mut None, None).await;
                 ack.ack();
                 drop(exec);
+                drop(registered);
             }
             .instrument(call_span),
         ),
@@ -569,7 +595,7 @@ async fn answer(
         Outcome::Expired(None) => {
             send(reply, exec, id, Frame::Err { id, error: timed_out() }).await;
         }
-        Outcome::Cancelled(reason) => cancelled(reply, exec, id, reason, halted).await,
+        Outcome::Cancelled(reason) => cancelled(shared, reply, exec, id, reason, halted).await,
     }
 }
 
@@ -601,7 +627,7 @@ async fn stream_reply(
     let mut stream = Tracked::new(stream, exec.clone());
     loop {
         match until_ended(exec, deadline, stream.next()).await {
-            Ended::Done(_) if overflowed(halted) => return cancelled(reply, exec, id, cut_short(exec), halted).await,
+            Ended::Done(_) if overflowed(halted) => return cancelled(shared, reply, exec, id, cut_short(exec), halted).await,
             Ended::Done(Some(Ok(data))) => {
                 passed(exec, deadline).await;
                 if !send(reply, exec, id, Frame::Item { id, data }).await {
@@ -620,7 +646,7 @@ async fn stream_reply(
                 send(reply, exec, id, Frame::End { id }).await;
                 return;
             }
-            Ended::Cancelled(reason) => return cancelled(reply, exec, id, reason, halted).await,
+            Ended::Cancelled(reason) => return cancelled(shared, reply, exec, id, reason, halted).await,
         }
     }
 }
@@ -652,11 +678,12 @@ async fn late(handler: Option<&MountedHandler<Rpc>>, exec: &ExecutionRef, cx: &R
 }
 
 /// What a cancelled call writes: nothing to a caller that left or cancelled, nor on a reply path
-/// that failed, `timeout` at the deadline, `unavailable` at the drain's end (the shutdown phrase
-/// every refusal carries) or an explicit cancel, and, for a call cancelled because its streamed
-/// request's queue refused an item, `unavailable` with the reason `overflow` or, for an item over
-/// the byte bound or the link's frame bound on its own, `bad_request` with `payload_too_large`.
-async fn cancelled(reply: &ReplyPath, exec: &ExecutionRef, id: u64, reason: Option<CancelReason>, halted: Option<&Halted>) {
+/// that failed, `timeout` at the deadline, `unavailable` with the shutdown phrase every refusal
+/// carries at the drain's end and once the link's inbound stream ended before it, `unavailable`
+/// at another explicit cancel, and, for a call cancelled because its streamed request's queue
+/// refused an item, `unavailable` with the reason `overflow` or, for an item over the byte bound
+/// or the link's frame bound on its own, `bad_request` with `payload_too_large`.
+async fn cancelled(shared: &Shared, reply: &ReplyPath, exec: &ExecutionRef, id: u64, reason: Option<CancelReason>, halted: Option<&Halted>) {
     // A queue is halted at an overflow, which records the bound it passed, and once its call has
     // ended, after this answer.
     let overflow = halted.filter(|halted| halted.get()).and_then(Halted::overflow);
@@ -665,6 +692,9 @@ async fn cancelled(reply: &ReplyPath, exec: &ExecutionRef, id: u64, reason: Opti
         (Some(CancelReason::Deadline), _) => timed_out(),
         (Some(CancelReason::Drain), _) => ErrorBody::new(ErrorKind::Unavailable, ulo_transport::SHUTDOWN_MESSAGE, Details::new()),
         (Some(CancelReason::Explicit), Some(passed)) => overflow_answer(passed),
+        (Some(CancelReason::Explicit), None) if shared.lost.load(Ordering::SeqCst) => {
+            ErrorBody::new(ErrorKind::Unavailable, ulo_transport::SHUTDOWN_MESSAGE, Details::new())
+        }
         _ => ErrorBody::new(ErrorKind::Unavailable, "the call was cancelled", Details::new()),
     };
     send(reply, exec, id, Frame::Err { id, error }).await;

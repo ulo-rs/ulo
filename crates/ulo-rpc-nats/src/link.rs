@@ -196,9 +196,10 @@ impl Nats {
     /// are written comma-separated; async-nats tries them in a random order and reconnects to any
     /// of them. The link sends no credentials, and a user or password in the url is not sent.
     ///
-    /// Nothing is parsed or connected here. A server's `prepare` refuses a url that does not parse,
-    /// failing `bind`; a client meets it at each call, which fails `Unavailable`. The server side
-    /// connects at `bind`, the client side on its first call.
+    /// Nothing is parsed or connected here. A url that does not parse, or names no server, is
+    /// refused where the link is taken: by a server's `prepare`, failing `bind`, and by
+    /// `RpcClient::new` as `UnusableLink`, or `RpcClientModule` failing the app's `connect`. The
+    /// server side connects at `bind`, the client side on its first call.
     ///
     /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
     /// it one with [`with_handle`](Self::with_handle).
@@ -408,6 +409,9 @@ impl Link for Nats {
         }
         if self.connect_within.is_zero() {
             failures.push(Failure::plain("the NATS link's `connect_within` is zero, so no connection to the server could be made within it"));
+        }
+        if let Err(error) = servers(&self.url) {
+            failures.push_error(error);
         }
         failures.into_result()
     }
