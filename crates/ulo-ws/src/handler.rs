@@ -36,6 +36,12 @@ pub(crate) type HandlerFn = Arc<dyn Fn(WsCx) -> BoxFuture<'static, Result<Reply,
 /// codec, [`WsCx::reply_stream`](crate::WsCx::reply_stream) a stream of them, and `Reply::None`
 /// answers nothing.
 ///
+/// A call answering with a stream is declared with
+/// [`HandlerSpec::shape`](ulo::HandlerSpec::shape)`(Shape::ServerStreaming)`, as `#[message]`
+/// declares it from the type the handler returns. A message without an `id` to it is then refused
+/// `bad_request` before the call runs, since a stream is read by its message's `id`. Undeclared,
+/// the call runs, and its stream is dropped unwritten and the message refused the same way.
+///
 /// Written by hand, a gateway names each connection hook it runs on its [`GatewayHooks`], where
 /// the gateway attribute finds the hook traits the type implements: a hook implemented and not
 /// named there never runs. The costs every transport shares are on

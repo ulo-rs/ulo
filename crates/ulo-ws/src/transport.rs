@@ -259,10 +259,13 @@ impl AsRef<ExecutionRef> for ConnectCx {
 pub enum Reply {
     /// No answer: `{"id","complete":true}` for a message with an `id`, nothing without one.
     None,
-    /// One frame, the envelope's `data`; nothing is written for a message without an `id`.
+    /// One frame, the envelope's `data`; nothing is written for a message without an `id`, and a
+    /// frame of the kind the gateway's codec does not write is logged at `error` either way.
     One(Frame),
     /// A stream of frames, each the envelope's `data`; an `Err` item ends it with the `error`
-    /// envelope.
+    /// envelope. A message without an `id` is never answered with one: its handler's declared
+    /// [`Shape`](ulo::Shape) refuses it before the handler runs, and a stream reaching it
+    /// anyway is dropped unwritten, logged at `warn`, and the message refused `bad_request`.
     Many(BoxStream<'static, Result<Frame, BoxError>>),
 }
 

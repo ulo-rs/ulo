@@ -1,11 +1,14 @@
 //! What the WebSocket tests share: an app serving on an ephemeral port, a client that performs the
 //! handshake itself, so a test reads the 101 or the refusal exactly as the server wrote it, and a
-//! record a gateway writes to and a test waits on.
+//! record a gateway writes to and a test waits on. [`pipe`] serves a connection over an in-memory
+//! pipe whose client end a test can stop reading.
 //!
 //! Every wait is bounded by [`WAIT`] and fails the test when it runs out: no test passes because
 //! something did not arrive.
 
 #![allow(dead_code)]
+
+pub mod pipe;
 
 use std::future::Future;
 use std::net::SocketAddr;

@@ -103,7 +103,7 @@ impl Handlers for Hand {
     fn mount(m: &mut Mount<'_>) {
         m.once::<Self>(<Self as GatewayConfig>::mount_gateway);
         m.handler(HandlerSpec::<Ws, _>::new("echo", WsHandler::new(echo)).route("echo"));
-        m.handler(HandlerSpec::<Ws, _>::new("count", WsHandler::new(count)).route("count"));
+        m.handler(HandlerSpec::<Ws, _>::new("count", WsHandler::new(count)).route("count").shape(Shape::ServerStreaming));
     }
 }
 
@@ -145,11 +145,11 @@ async fn a_hand_written_gateway_answers_as_its_attribute_written_twin() {
         let ours: Vec<_> = handlers.iter().filter(|info| info.controller().key().type_name() == controller).collect();
         let connect = ours.iter().find(|info| info.transport() == "ws_connect").expect("the connect handler");
         assert_eq!(connect.route(), Some(path), "{path}");
-        for (name, event) in [("echo", "echo"), ("count", "count")] {
+        for (name, shape) in [("echo", Shape::Unary), ("count", Shape::ServerStreaming)] {
             let info = ours.iter().find(|info| info.transport() == "ws" && info.name() == name).expect("the message handler");
-            assert_eq!(info.route(), Some(event), "{path}");
+            assert_eq!(info.route(), Some(name), "{path}");
             assert_eq!(info.prefix(), None, "{path}");
-            assert_eq!(info.shape(), Shape::Unary, "{path}");
+            assert_eq!(info.shape(), shape, "{path} {name}");
             assert_eq!(info.entries().count(), 0, "{path}");
         }
         assert_eq!(ours.len(), 3, "{path}");

@@ -12,6 +12,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_tungstenite::WebSocketStream;
 use async_tungstenite::tungstenite::error::ProtocolError;
@@ -36,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{Instrument, Span};
 use ulo::{
     AppHandle, BoxError, BoxFuture, CancelReason, Closed, Cut, DrainToken, ExecOptions, Execution, ExecutionRef, Expiry,
-    LateOutcome, ModuleRef, MountedHandler, Refused, Runtime, Spawn, TaskHandle, Timer, TraceContext, TraceMode, Transport,
+    LateOutcome, ModuleRef, MountedHandler, Refused, Runtime, Shape, Spawn, TaskHandle, Timer, TraceContext, TraceMode, Transport,
 };
 use ulo_http::__private::HandshakeAnswers;
 use ulo_transport::{CallError, ErrorKind, ShedLog, TaskSet, Tracked, Turns, span};
@@ -135,12 +136,13 @@ impl Connection {
     ///
     /// [`BroadcastError`] once the connection has closed or its close is under way, and for the
     /// send that finds `max_outbound` messages queued under `overflow = close`, which closes the
-    /// connection with 1008 `slow consumer`. Under `overflow = drop_oldest` that send drops the
-    /// oldest queued message and succeeds.
+    /// connection with 1008 `slow consumer`. Under `overflow = drop_oldest` that send succeeds,
+    /// dropping the oldest queued broadcast, `send` frame or streamed item, or, with only answers
+    /// queued, this frame ([`Overflow::DropOldest`]).
     pub async fn send(&self, frame: Frame) -> Result<(), BroadcastError> {
         self.inner
             .outbound
-            .push(frame.into_message())
+            .push(frame.into_message(), Sent::Droppable)
             .map_err(|Gone| BroadcastError::new("the connection has closed"))
     }
 
@@ -249,10 +251,21 @@ pub(crate) struct Outbound {
 }
 
 struct OutState {
-    queue: VecDeque<Message>,
+    queue: VecDeque<(Message, Sent)>,
     /// The close the loop writes after the queue, the first requested.
     close: Option<(u16, String)>,
     closed: bool,
+}
+
+/// What a queued message is to the client, which decides whether `overflow = drop_oldest` may drop
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// A broadcast, a `Connection::send` frame or a streamed answer's item: droppable.
+    Droppable,
+    /// What ends a message the client sent: a single answer, a `complete`, or an error envelope.
+    /// Never dropped, since a client waiting on the message's `id` would wait for good.
+    Answer,
 }
 
 impl Outbound {
@@ -270,9 +283,14 @@ impl Outbound {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues `message` under the overflow policy: over the limit, the oldest is dropped, or the
-    /// connection closes with 1008 "slow consumer" and what is queued is discarded.
-    pub(crate) fn push(&self, message: Message) -> Result<(), Gone> {
+    /// Queues `message` under the overflow policy. Over the limit under `Overflow::Close` the
+    /// connection closes with 1008 "slow consumer" and what is queued is discarded. Under
+    /// `Overflow::DropOldest` the oldest `Sent::Droppable` message queued is dropped; with none
+    /// queued, a droppable `message` is dropped itself and an answer is queued past the limit.
+    /// What goes past it is at most `max_inflight` answers: the loop takes the whole queue each
+    /// turn and reads at most one message between two takes, a message counts under
+    /// `max_inflight` until its answer is queued, and a stream's last frame waits for room.
+    pub(crate) fn push(&self, message: Message, sent: Sent) -> Result<(), Gone> {
         let mut state = self.lock();
         if state.closed || state.close.is_some() {
             return Err(Gone);
@@ -280,9 +298,11 @@ impl Outbound {
         let full = self.limit.is_some_and(|limit| state.queue.len() >= limit);
         if full {
             match self.overflow {
-                Overflow::DropOldest => {
-                    state.queue.pop_front();
-                }
+                Overflow::DropOldest => match state.queue.iter().position(|(_, queued)| *queued == Sent::Droppable) {
+                    Some(oldest) => drop(state.queue.remove(oldest)),
+                    None if sent == Sent::Droppable => return Ok(()),
+                    None => {}
+                },
                 Overflow::Close => {
                     state.queue.clear();
                     state.close = Some((1008, "slow consumer".to_owned()));
@@ -292,7 +312,7 @@ impl Outbound {
                 }
             }
         }
-        state.queue.push_back(message);
+        state.queue.push_back((message, sent));
         drop(state);
         self.wake.notify(1);
         Ok(())
@@ -301,8 +321,9 @@ impl Outbound {
     /// Queues `message` once the queue has room. A streamed answer is written at the pace the
     /// client reads it rather than tripping the overflow policy, which governs what is queued
     /// without waiting: broadcasts, `Connection::send`, and single answers and error envelopes.
-    pub(crate) async fn push_wait(&self, message: Message) -> Result<(), Gone> {
-        let mut message = Some(message);
+    /// Its items are `Sent::Droppable` and its last frame `Sent::Answer`.
+    pub(crate) async fn push_wait(&self, message: Message, sent: Sent) -> Result<(), Gone> {
+        let mut message = Some((message, sent));
         loop {
             let room = self.space.listen();
             {
@@ -335,7 +356,7 @@ impl Outbound {
     /// Everything queued, and the close requested after it, if any.
     fn take(&self) -> (VecDeque<Message>, Option<(u16, String)>) {
         let mut state = self.lock();
-        let queue = std::mem::take(&mut state.queue);
+        let queue = std::mem::take(&mut state.queue).into_iter().map(|(message, _)| message).collect();
         let close = state.close.take();
         if close.is_some() {
             state.closed = true;
@@ -359,7 +380,7 @@ impl Outbound {
     fn shut_taking(&self) -> VecDeque<Message> {
         let mut state = self.lock();
         state.closed = true;
-        let queued = std::mem::take(&mut state.queue);
+        let queued = std::mem::take(&mut state.queue).into_iter().map(|(message, _)| message).collect();
         drop(state);
         self.space.notify(usize::MAX);
         queued
@@ -645,7 +666,8 @@ impl Switch {
     /// until the connection ends, as a task on the app's runtime that the table's drain and close
     /// reach. The connection runs the connection phase unless the handshake ran it: the connect
     /// guards, then a slot under `max_connections` (closing with 1013, no hook having run, when
-    /// none is free), then `OnConnect`. It then reads messages until it closes. Once the WebSocket
+    /// none is free), then `OnConnect`. It then reads messages until it closes, or until a write the
+    /// peer takes nothing of for `pong_timeout` ends it as `Lost`. Once the WebSocket
     /// has ended, served or refused after the 101, the driver closes the upgraded stream through
     /// its `poll_close`, which over TLS sends `close_notify`, and drops it when that close
     /// completes or at the shorter of what is left of the close handshake's `pong_timeout`, a whole
@@ -781,6 +803,7 @@ async fn run<Io, U>(
     let config = WebSocketConfig::default()
         .max_message_size(Some(limits.max_message))
         .max_frame_size(Some(limits.frame_limit));
+    let io = Stalling::new(io, limits.pong_timeout, Arc::clone(&accept.runtime));
     let mut ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
     let admitted = match decided {
         Decided::Admitted(admitted) => admitted,
@@ -793,6 +816,72 @@ async fn run<Io, U>(
     let (why, deadline) = serve(&mut ws, &admitted, &accept).await;
     shut(ws, deadline, &accept).await;
     admitted.end(&accept, why).await;
+}
+
+/// The upgraded I/O, failing with `TimedOut` a write or flush of which the transport takes no
+/// byte for `pong_timeout`, the time a peer is given to answer a control frame.
+///
+/// Every frame the connection writes goes through here: the read loop's queued messages, its
+/// Pings, Pongs and Close, and a refusal's Close. A peer that stops reading leaves the socket's
+/// send buffer full and each write pending, and with no bound the read loop would wait in that
+/// write for good, past `pong_timeout` and the drain, reading nothing. The wait restarts whenever
+/// the transport takes a byte, so a slow reader whose reads free room within `pong_timeout` is not
+/// cut off. The protocol layer reports the failure as an I/O error, which ends the connection as
+/// `Lost`, or with its close's reason once a close handshake is under way. The transport's own
+/// close is not bounded here: [`shut`] bounds it. Under `pong_timeout = Unbounded` writes are not
+/// bounded either. The wait is a `sleep` on the app's clock, which ends at once on a runtime that
+/// has shut down, so a write pending then fails at once.
+struct Stalling<Io> {
+    io: Io,
+    after: Option<Duration>,
+    runtime: Arc<dyn Runtime>,
+    /// Armed at the first pending write since the peer last took a byte.
+    stalled: Option<BoxFuture<'static, ()>>,
+}
+
+impl<Io> Stalling<Io> {
+    fn new(io: Io, after: Option<Duration>, runtime: Arc<dyn Runtime>) -> Self {
+        Stalling { io, after, runtime, stalled: None }
+    }
+
+    /// What a write answers once the inner I/O has: progress disarms the wait, and a pending
+    /// write answers `TimedOut` once it has waited `after` with no progress.
+    fn bound<T>(&mut self, inner: Poll<std::io::Result<T>>, cx: &mut Context<'_>) -> Poll<std::io::Result<T>> {
+        if inner.is_ready() {
+            self.stalled = None;
+            return inner;
+        }
+        let Some(after) = self.after else { return Poll::Pending };
+        let runtime = &self.runtime;
+        let stalled = self.stalled.get_or_insert_with(|| runtime.sleep(after));
+        if stalled.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        self.stalled = None;
+        Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the WebSocket peer read nothing for `pong_timeout`")))
+    }
+}
+
+impl<Io: AsyncRead + Unpin> AsyncRead for Stalling<Io> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<Io: AsyncWrite + Unpin> AsyncWrite for Stalling<Io> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let inner = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.bound(inner, cx)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let inner = Pin::new(&mut self.io).poll_flush(cx);
+        self.bound(inner, cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_close(cx)
+    }
 }
 
 async fn refuse_refused<Io>(mut ws: WebSocketStream<Io>, accept: &Accept, refused: &ConnectRefused)
@@ -812,9 +901,9 @@ where
 /// for at most `pong_timeout` on a connection that ended without one, and in no case past
 /// [`CLOSE_GRACE`], so a close that stays pending, the peer having stopped reading once the
 /// WebSocket's own frames were written, never holds the socket under `pong_timeout = Unbounded`.
-/// A peer that stops reading earlier holds the connection in the read loop's write, which neither
-/// bound reaches. A deadline already spent still gives the close one poll, which writes
-/// `close_notify` wherever the socket has room.
+/// A peer that stops reading earlier stalls the read loop's write instead, which [`Stalling`] ends
+/// once the transport has taken nothing for `pong_timeout`. A deadline already spent still gives
+/// the close one poll, which writes `close_notify` wherever the socket has room.
 async fn shut<Io>(mut ws: WebSocketStream<Io>, deadline: Option<BoxFuture<'static, ()>>, accept: &Accept)
 where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -1614,7 +1703,7 @@ fn received(
         Ok(head) => head,
         Err(bad) => {
             let error = CallError::new(ErrorKind::BadRequest, bad.reason);
-            let _ = outbound.push(envelope::error(codec, bad.id.as_ref(), &error));
+            let _ = outbound.push(envelope::error(codec, bad.id.as_ref(), &error), Sent::Answer);
             return None;
         }
     };
@@ -1623,17 +1712,34 @@ fn received(
             Some(id) => flight.cancel(id),
             None => {
                 let error = CallError::new(ErrorKind::BadRequest, "a `cancel` names the message it cancels by its `id`");
-                let _ = outbound.push(envelope::error(codec, None, &error));
+                let _ = outbound.push(envelope::error(codec, None, &error), Sent::Answer);
             }
         }
         return None;
     }
     let event = gateway.events.get(&head.event).map(|event| (event.mounted.clone(), Arc::clone(&event.call)));
+    if head.id.is_none() && event.as_ref().is_some_and(|(mounted, _)| streams(mounted)) {
+        tracing::debug!(gateway = %gateway.path, event = %head.event, "a message without an `id` to a streaming handler was refused before its handler ran");
+        let error = CallError::new(ErrorKind::BadRequest, stream_needs_id(&head.event));
+        let _ = outbound.push(envelope::error(codec, None, &error), Sent::Answer);
+        return None;
+    }
     if !flight.begin() {
         return Some(frame);
     }
     tasks.spawn(turns.track(message(conn.clone(), Arc::clone(flight), event, head)));
     None
+}
+
+/// Whether `handler` declares a streamed answer: `#[message]` sets the shape from the type the
+/// handler returns, and a hand-written `HandlerSpec` sets it with `.shape(..)`.
+fn streams(handler: &MountedHandler<Ws>) -> bool {
+    matches!(handler.info().shape(), Shape::ServerStreaming | Shape::Bidi)
+}
+
+/// The refusal's message for a message without an `id` to `event`'s streaming handler.
+fn stream_needs_id(event: &str) -> String {
+    format!("`{event}` answers with a stream, and a streamed answer needs a message `id`")
 }
 
 /// A hand-written gateway's messages, handed to `on_message` one at a time in order. A panic in
@@ -1682,7 +1788,7 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
     };
     let Ok(exec) = Execution::open(&module, conn.exec_options()) else {
         let error = CallError::new(ErrorKind::Unavailable, ulo_transport::SHUTDOWN_MESSAGE);
-        let _ = outbound.push(envelope::error(codec, id.as_ref(), &error));
+        let _ = outbound.push(envelope::error(codec, id.as_ref(), &error), Sent::Answer);
         return;
     };
     conn.seed(&exec);
@@ -1712,6 +1818,21 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
             ulo::recover::<Ws>(None, &handle, &cx, Box::new(error)).instrument(call_span.clone()).await
         }
     };
+    // `received` refuses a message without an `id` to a handler that declares a stream; a stream
+    // from a handler declaring none, a hand-written one or an interceptor's, is refused here
+    // unwritten.
+    let outcome = match outcome {
+        Ok(Reply::Many(_)) if id.is_none() => {
+            tracing::warn!(
+                gateway = %gateway.path,
+                event = %name,
+                "a message without an `id` was answered with a stream its handler's shape does not declare; the stream is \
+                 dropped unwritten and the message refused"
+            );
+            Err(BoxError::from(CallError::new(ErrorKind::BadRequest, stream_needs_id(&name))))
+        }
+        outcome => outcome,
+    };
     // Counted out once its answer is queued, so under a bound of one the read loop, which takes
     // the next message as this one leaves the count, cannot queue that message's answer first. A
     // streamed answer is counted out as its stream arrives: its items are written as the client
@@ -1727,11 +1848,11 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
         Err(err) => {
             let error = crate::gateway::call_error(err);
             trace::record_failure(&call_span, error.kind());
-            let _ = outbound.push(envelope::error(codec, id.as_ref(), &error.__into_sent(&conn.inner.app)));
+            let _ = outbound.push(envelope::error(codec, id.as_ref(), &error.__into_sent(&conn.inner.app)), Sent::Answer);
         }
         Ok(Reply::None) => {
             if id.is_some() {
-                let _ = outbound.push(envelope::complete(codec, id.as_ref()));
+                let _ = outbound.push(envelope::complete(codec, id.as_ref()), Sent::Answer);
             }
         }
         Ok(Reply::One(frame)) => {
@@ -1744,7 +1865,14 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
                         envelope::error(codec, id.as_ref(), &CallError::new(ErrorKind::Internal, "internal error"))
                     }
                 };
-                let _ = outbound.push(message);
+                let _ = outbound.push(message, Sent::Answer);
+            } else if let Err(error) = envelope::check_data(codec, &frame) {
+                tracing::error!(
+                    %error,
+                    event = %name,
+                    "a handler's reply frame does not match its gateway's codec; the message has no `id`, so it is dropped"
+                );
+                trace::record_failure(&call_span, ErrorKind::Internal);
             }
         }
         Ok(Reply::Many(stream)) => {
@@ -1811,7 +1939,7 @@ async fn pump(
         let last = match next {
             Some(Ok(frame)) => match envelope::data(codec, id, &frame) {
                 Ok(message) => {
-                    if outbound.push_wait(message).await.is_err() {
+                    if outbound.push_wait(message, Sent::Droppable).await.is_err() {
                         return;
                     }
                     continue;
@@ -1826,7 +1954,7 @@ async fn pump(
             None => envelope::complete(codec, id),
         };
         exec.commit();
-        let _ = outbound.push_wait(last).await;
+        let _ = outbound.push_wait(last, Sent::Answer).await;
         return;
     }
 }
@@ -1914,11 +2042,54 @@ mod tests {
     #[test]
     fn shutting_to_close_returns_what_was_queued_and_refuses_what_follows() {
         let outbound = Outbound::new(None, Overflow::Close);
-        assert!(outbound.push(Message::text("first")).is_ok());
-        assert!(outbound.push(Message::text("second")).is_ok());
+        assert!(outbound.push(Message::text("first"), Sent::Answer).is_ok());
+        assert!(outbound.push(Message::text("second"), Sent::Droppable).is_ok());
 
         assert_eq!(texts(outbound.shut_taking()), ["first", "second"]);
-        assert!(outbound.push(Message::text("after")).is_err(), "a push after the close decision was accepted");
+        assert!(outbound.push(Message::text("after"), Sent::Droppable).is_err(), "a push after the close decision was accepted");
         assert!(outbound.shut_taking().is_empty(), "nothing queued after the shut");
+    }
+
+    /// What `drop_oldest` left queued, in order.
+    fn queued(outbound: &Outbound) -> Vec<String> {
+        texts(outbound.take().0)
+    }
+
+    /// A full queue under `drop_oldest` drops the oldest droppable message, past any answer queued
+    /// ahead of it, and the answer keeps its place.
+    #[test]
+    fn drop_oldest_drops_the_oldest_droppable_message_and_keeps_an_answer() {
+        let outbound = Outbound::new(Some(3), Overflow::DropOldest);
+        for (text, sent) in [("answer", Sent::Answer), ("item 1", Sent::Droppable), ("item 2", Sent::Droppable)] {
+            assert!(outbound.push(Message::text(text), sent).is_ok());
+        }
+        assert!(outbound.push(Message::text("broadcast"), Sent::Droppable).is_ok());
+        assert_eq!(queued(&outbound), ["answer", "item 2", "broadcast"]);
+    }
+
+    /// A stream's last frame is an answer: it waits for room, and once queued an overflow drops
+    /// what is around it and never it.
+    #[test]
+    fn drop_oldest_never_drops_a_stream_s_last_frame() {
+        let outbound = Outbound::new(Some(2), Overflow::DropOldest);
+        assert!(outbound.push(Message::text("item"), Sent::Droppable).is_ok());
+        let pushed = outbound.push_wait(Message::text("complete"), Sent::Answer).now_or_never();
+        assert!(matches!(pushed, Some(Ok(()))), "the last frame waited with room in the queue");
+        assert!(outbound.push(Message::text("broadcast 1"), Sent::Droppable).is_ok());
+        assert!(outbound.push(Message::text("broadcast 2"), Sent::Droppable).is_ok());
+        assert_eq!(queued(&outbound), ["complete", "broadcast 2"]);
+    }
+
+    /// With only answers queued, a droppable message finding the queue full is the one dropped,
+    /// and an answer still queues, past the limit.
+    #[test]
+    fn drop_oldest_with_only_answers_queued_drops_the_newcomer_or_queues_an_answer_past_the_limit() {
+        let outbound = Outbound::new(Some(2), Overflow::DropOldest);
+        for text in ["answer 1", "error 2"] {
+            assert!(outbound.push(Message::text(text), Sent::Answer).is_ok());
+        }
+        assert!(outbound.push(Message::text("broadcast"), Sent::Droppable).is_ok(), "a dropped broadcast closes nothing");
+        assert!(outbound.push(Message::text("complete 3"), Sent::Answer).is_ok());
+        assert_eq!(queued(&outbound), ["answer 1", "error 2", "complete 3"]);
     }
 }
