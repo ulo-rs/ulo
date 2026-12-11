@@ -471,8 +471,20 @@ pub(crate) fn data(codec: Codec, id: Option<&MessageId>, data: &Frame) -> Result
             out.extend_from_slice(bytes);
             Ok(Message::binary(out))
         }
-        (Codec::Json, Frame::Binary(_)) => Err(BoxError::from("a JSON gateway's reply data is a text frame")),
-        (Codec::MsgPack, Frame::Text(_)) => Err(BoxError::from("a MessagePack gateway's reply data is a binary frame")),
+        (Codec::Json, Frame::Binary(_)) | (Codec::MsgPack, Frame::Text(_)) => Err(wrong_kind(codec)),
+    }
+}
+
+/// [`data`]'s refusal of `frame` without the envelope it would build: for a reply nothing is
+/// written for, the answer to a message without an `id`.
+pub(crate) fn check_data(codec: Codec, frame: &Frame) -> Result<(), BoxError> {
+    if codec.reads(frame) { Ok(()) } else { Err(wrong_kind(codec)) }
+}
+
+fn wrong_kind(codec: Codec) -> BoxError {
+    match codec {
+        Codec::Json => BoxError::from("a JSON gateway's reply data is a text frame"),
+        Codec::MsgPack => BoxError::from("a MessagePack gateway's reply data is a binary frame"),
     }
 }
 

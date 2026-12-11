@@ -118,8 +118,9 @@ impl WsModule {
         self
     }
 
-    /// How long a Pong may take before the connection ends as `Lost`, and how long the client's
-    /// Close may take after the server's: 30 seconds at `Bound::Default`, no limit at
+    /// How long a Pong may take before the connection ends as `Lost`, how long a write may wait
+    /// with the peer taking none of it before the same, and how long the client's Close may take
+    /// after the server's: 30 seconds at `Bound::Default`, no limit at
     /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.defaults.pong_timeout = timeout;

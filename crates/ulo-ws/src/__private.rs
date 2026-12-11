@@ -4,12 +4,13 @@
 
 use std::any::TypeId;
 use std::cell::Cell;
+use std::future::Future;
 use std::marker::PhantomData;
 
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::Serialize;
-use ulo::{BoxError, Mount, Transport};
+use ulo::{BoxError, Mount, Shape, Transport};
 use ulo_transport::{CallError, ErrorKind, IntoReply};
 
 /// `ulo-transport`, which `#[gateway(..)]` names for `Count::Max` when a limit is an integer
@@ -252,4 +253,77 @@ impl<V: Answer<M>, M> ViaValue<M> for IntoReplyProbe<Ws, V> {
     fn __ulo_into_reply(&self, cx: &WsCx) -> Result<Reply, BoxError> {
         self.take()?.answer(cx)
     }
+}
+
+/// `(&&&ReplyShapeProbe::of(&|| async { .. })).__ulo_streams()`: whether a handler's output is a
+/// stream, read off the type the handler returns rather than its spelling, so a stream behind a
+/// type alias and an opaque `impl Stream` count alike. `#[message]` sets the handler's
+/// [`Shape`](ulo::Shape) from it, which the gateway table reads to refuse a message without an
+/// `id` to a streaming handler before the handler runs.
+///
+/// The attribute writes, in the mount function, a closure that is never called, whose future
+/// calls the handler with the receiver and each parameter bound to `unreachable!()`:
+///
+/// ```text
+/// let __ulo_reply = ReplyShapeProbe::of(&|| async move {
+///     let __ulo_this: &Self = unreachable!();
+///     let __ulo_arg0: Payload<Query> = unreachable!();
+///     Self::watch(__ulo_this, __ulo_arg0).await
+/// });
+/// ```
+///
+/// [`of`](Self::of) names the future's output `R`, and three arms ranked by autoref read it: a
+/// `Result` whose `Ok` side is a stream on `&&ReplyShapeProbe`, a stream on `&ReplyShapeProbe`,
+/// any other output on `ReplyShapeProbe`. A handler answering a `Reply` it builds with
+/// [`WsCx::reply_stream`] reads as no stream.
+pub struct ReplyShapeProbe<R>(PhantomData<fn() -> R>);
+
+impl<R> ReplyShapeProbe<R> {
+    /// The probe for the output of the future `_call` returns; `_call` is never run.
+    pub fn of<F, Fut>(_call: &F) -> Self
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = R>,
+    {
+        ReplyShapeProbe(PhantomData)
+    }
+}
+
+/// The first-ranked arm of the reply-shape probe: a `Result` whose `Ok` side is a stream.
+pub trait StreamsInResult {
+    fn __ulo_streams(&self) -> bool;
+}
+
+impl<S: Stream, E> StreamsInResult for &&ReplyShapeProbe<Result<S, E>> {
+    fn __ulo_streams(&self) -> bool {
+        true
+    }
+}
+
+/// The second-ranked arm of the reply-shape probe: a bare stream.
+pub trait StreamsBare {
+    fn __ulo_streams(&self) -> bool;
+}
+
+impl<S: Stream> StreamsBare for &ReplyShapeProbe<S> {
+    fn __ulo_streams(&self) -> bool {
+        true
+    }
+}
+
+/// The fallback arm of the reply-shape probe: any output that is no stream.
+pub trait StreamsNot {
+    fn __ulo_streams(&self) -> bool;
+}
+
+impl<R> StreamsNot for ReplyShapeProbe<R> {
+    fn __ulo_streams(&self) -> bool {
+        false
+    }
+}
+
+/// The shape `#[message]` declares: [`Shape::ServerStreaming`] for a handler whose output is a
+/// stream, [`Shape::Unary`] otherwise.
+pub fn shape(streams: bool) -> Shape {
+    if streams { Shape::ServerStreaming } else { Shape::Unary }
 }

@@ -122,8 +122,11 @@ pub fn gateway(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// serializable value: an `Err` is then answered as success, `{"id","data":{"Err":..}}`.
 ///
 /// A message sent without an `id` is answered only by a failure, written as the `error` envelope
-/// without an `id`, and by a stream, written without an `id`; a single answer or `()` writes
-/// nothing.
+/// without an `id`; a single answer or `()` writes nothing. A handler returning a stream, bare or
+/// in a `Result`, declares a streamed answer, which has no frames to carry without an `id`: such a
+/// message is refused `bad_request` before the handler runs. A `Reply` declares nothing, so a
+/// `Reply::Many` it answers to a message without an `id` is dropped unwritten and the message
+/// refused `bad_request` the same way.
 ///
 /// # Compile errors
 ///

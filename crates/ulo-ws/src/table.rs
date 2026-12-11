@@ -8,8 +8,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "conformance-probe")]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 #[cfg(feature = "conformance-probe")]
 use futures_core::future::BoxFuture;
@@ -209,8 +210,9 @@ impl GatewayDefaults {
         self
     }
 
-    /// How long a Pong may take before the connection ends as `Lost`, and how long the client's
-    /// Close may take after the server's: 30 seconds at `Bound::Default`, no limit at
+    /// How long a Pong may take before the connection ends as `Lost`, how long a write may wait
+    /// with the peer taking none of it before the same, and how long the client's Close may take
+    /// after the server's: 30 seconds at `Bound::Default`, no limit at
     /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn pong_timeout(mut self, timeout: Bound) -> Self {
         self.pong_timeout = timeout;
@@ -293,6 +295,8 @@ struct Inner {
     /// On the HTTP server's port, the bound listeners of the HTTP servers sharing the hand-off,
     /// each with its shed log; read on every upgrade, written once per server at its bind.
     listeners: RwLock<Listeners>,
+    /// Whether the table holds the hub, from its `start` to its `close` or its drop.
+    holding: AtomicBool,
 }
 
 /// The table's last clone dropped, its server dropped without `close`, aborts the connections
@@ -301,6 +305,9 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.tracker.abort_all();
+        if *self.holding.get_mut() {
+            self.hub.release();
+        }
     }
 }
 
@@ -389,7 +396,8 @@ impl GatewayTable {
         let tracker = Tracker::new(defaults.server_max_inflight.max_inflight(), defaults.messages_read.clone(), defaults.answer_hold.clone());
         let shed = ShedLog::new(<WsConnect as Transport>::KEY, Arc::clone(&runtime) as Arc<dyn Timer>);
         let answers = HandshakeAnswers::own(defaults.challenge.clone(), defaults.shed_retry_after);
-        GatewayTable { inner: Arc::new(Inner { gateways, hub, app, runtime, tracker, shed, answers, listeners: RwLock::default() }) }
+        let holding = AtomicBool::new(false);
+        GatewayTable { inner: Arc::new(Inner { gateways, hub, app, runtime, tracker, shed, answers, listeners: RwLock::default(), holding }) }
     }
 
     /// Each gateway's path, its controller's prefix joined.
@@ -401,8 +409,21 @@ impl GatewayTable {
     /// gateway's `AfterInit`, each a task on the app's runtime. A server calls it once bound, and
     /// it returns once the broadcast adapter's subscription is live. The adapter's failure to
     /// subscribe is the error, which a server returns from `bind`; no `AfterInit` has started then.
+    ///
+    /// Every server of the app shares one delivery, which runs from the first table's `start` until
+    /// the last table started has closed: a table's [`close`](Self::close), or its drop unclosed,
+    /// leaves delivery running for the others.
     pub async fn start(&self) -> Result<(), BoxError> {
-        self.inner.hub.start(&self.inner.runtime).await?;
+        let holds = !self.inner.holding.swap(true, Ordering::AcqRel);
+        if holds {
+            self.inner.hub.hold();
+        }
+        if let Err(error) = self.inner.hub.start(&self.inner.runtime).await {
+            if holds && self.inner.holding.swap(false, Ordering::AcqRel) {
+                self.inner.hub.release();
+            }
+            return Err(error);
+        }
         after_init(&self.inner.gateways, &*self.inner.runtime);
         Ok(())
     }
@@ -492,8 +513,10 @@ impl GatewayTable {
         self.inner.tracker.drain(token).await;
     }
 
-    /// Aborts every connection left, returns once their tasks have ended, and stops broadcast
-    /// delivery. A clock that refuses the grace, its runtime shut down, aborts them at once.
+    /// Aborts every connection left and returns once their tasks have ended. Broadcast delivery
+    /// stops with the close of the last table [`start`](Self::start) started, so it goes on for
+    /// another server's gateways while that server serves. A clock that refuses the grace, its
+    /// runtime shut down, aborts the connections at once.
     pub async fn close(&self) {
         let grace = self.inner.runtime.try_sleep(CLOSE_GRACE);
         let grace = Box::pin(async move {
@@ -502,7 +525,9 @@ impl GatewayTable {
             }
         });
         self.inner.tracker.close(grace).await;
-        self.inner.hub.stop();
+        if self.inner.holding.swap(false, Ordering::AcqRel) {
+            self.inner.hub.release();
+        }
     }
 
     pub(crate) fn gateway_for(&self, path: &str) -> Option<Arc<GatewayRuntime>> {
