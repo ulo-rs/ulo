@@ -3,13 +3,12 @@
 use std::error::Error;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
-use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use futures_util::future::{Either, Shared, join_all, select};
-use ulo::{BoxFuture, Bound, Timer};
+use futures_util::future::{Shared, join_all};
+use ulo::{BoxFuture, Bound, Cut, RuntimeShutDown, Timer, timeout};
 
 use crate::check::{Check, Health, Probe};
 
@@ -36,8 +35,9 @@ impl CheckResult {
         self.probe
     }
 
-    /// What the check answered. A check that panicked, or did not answer within its bound, is
-    /// `Down`, its reason saying which.
+    /// What the check answered. A check that panicked, did not answer within its bound, or was
+    /// still running when the app's `Timer` refused to time the bound, its runtime shut down, is
+    /// `Down`, its reason saying which: the last is `ulo::RuntimeShutDown`.
     pub fn health(&self) -> &Health {
         &self.health
     }
@@ -196,15 +196,16 @@ async fn answer(check: &dyn Check) -> Health {
     }
 }
 
-/// `health` raced against the bound. The check is polled first, so an answer arriving in the poll
-/// the bound expires in counts. After the runtime has shut down, `Timer::sleep` ends at once, so a
-/// check that does not answer on its first poll is down with `NoAnswer` though the bound has not
-/// passed.
+/// `health` raced against the bound through `ulo::timeout`, which polls the check first, so an
+/// answer arriving in the poll the bound expires in counts. A bound that passes is down with
+/// `NoAnswer`. A clock whose runtime has shut down refuses to time the bound, and the check is down
+/// with `RuntimeShutDown` at once rather than with an elapsed bound: awaiting it unbounded would
+/// hold every probe that joins the run for as long as the check fails to answer.
 async fn within(timer: &dyn Timer, after: Duration, health: impl Future<Output = Health>) -> Health {
-    let health = pin!(health);
-    match select(health, timer.sleep(after)).await {
-        Either::Left((health, _)) => health,
-        Either::Right(((), _)) => Health::Down(Box::new(NoAnswer { after })),
+    match timeout(timer, after, health).await {
+        Ok(health) => health,
+        Err(Cut::Expired) => Health::Down(Box::new(NoAnswer { after })),
+        Err(Cut::Refused(refused)) => Health::Down(Box::new(RuntimeShutDown::new(refused))),
     }
 }
 
@@ -232,3 +233,60 @@ impl fmt::Display for Panicked {
 }
 
 impl Error for Panicked {}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use ulo::RuntimeShutDown;
+    use ulo::testing::ScriptedTimer;
+
+    use super::{DEFAULT_BOUND, Health, within};
+
+    /// A clock that refuses the bound's sleep, its runtime shut down, makes a check that has not
+    /// answered down with `RuntimeShutDown` at once, never with an elapsed bound and never waiting
+    /// on the check.
+    #[test]
+    fn a_refused_bound_is_down_as_runtime_shut_down() {
+        let clock = ScriptedTimer::new();
+        clock.refuse(DEFAULT_BOUND);
+        let never = std::future::pending::<Health>();
+        let mut run = Box::pin(within(&clock, DEFAULT_BOUND, never));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let answered = (0..3).find_map(|_| match run.as_mut().poll(&mut cx) {
+            Poll::Ready(health) => Some(health),
+            Poll::Pending => None,
+        });
+        match answered {
+            Some(Health::Down(reason)) => assert!(reason.is::<RuntimeShutDown>(), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A check that answers in the poll the refusal arrives in keeps its answer.
+    #[test]
+    fn an_answer_ready_beside_the_refusal_stands() {
+        let clock = ScriptedTimer::new();
+        clock.refuse(DEFAULT_BOUND);
+        let health = futures_executor::block_on(within(&clock, DEFAULT_BOUND, std::future::ready(Health::Up)));
+        assert!(matches!(health, Health::Up), "{health:?}");
+    }
+
+    /// A bound that elapses on a live clock is down with `NoAnswer`.
+    #[test]
+    fn an_elapsed_bound_is_down() {
+        let clock = ScriptedTimer::new();
+        let ticking = clock.clone();
+        let never = std::future::pending::<Health>();
+        let mut run = Box::pin(within(&clock, DEFAULT_BOUND, never));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(run.as_mut().poll(&mut cx).is_pending());
+        ticking.advance(Duration::from_secs(3));
+        match run.as_mut().poll(&mut cx) {
+            Poll::Ready(Health::Down(reason)) => assert!(reason.to_string().contains("did not answer"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

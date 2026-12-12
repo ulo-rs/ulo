@@ -213,10 +213,49 @@ pub mod classify {
 
 /// What `#[derive(Validate)]` generates calls.
 pub mod validate {
+    /// The value a rule checks, with an `Option` around it taken off, chosen by autoref:
+    /// `(&&Present(&self.field)).__ulo_present()` with both traits imported. An `Option` answers its
+    /// value, `None` where it has none; any other field answers itself. The generated code takes
+    /// two layers off, so an `Option<Option<T>>`, a field told apart as absent and as `null`, is
+    /// checked at its `T`, and `None` at either layer passes: a rule checks a value, and presence
+    /// is the field's type.
+    pub struct Present<'a, T: ?Sized>(pub &'a T);
+
+    /// The arm of [`Present`] for an `Option`.
+    pub trait ViaOption<'a> {
+        /// The `Option`'s value type.
+        type Value: ?Sized + 'a;
+        /// The value, `None` where there is none.
+        fn __ulo_present(&self) -> Option<&'a Self::Value>;
+    }
+
+    impl<'a, T: 'a> ViaOption<'a> for &Present<'a, Option<T>> {
+        type Value = T;
+        fn __ulo_present(&self) -> Option<&'a T> {
+            self.0.as_ref()
+        }
+    }
+
+    /// The arm of [`Present`] for any other field, answering itself.
+    pub trait ViaValue<'a> {
+        /// The field's own type.
+        type Value: ?Sized + 'a;
+        /// The field itself.
+        fn __ulo_present(&self) -> Option<&'a Self::Value>;
+    }
+
+    impl<'a, T: ?Sized + 'a> ViaValue<'a> for Present<'a, T> {
+        type Value = T;
+        fn __ulo_present(&self) -> Option<&'a T> {
+            Some(self.0)
+        }
+    }
+
     /// The length a `length(..)` rule checks, chosen by autoref:
-    /// `(&&LengthProbe(&self.field)).__ulo_length()` with both traits imported. Text, anything
-    /// `AsRef<str>`, is counted in characters, so a `max` bounds what a person typed rather than its
-    /// UTF-8 encoding; a collection whose borrowing iterator knows its length is counted in items.
+    /// `(&&LengthProbe(value)).__ulo_length()` with both traits imported, on the value [`Present`]
+    /// answers. Text, anything `AsRef<str>`, is counted in characters, so a `max` bounds what a
+    /// person typed rather than its UTF-8 encoding; a collection whose borrowing iterator knows its
+    /// length is counted in items.
     pub struct LengthProbe<'a, T: ?Sized>(pub &'a T);
 
     /// The arm of [`LengthProbe`] for text, counted in characters.
@@ -250,6 +289,7 @@ pub mod validate {
     /// The `email` rule, a shape check rather than RFC 5322: one `@`; a local part of 1 to 64
     /// bytes with no whitespace or control character; a domain of two or more dot-separated
     /// labels, each non-empty, of letters, digits and `-`, neither starting nor ending with `-`;
+    /// letters are Unicode alphanumerics, so an internationalized label passes as written;
     /// 254 bytes in all, the longest address SMTP carries (RFC 5321).
     pub fn is_email(text: &str) -> bool {
         let Some((local, domain)) = text.split_once('@') else {
