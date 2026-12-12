@@ -204,7 +204,7 @@ let out = Self::get(&this, a, b).await;              // whatever the return type
 (&&&::fw::__private::IntoReplyProbe::<Http, _>::new(out)).__ulo_into_reply(&cx)
 ```
 
-The probe has four arms. Every error the first arm accepts the second accepts too, a `CallError` being an `Error`, so the arms are not disjoint and the one reached first wins. Method lookup on `&&&IntoReplyProbe` tries the receiver as written, which reaches an impl on `&&IntoReplyProbe`, then its autoref, which reaches one on `&&&IntoReplyProbe`, then each dereference in turn, reaching `&IntoReplyProbe` and the bare type, so the arms are tried in the order listed (decision 372):
+The probe has four arms. Every error the first arm accepts the second accepts too, a `CallError` being an `Error`, so the arms are not disjoint and the one reached first wins. Method lookup on `&&&IntoReplyProbe` tries the receiver as written, which reaches an impl on `&&IntoReplyProbe`, then its autoref, which reaches one on `&&&IntoReplyProbe`, then each dereference in turn, reaching `&IntoReplyProbe` and the bare type, so the arms are tried in the order listed (decision 376):
 
 - `Result<V, E>` where `E: Into<CallError>`, on `&&IntoReplyProbe<Result<V, E>>`: `Err` becomes `BoxError::from(CallError::from(e))`. Through the blanket `From` (§2.4) this catches every `Classify` error, a `CallError` itself, and a user type with its own `From<MyErr> for CallError`.
 - `Result<V, E>` where `E: Into<BoxError>`, on `&&&IntoReplyProbe<Result<V, E>>`: `Err` is boxed unchanged.
