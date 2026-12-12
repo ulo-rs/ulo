@@ -9,7 +9,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use ulo::testing::{ScriptedTimer, TestApp, TestServer};
-use ulo::{BoundAddr, BoxError, DrainToken, Mounted, Server, Signal, Transport, module};
+use ulo::{BoundAddr, BoxError, DrainToken, Module, ModuleDef, ModuleIdentity, Mounted, Server, Signal, Transport, module};
 use ulo_runtime_tokio::Tokio;
 
 struct Wire;
@@ -174,4 +174,28 @@ async fn a_server_that_binds_no_address_is_served_and_closed() {
 async fn an_app_without_a_runtime_is_refused_at_bind() {
     let refused = TestServer::start_on(TestApp::of(AppModule), Beacon::default()).await.err().expect("refused");
     assert!(matches!(refused, ulo::StartupError::Bind { .. }), "{refused}");
+}
+
+struct Greeting(&'static str);
+
+struct Greeted;
+
+impl Module for Greeted {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.value(Greeting("production"));
+    }
+}
+
+/// An app whose last call is an `override_*` is a `TestApp<Pending>`; the starter settles it
+/// unscoped, so the override applies as `wire` and `connect` apply it.
+#[tokio::test]
+async fn a_pending_override_is_served_unscoped() {
+    let app = TestApp::of(Greeted).runtime(Tokio::current()).override_value::<Greeting>(Arc::new(Greeting("test")));
+    let served = TestServer::start_on(app, Beacon::default()).await.expect("starts");
+    assert_eq!(served.handle().get::<Greeting>().await.expect("bound").0, "test");
+    served.close().await.expect("close is clean");
 }

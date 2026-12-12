@@ -435,6 +435,22 @@ impl TestApp<Pending> {
     }
 }
 
+/// An override left unscoped is a complete state: it must match exactly one binding when `wire()`
+/// runs. The server starters take `impl Into<TestApp>`, so an app whose last call was an
+/// `override_*` starts as it is.
+impl From<TestApp<Pending>> for TestApp<Settled> {
+    fn from(app: TestApp<Pending>) -> Self {
+        app.into_state()
+    }
+}
+
+/// A collection override left unqualified targets the unqualified collection.
+impl From<TestApp<PendingMany>> for TestApp<Settled> {
+    fn from(app: TestApp<PendingMany>) -> Self {
+        app.into_state()
+    }
+}
+
 impl TestApp<PendingMany> {
     /// Targets the last `override_many` at the collection `T @ Q`, the one contributions written
     /// `.qualified::<Q>()` build and `Many<T, Q>` reads.

@@ -147,6 +147,43 @@ fn two_imports_export_one_key() {
 }
 
 #[test]
+fn a_modules_own_binding_does_not_shadow_an_import_under_the_same_key() {
+    let errors = wire_err(Mod::<A>::new(|m| {
+        m.import(Mod::<B>::new(|m| {
+            m.singleton(|| async { Svc });
+            m.export::<Svc>();
+        }));
+        m.singleton(|| async { Svc });
+        m.singleton(|_svc: Dep<Svc>| async { Head });
+    }));
+
+    let sources = entry!(errors, WiringError::Ambiguous { sources, .. } => sources.iter().map(|(m, _)| m.to_string()).collect::<Vec<_>>());
+    assert_eq!(sources, [mod_name::<A>(), mod_name::<B>()], "the module's own binding is one of the two sources");
+}
+
+#[test]
+fn a_modules_own_binding_does_not_shadow_a_global_modules_export_under_the_same_key() {
+    let errors = wire_err(Mod::<A>::new(|m| {
+        m.import(Mod::<B>::new(|m| {
+            m.global();
+            m.singleton(|| async { Svc });
+            m.export::<Svc>();
+        }));
+        m.import(Mod::<C>::new(|m| {
+            m.singleton(|| async { Svc });
+            m.singleton(|_svc: Dep<Svc>| async { Head });
+        }));
+    }));
+
+    let (module, sources) = entry!(errors, WiringError::Ambiguous { module, sources, .. } => (
+        module.to_string(),
+        sources.iter().map(|(m, _)| m.to_string()).collect::<Vec<_>>(),
+    ));
+    assert_eq!(module, mod_name::<C>());
+    assert_eq!(sources, [mod_name::<C>(), mod_name::<B>()], "the module's own binding is one of the two sources");
+}
+
+#[test]
 fn an_ambiguous_key_in_the_root_is_reported_though_nothing_reads_it() {
     let errors = wire_err(Mod::<A>::new(|m| {
         for _ in 0..2 {

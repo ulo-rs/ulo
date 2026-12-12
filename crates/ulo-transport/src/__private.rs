@@ -122,8 +122,8 @@ where
 /// named `__ulo_*`, so it does not meet a user trait's method of a common name at the call
 /// (`ulo::__private`).
 ///
-/// Three arms, each one reference deeper than the priority reads, since method lookup tries the
-/// impl on `&&IntoReplyProbe` first, then `&IntoReplyProbe`, then the bare type, and the first
+/// Four arms, ranked by autoref: method lookup on `&&&IntoReplyProbe` tries the impl on
+/// `&&IntoReplyProbe` first, then `&&&IntoReplyProbe`, then `&IntoReplyProbe`, then the bare type, and the first
 /// whose impl where-clauses hold wins. The arms are not disjoint, a `CallError` being an `Error`;
 /// the order decides. The transport is a parameter of the probe type rather than of the method,
 /// since lookup checks an impl's where-clauses and never a method's, and `V: IntoReply<T>` is one
@@ -172,12 +172,42 @@ impl<T: Transport, V: IntoReply<T>, E: Into<CallError>> ViaCallError<T> for &&In
     }
 }
 
-impl<T: Transport, V: IntoReply<T>, E: Into<BoxError>> ViaBoxError<T> for &IntoReplyProbe<T, Result<V, E>> {
+impl<T: Transport, V: IntoReply<T>, E: Into<BoxError>> ViaBoxError<T> for &&&IntoReplyProbe<T, Result<V, E>> {
     fn __ulo_into_reply(&self, cx: &T::Cx) -> Result<T::Reply, BoxError> {
         match self.take()? {
             Ok(value) => reply::<T, V>(value, cx),
             Err(err) => Err(err.into()),
         }
+    }
+}
+
+/// Satisfied by no type: the bound a [`ViaRefused`] call fails on, so that the diagnostic names
+/// the `Err` type and what it lacks.
+#[diagnostic::on_unimplemented(
+    message = "the `Err` type `{Self}` of this handler's `Result` is not an error a reply can carry",
+    label = "not an error a reply can carry",
+    note = "an `Err` side converts into `CallError`, as a `Classify` error does, or into `BoxError`, as an `Error + Send + Sync + 'static` does",
+    note = "a type that is only `Serialize` is data, and answering it as an `Ok` reply would hide the failure from the error handlers"
+)]
+pub trait ErrSide {}
+
+/// The refusal arm of the reply probe: `Result<V, E>` whose `V` is answerable and whose `E` meets
+/// neither error arm. It ranks below both and above the value arm, which a `Serialize` `Result`
+/// would otherwise reach and answer as data. Calling it fails on `E: ErrSide`, which nothing
+/// satisfies.
+pub trait ViaRefused<T: Transport, E> {
+    /// Never reached: the call does not compile.
+    fn __ulo_into_reply(&self, cx: &T::Cx) -> Result<T::Reply, BoxError>
+    where
+        E: ErrSide;
+}
+
+impl<T: Transport, V: IntoReply<T>, E> ViaRefused<T, E> for &IntoReplyProbe<T, Result<V, E>> {
+    fn __ulo_into_reply(&self, _cx: &T::Cx) -> Result<T::Reply, BoxError>
+    where
+        E: ErrSide,
+    {
+        unreachable!("`E: ErrSide` is satisfied by no type")
     }
 }
 

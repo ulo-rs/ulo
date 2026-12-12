@@ -227,7 +227,7 @@ pub trait OnApplicationShutdown: Construct<Scope: HookCapable> {
 pub enum HookKind {
     /// [`OnModuleInit`], or an `on_init` closure.
     OnModuleInit,
-    /// [`OnApplicationBootstrap`].
+    /// [`OnApplicationBootstrap`], or an `on_bootstrap` closure.
     OnApplicationBootstrap,
     /// [`OnModuleDestroy`], or an `on_destroy` closure.
     OnModuleDestroy,

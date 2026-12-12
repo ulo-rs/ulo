@@ -57,16 +57,17 @@ impl TestServer {
     /// `servers` is one server or a tuple, as `ulo_runtime_tokio::run` takes them. `app` carries
     /// the runtime, as [`TestApp::runtime`] sets it.
     ///
-    /// `app` is a `TestApp<Settled>`: after an `override_*` call, scope the override with
-    /// [`in_module`](TestApp::in_module) or [`everywhere`](TestApp::everywhere), or settle it
-    /// unscoped with any later builder call, such as [`runtime`](TestApp::runtime).
+    /// `app` may be a `TestApp` whose last call was an `override_*`: the override then stays
+    /// unscoped, and must match exactly one binding when the app is wired. Scope it first with
+    /// [`in_module`](TestApp::in_module) or [`everywhere`](TestApp::everywhere) to name where it
+    /// applies.
     ///
     /// # Errors
     ///
     /// What `wire`, `connect`, `bind` and `listen` report; an app without a runtime is refused by
     /// `listen` as `StartupError::Bind` carrying [`RuntimeMissing`](crate::RuntimeMissing).
-    pub async fn start_on(app: TestApp, servers: impl Servers) -> Result<TestServer, StartupError> {
-        let bound = servers.bind_to(app.connect().await?).listen().await?;
+    pub async fn start_on(app: impl Into<TestApp>, servers: impl Servers) -> Result<TestServer, StartupError> {
+        let bound = servers.bind_to(app.into().connect().await?).listen().await?;
         let addresses = bound.addresses();
         let handle = bound.handle();
         let runtime = handle.runtime().expect("`listen` refuses an app with no runtime").clone();

@@ -138,8 +138,8 @@ impl Error for Redacted {
 /// `Debug` and `Display` never print the value, wherever the secret appears, including inside a
 /// type that derives `Debug`. Equality and hashing are the value's, so a configured module holding
 /// one keeps identity by value. With the `serde` feature, `Secret<T>` implements `Deserialize`,
-/// read as `T` from a deserializer that supports newtype structs (serde's `IntoDeserializer` value
-/// deserializers do not); it implements no `Serialize`.
+/// read as `T` whether the deserializer answers a newtype struct or hands over the bare value, as
+/// serde's `IntoDeserializer` value deserializers do; it implements no `Serialize`.
 ///
 /// ```
 /// use ulo::Secret;
@@ -255,7 +255,11 @@ mod serde_impl {
     use std::fmt;
     use std::marker::PhantomData;
 
-    use serde::de::{Deserialize, Deserializer, EnumAccess, Error, MapAccess, SeqAccess, Visitor};
+    use serde::de::value::{
+        BorrowedBytesDeserializer, BorrowedStrDeserializer, BytesDeserializer, EnumAccessDeserializer, MapAccessDeserializer,
+        SeqAccessDeserializer, UnitDeserializer,
+    };
+    use serde::de::{Deserialize, Deserializer, EnumAccess, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 
     use super::{COLLECTOR, Secret};
 
@@ -263,7 +267,8 @@ mod serde_impl {
     /// name and records it with its path and origin. Another deserializer that answers
     /// `deserialize_newtype_struct` with `visit_newtype_struct` reads the inner value as if the
     /// wrapper were absent; one that forwards it to `deserialize_any`, as serde's own
-    /// `IntoDeserializer` value deserializers do, fails with `expected a secret value`. While `ulo-config`'s collection is open on the thread, the
+    /// `IntoDeserializer` value deserializers do, hands the visitor the value itself, which the
+    /// visitor reads as `T` through serde's value deserializer for the value's type. While `ulo-config`'s collection is open on the thread, the
     /// value's text is also recorded there, which is what registers a secret under
     /// `#[serde(flatten)]` and `#[serde(untagged)]`, where serde buffers the field and the name
     /// never reaches the deserializer.
@@ -286,6 +291,14 @@ mod serde_impl {
 
     struct SecretVisitor<T>(PhantomData<fn() -> T>);
 
+    macro_rules! via_value {
+        ($($method:ident: $ty:ty),* $(,)?) => {$(
+            fn $method<E: Error>(self, v: $ty) -> Result<Secret<T>, E> {
+                T::deserialize(IntoDeserializer::<'de, E>::into_deserializer(v)).map(Secret::new)
+            }
+        )*};
+    }
+
     impl<'de, T: Deserialize<'de>> Visitor<'de> for SecretVisitor<T> {
         type Value = Secret<T>;
 
@@ -296,6 +309,68 @@ mod serde_impl {
         fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<Secret<T>, D::Error> {
             let value = if collection_open() { T::deserialize(Capture(deserializer))? } else { T::deserialize(deserializer)? };
             Ok(Secret::new(value))
+        }
+
+        // A deserializer that forwards `deserialize_newtype_struct` to `deserialize_any`, serde's
+        // value deserializers among them, hands the inner value to the visitor directly. Each
+        // value is read as `T` through the value deserializer for its own type.
+        via_value!(
+            visit_bool: bool,
+            visit_i8: i8,
+            visit_i16: i16,
+            visit_i32: i32,
+            visit_i64: i64,
+            visit_i128: i128,
+            visit_u8: u8,
+            visit_u16: u16,
+            visit_u32: u32,
+            visit_u64: u64,
+            visit_u128: u128,
+            visit_f32: f32,
+            visit_f64: f64,
+            visit_char: char,
+            visit_str: &str,
+            visit_string: String,
+        );
+
+        fn visit_borrowed_str<E: Error>(self, v: &'de str) -> Result<Secret<T>, E> {
+            T::deserialize(BorrowedStrDeserializer::<E>::new(v)).map(Secret::new)
+        }
+
+        fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<Secret<T>, E> {
+            T::deserialize(BytesDeserializer::<E>::new(v)).map(Secret::new)
+        }
+
+        fn visit_borrowed_bytes<E: Error>(self, v: &'de [u8]) -> Result<Secret<T>, E> {
+            T::deserialize(BorrowedBytesDeserializer::<E>::new(v)).map(Secret::new)
+        }
+
+        fn visit_byte_buf<E: Error>(self, v: Vec<u8>) -> Result<Secret<T>, E> {
+            T::deserialize(BytesDeserializer::<E>::new(&v)).map(Secret::new)
+        }
+
+        fn visit_unit<E: Error>(self) -> Result<Secret<T>, E> {
+            T::deserialize(UnitDeserializer::<E>::new()).map(Secret::new)
+        }
+
+        fn visit_none<E: Error>(self) -> Result<Secret<T>, E> {
+            T::deserialize(UnitDeserializer::<E>::new()).map(Secret::new)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Secret<T>, D::Error> {
+            T::deserialize(deserializer).map(Secret::new)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Secret<T>, A::Error> {
+            T::deserialize(SeqAccessDeserializer::new(seq)).map(Secret::new)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Secret<T>, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map)).map(Secret::new)
+        }
+
+        fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Secret<T>, A::Error> {
+            T::deserialize(EnumAccessDeserializer::new(data)).map(Secret::new)
         }
     }
 
