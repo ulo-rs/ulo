@@ -11,10 +11,12 @@ allow ulo-rpc ulo_transport::__private::Param  # re-exported in `ulo_rpc::__priv
 allow ulo-rpc ulo_transport::__private::ViaCall  # the marker `Param`'s generated call infers, re-exported beside it
 allow ulo-rpc ulo_transport::__private::ViaContainer  # the marker `Param`'s generated call infers, re-exported beside it
 allow ulo-rpc ulo_transport::__private::controller  # re-exported for the generated call, which names `::ulo_rpc::__private::controller`
+allow ulo-rpc ulo_transport::__private::ErrSide  # the bound the reply probe's fourth arm names, re-exported in `ulo_rpc::__private` for the generated call, which names `::ulo_rpc::__private`
 allow ulo-ws ulo_transport::__private::Param  # re-exported in `ulo_ws::__private::reply::__private` for the code `#[ulo_ws::message]` generates, which names it there
 allow ulo-ws ulo_transport::__private::ViaCall  # the marker `Param`'s generated call infers, re-exported beside it
 allow ulo-ws ulo_transport::__private::ViaContainer  # the marker `Param`'s generated call infers, re-exported beside it
 allow ulo-ws ulo_transport::__private::controller  # re-exported for the generated call, which names `::ulo_ws::__private::reply::__private::controller`
+allow ulo-ws ulo_transport::__private::ErrSide  # the bound the reply probe's fourth arm names, re-exported in `ulo_ws::__private::reply::__private` for the generated call
 
 allow ulo-http ulo_transport::__derive  # re-exported so `#[derive(Classify)]` and `#[derive(Validate)]` expand through whichever transport crate the deriving crate depends on
 allow ulo-rpc ulo_transport::__derive  # re-exported for the derives, as in `ulo-http`
