@@ -22,8 +22,9 @@ pub struct SeaOrmOptions {
     pub max_connections: Option<u32>,
     /// Connections the pool keeps open, filled in the background. Unset, SQLx's 0.
     pub min_connections: Option<u32>,
-    /// The wait for a pooled connection. Unset, SQLite's pool waits 5 s as `ulo-db-sqlx`'s pools do;
-    /// Postgres and MySQL keep SQLx's 30 s default.
+    /// The wait for a pooled connection, in seconds. Unset, 5 s on every engine, as `ulo-db-sqlx`'s
+    /// pools wait; SQLx's own 30 s would equal `ulo-db`'s default connect bound and leave
+    /// `.retries(..)` no second attempt. Zero is refused.
     pub acquire_timeout_secs: Option<u64>,
 }
 

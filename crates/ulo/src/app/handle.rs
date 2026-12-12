@@ -152,9 +152,12 @@ impl AppHandle {
     /// [`App`](crate::App).
     ///
     /// Dropped after its first poll while the `App` value lives, the shutdown stops where it stood
-    /// and the next `close` or `serve` resumes it. A hook, a transport's `drain` or a transport's
-    /// `close` that had started is not started again: the resumed drain waits on live executions
-    /// alone, and a hook or a `close` cut by the drop is not recorded as a failure.
+    /// and the next `close` or `serve` resumes it. What had completed does not run again: a hook,
+    /// a transport's `drain` or a transport's `close` the drop cut before it completed runs again,
+    /// from its start, in the resumed shutdown, and what it records there is in the outcome. The
+    /// resumed drain keeps the window's end the first runner fixed, and waits for the transports'
+    /// `drain`s it enters again as for live executions; the resumed close step bounds each `close`
+    /// it runs again from what is left of the cap, or by `hook_timeout` from its own start.
     pub fn close(&self, signal: Signal) -> impl Future<Output = Result<Shutdown, ShutdownError>> + Send + use<> {
         shutdown::close(&self.shared, signal)
     }

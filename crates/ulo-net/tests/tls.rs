@@ -1,6 +1,7 @@
 //! `Tls::load` answers a rustls `ServerConfig` that completes a handshake with no runtime at all:
 //! the two rustls connections below exchange their records through plain buffers, so a backend on
-//! any runtime gets TLS by wrapping the same configuration in its own TLS crate.
+//! any runtime gets TLS by wrapping the same configuration in its own TLS crate. No test here
+//! installs a process-default crypto provider; `tests/tls_installed_provider.rs` does.
 //!
 //! The certificate is `ulo-test-certs`' self-signed one for `localhost`, made when the tests run.
 
@@ -56,6 +57,13 @@ fn a_loaded_configuration_completes_a_handshake_without_a_runtime() {
     let mut read = [0u8; 4];
     server.reader().read_exact(&mut read).expect("the server reads the plaintext");
     assert_eq!(&read, b"ping");
+}
+
+#[test]
+fn with_no_default_installed_a_pem_tls_loads_with_ring_and_installs_none() {
+    let config = served().load(&[b"h2"]).expect("the pair loads");
+    assert_eq!(config.crypto_provider().cipher_suites, rustls::crypto::ring::DEFAULT_CIPHER_SUITES, "not `ring`'s suites");
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none(), "loading installed a process default");
 }
 
 #[test]

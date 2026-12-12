@@ -17,7 +17,8 @@ use crate::proxy::ProxyChoice;
 pub(crate) struct ReqwestClient {
     inner: reqwest::blocking::Client,
     /// Applied after whatever the exporter set, so an explicit header replaces one the exporter
-    /// read from `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+    /// read from `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, the reverse of
+    /// `opentelemetry-otlp`'s own merge: a setting given in code wins over the environment.
     headers: Vec<(HeaderName, HeaderValue)>,
 }
 

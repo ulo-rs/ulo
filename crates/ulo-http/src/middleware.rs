@@ -51,8 +51,12 @@ pub trait Middleware: Send + Sync + 'static {
     /// Handles one request: answers it, or passes it on with `next.run(req)` and returns or
     /// changes what comes back. `req.body` is unread: a middleware that reads it passes on a
     /// request carrying a body rebuilt from what it read, or the handler's body extractor finds
-    /// what is left. No body limit applies to a middleware's read: `MaxBody` and `max_body` bind
-    /// the body extractors only.
+    /// what is left. On the HTTP transport a read is held to a body limit, past which the body
+    /// ends with an `ExtractError::TooLarge` that answers 413 when returned with `?`: in an
+    /// unscoped entry the largest limit any route declares or the server's `max_body`, whichever is
+    /// larger, and in a scoped entry the matched route's [`MaxBody`](crate::MaxBody), else the
+    /// server's. gRPC's pre-dispatch stage holds the body to no limit: an entry there that reads a
+    /// call's body whole counts the bytes itself.
     fn handle(&self, req: Request, next: Next<'_>) -> impl Future<Output = Result<Response, BoxError>> + Send;
 }
 

@@ -2,15 +2,15 @@ use std::io;
 use std::sync::Arc;
 
 use async_net::{TcpListener, TcpStream};
-use futures_rustls::TlsAcceptor;
+use futures_rustls::{TlsAcceptor, TlsConnector};
 use futures_util::AsyncReadExt;
 use ulo::{AppHandle, Bound, BoundAddr, BoxError, Runtime, Timer};
-use ulo_net::rustls::ServerConfig;
+use ulo_net::rustls::{ClientConfig, ServerConfig};
 use ulo_net::{BoundListener, EndpointSpec, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::config::Count;
 use ulo_rpc::{Capabilities, Codec, Link, Outbound, Subscription};
-use ulo_rpc_tcp_core::{Accept, Core, Incoming};
+use ulo_rpc_tcp_core::{Accept, Core, Incoming, Reader, Writer};
 
 /// The TCP link on `async-io`'s sockets: a server binds its endpoint, a client connects to it.
 ///
@@ -74,10 +74,22 @@ impl Tcp {
         Tcp { core: Core::new(endpoint.into()), runtime: None }
     }
 
-    /// TLS on the server's endpoint, loaded in `prepare`, with no ALPN. The client side speaks
-    /// plain TCP: a client is refused a link with it set where it takes the link.
+    /// TLS on the server's endpoint, loaded in `prepare`, with no ALPN. A client is refused a link
+    /// with it set where it takes the link: a client's TLS is [`client_tls`](Self::client_tls).
     pub fn tls(mut self, tls: Tls) -> Self {
         self.core.set_tls(tls);
+        self
+    }
+
+    /// TLS on every connection a client opens, with `config` as given: its roots, its client
+    /// certificate and its ALPN, none needed. The server's certificate is checked against the
+    /// host name the endpoint gives, `billing:7000`, sent as SNI, or against its IP address. A
+    /// handshake that fails, a certificate the roots do not trust among its causes, fails the
+    /// connect, and the call `Unavailable`; the next call connects again. A client is refused a
+    /// host name that is no DNS name where it takes the link, and a server's `prepare` refuses a
+    /// link with it set.
+    pub fn client_tls(mut self, config: Arc<ClientConfig>) -> Self {
+        self.core.set_client_tls(config);
         self
     }
 
@@ -91,10 +103,13 @@ impl Tcp {
     /// end and drops, scanning its first 4 KiB for the call it names: where those bytes name one,
     /// `t` and `id` ahead of the payload as `RpcClient` writes them, the call is answered
     /// `bad_request` with `payload_too_large`, and the connection reads the next frame either way.
-    /// 1 MiB unset, which bounds the request frames a server holds at 1 GiB under its default
-    /// `max_inflight`; a value above the 4-byte prefix's range is bounded by it. Zero is refused in
-    /// `prepare`, and so is a value below the size of that answer, 246 bytes in JSON and 198 in
-    /// CBOR at a three-digit limit, which a server could not write.
+    /// A reply frame over a client's limit fails the call its first 4 KiB name the same way, a
+    /// streamed reply's item also sending the server `cancel`, and the connection reads on; one
+    /// naming no call ends the connection, failing every call on it `unavailable`. 1 MiB unset,
+    /// which bounds the request frames a server holds at 1 GiB under its default `max_inflight`;
+    /// a value above the 4-byte prefix's range is bounded by it. Zero is refused in `prepare`, and
+    /// so is a value below the size of that answer, 246 bytes in JSON and 198 in CBOR at a
+    /// three-digit limit, which a server could not write.
     pub fn max_frame(mut self, bytes: u64) -> Self {
         self.core.set_max_frame(bytes);
         self
@@ -162,8 +177,8 @@ impl Link for Tcp {
     }
 
     /// A client's link refuses here what its `connect` would refuse on every call: an endpoint that
-    /// is neither an IP address and port nor a host name and port, an inherited socket, and `tls`
-    /// set.
+    /// is neither an IP address and port nor a host name and port, an inherited socket, `tls` set,
+    /// and, with `client_tls` set, a host name that is no DNS name.
     fn usable(&self) -> Result<(), BoxError> {
         self.core.check_client()
     }
@@ -184,12 +199,19 @@ impl Link for Tcp {
     }
 
     async fn connect(&self, handed: &Arc<dyn Runtime>) -> Result<Outbound, BoxError> {
-        self.core.check_client()?;
+        let tls = self.core.client_tls()?;
         let runtime = self.runtime.clone().unwrap_or_else(|| Arc::clone(handed));
         let stream = self.core.dial(&*runtime, |addr| async move { Ok(TcpStream::connect(addr).await?) }).await?;
         let _ = stream.set_nodelay(true);
+        let (reader, writer): (Reader, Writer) = match tls {
+            None => (Box::pin(stream.clone()), Box::pin(stream)),
+            Some((config, name)) => {
+                let (reader, writer) = TlsConnector::from(config).connect(name, stream).await?.split();
+                (Box::pin(reader), Box::pin(writer))
+            }
+        };
         let timer = Arc::clone(handed) as Arc<dyn Timer>;
-        Ok(self.core.connect(&runtime, timer, Box::pin(stream.clone()), Box::pin(stream)))
+        Ok(self.core.connect(&runtime, timer, reader, writer))
     }
 
     async fn drain(&self) {

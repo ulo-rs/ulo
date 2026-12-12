@@ -1105,6 +1105,34 @@ mod checker {
         assert_eq!(cancels.load(AtomicOrdering::SeqCst), 1, "the cancel was never read once room opened");
     }
 
+    /// A connection whose writer's queue is full when the drain starts is sent `goaway` behind the
+    /// replies queued before it. Planted break: `goaway` offered only to a queue with room, which
+    /// drops it here and leaves the peer to learn of the drain from the closed socket.
+    #[test]
+    fn a_full_writer_at_the_drain_is_sent_goaway_behind_its_replies() {
+        let manual = Manual::new();
+        let running = start_with(&manual, |_| {}, refuse);
+        let (fed, gated) = (Fed::default(), Gated::default());
+        let sent = WRITE_QUEUE as u64 + 8;
+        let mut bytes = Vec::new();
+        for id in 1..=sent {
+            bytes.extend(framed(&request(id)));
+        }
+        fed.push(&bytes);
+        running.connect(FedHalf(fed.clone()), gated.clone());
+        manual.run();
+        let queued = running.queued();
+        assert!(queued[0] >= WRITE_QUEUE, "the writer's queue holds {queued:?}, short of its bound of {WRITE_QUEUE}");
+        running.core.drain().now_or_never().expect("the drain waits on nothing");
+        for _ in 0..1_000 {
+            gated.open(64 * 1024);
+            manual.run();
+        }
+        let frames = gated.frames();
+        let goaway = frames.iter().position(|frame| *frame == Frame::Goaway).expect("the connection was never sent `goaway`");
+        assert!(goaway >= queued[0], "`goaway` was written {goaway}th, ahead of the {} replies queued before the drain", queued[0]);
+    }
+
     /// A frame written whole moves the expiry, however long after its call ended: an answer the
     /// peer read at 50 s keeps the connection open until 110 s. Planted break: no touch on a frame
     /// written, which closes it at 60 s.

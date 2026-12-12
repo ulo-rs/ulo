@@ -605,9 +605,9 @@ where
 ///
 /// # Errors
 ///
-/// [`RunError::Runtime`] when the OS refuses the runtime or the signal thread,
-/// [`RunError::Startup`] when `wire`, `connect` or `listen` refuses the app, and
-/// [`RunError::Shutdown`] when its shutdown recorded failures.
+/// [`RunError::Runtime`] when the OS refuses the runtime, [`RunError::Signals`] when it refuses
+/// the signal thread or handlers, [`RunError::Startup`] when `wire`, `connect` or `listen`
+/// refuses the app, and [`RunError::Shutdown`] when its shutdown recorded failures.
 ///
 /// # Panics
 ///
@@ -616,7 +616,7 @@ where
 pub fn run(root: impl Module, servers: impl Servers) -> Result<Shutdown, RunError> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(RunError::Runtime)?;
     let tokio = Tokio::from_handle(runtime.handle().clone());
-    let mut reader = Reader::start().map_err(RunError::Runtime)?;
+    let mut reader = Reader::start().map_err(RunError::Signals)?;
     let answer = runtime.block_on(async {
         let app = App::builder(root).runtime(tokio).wire()?.connect().await?;
         let app = servers.bind_to(app).listen().await?;
@@ -734,9 +734,10 @@ fn listening(bound: &BoundAddr) {
 /// text and `Debug` is `Display`, so a `main` returning it prints the report.
 #[non_exhaustive]
 pub enum RunError {
-    /// The tokio runtime, or the thread reading the signals, could not be built: the OS refused a
-    /// thread or the I/O driver.
+    /// The tokio runtime could not be built: the OS refused a thread or the I/O driver.
     Runtime(io::Error),
+    /// The thread reading SIGINT and SIGTERM could not be started, or the handlers not installed.
+    Signals(io::Error),
     /// `wire`, `connect` or `listen` refused the app, and nothing served.
     Startup(StartupError),
     /// The app served, and its shutdown recorded failures.
@@ -759,6 +760,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::Runtime(error) => write!(f, "the tokio runtime could not be built: {error}"),
+            RunError::Signals(error) => write!(f, "the signal listener could not be started: {error}"),
             RunError::Startup(error) => fmt::Display::fmt(error, f),
             RunError::Shutdown(error) => fmt::Display::fmt(error, f),
         }
@@ -772,12 +774,12 @@ impl fmt::Debug for RunError {
 }
 
 /// Its text holds the wrapped error's text, so the wrapped error's source is its source, and a
-/// chain reporter prints no text twice. `Runtime` writes a sentence before the `io::Error`'s text,
-/// which names no runtime.
+/// chain reporter prints no text twice. `Runtime` and `Signals` write a sentence before the
+/// `io::Error`'s text, which names neither.
 impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            RunError::Runtime(error) => error.source(),
+            RunError::Runtime(error) | RunError::Signals(error) => error.source(),
             RunError::Startup(error) => error.source(),
             RunError::Shutdown(error) => error.source(),
         }

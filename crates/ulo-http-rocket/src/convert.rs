@@ -39,6 +39,10 @@ fn not_text(headers: &http::HeaderMap) -> Option<&http::HeaderName> {
 /// rocket writes its `Content-Length`; any other streams. A 101 carries `handoff` as the I/O
 /// handler for the protocol its `Upgrade` header names, and rocket then writes the switch itself.
 ///
+/// A body of known length that fails while collected has had none of it written, and is answered
+/// with the app's 500 problem document in its place, logged at `error`. Sending the app's status
+/// with what was collected would hand the client an empty body it reads as a successful answer.
+///
 /// rocket writes `Content-Length` from the size of the body it is handed and keeps every header
 /// set beside it, so the app's own `Content-Length` is not copied: hyper refuses a response
 /// carrying two. For a `HEAD` request the app's `Content-Length` is the length of the body it
@@ -92,7 +96,9 @@ pub(crate) async fn response<'r>(response: ulo_http::Response, handoff: Option<H
                 builder.sized_body(bytes.len(), Cursor::new(bytes));
             }
             Err(error) => {
-                tracing::error!(%error, "the app's response body failed before rocket could send it; sending it empty");
+                tracing::error!(%error, "the app's response body failed before rocket could send it; answered 500 in its place");
+                // The problem document's body is one frame of known length, which cannot fail.
+                return Box::pin(self::response(ulo_http::__private::internal_error(), None, head)).await;
             }
         },
         None => {
@@ -141,9 +147,13 @@ impl AsyncRead for BodyReader {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::task::{Context, Poll};
 
+    use bytes::Bytes;
     use http::HeaderValue;
+    use http_body::{Frame, SizeHint};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
     use tracing::{Event, Level, Metadata};
@@ -181,6 +191,42 @@ mod tests {
         let logged = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert_eq!(logged.len(), 1, "{logged:?}");
         assert!(logged[0].starts_with("ERROR ") && logged[0].contains("header=x-latin1"), "{logged:?}");
+    }
+
+    /// A body of known length whose collection fails answers the app's 500 problem document, none
+    /// of the failed response's status or headers with it, and one `error` records the failure.
+    #[tokio::test]
+    async fn a_sized_body_that_fails_while_collected_answers_500_logged_at_error() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let _default = tracing::subscriber::set_default(Errors(Arc::clone(&lines)));
+        let mut app = ulo_http::Response::new(HttpBody::new(Failing));
+        app.headers_mut().insert("set-cookie", HeaderValue::from_static("session=1; Secure"));
+
+        let mut rocket = super::response(app, None, false).await;
+        assert_eq!(rocket.status().code, 500);
+        assert_eq!(rocket.headers().get_one("content-type"), Some("application/problem+json"));
+        assert_eq!(rocket.headers().get("set-cookie").count(), 0, "a header of the failed response crossed");
+        let body = rocket.body_mut().to_string().await.expect("the document reads");
+        assert!(body.contains("\"status\":500"), "{body}");
+        let logged = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(logged[0].starts_with("ERROR ") && logged[0].contains("the first frame failed"), "{logged:?}");
+    }
+
+    /// A body declaring five bytes whose first frame is an error.
+    struct Failing;
+
+    impl http_body::Body for Failing {
+        type Data = Bytes;
+        type Error = ulo::BoxError;
+
+        fn poll_frame(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            Poll::Ready(Some(Err("the first frame failed".into())))
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(5)
+        }
     }
 
     /// Every `error` event on the thread it is the default subscriber of, as its level, its

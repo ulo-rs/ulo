@@ -1,0 +1,22 @@
+error[E0277]: the `Err` type `Denied` of this handler's `Result` is not an error a reply can carry
+  --> tests/ui/ws_result_with_a_serialize_only_error.rs:18:5
+   |
+18 |     #[ulo_ws::message("notes.call")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not an error a reply can carry
+   |
+help: the trait `ulo_ws::__private::ulo_transport::__private::ErrSide` is not implemented for `Denied`
+  --> tests/ui/ws_result_with_a_serialize_only_error.rs:8:1
+   |
+ 8 | struct Denied {
+   | ^^^^^^^^^^^^^
+   = note: an `Err` side converts into `CallError`, as a `Classify` error does, or into `BoxError`, as an `Error + Send + Sync + 'static` does
+   = note: a type that is only `Serialize` is data, and answering it as an `Ok` reply would hide the failure from the error handlers
+note: required by a bound in `ulo_ws::__private::ViaRefused::__ulo_into_reply`
+  --> $WORKSPACE/crates/ulo-ws/src/__private.rs
+   |
+   |     fn __ulo_into_reply(&self, cx: &<Ws as Transport>::Cx) -> Result<Reply, BoxError>
+   |        ---------------- required by a bound in this associated function
+   |     where
+   |         E: ulo_transport::__private::ErrSide;
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `ViaRefused::__ulo_into_reply`
+   = note: this error originates in the attribute macro `ulo_ws::message` (in Nightly builds, run with -Z macro-backtrace for more info)

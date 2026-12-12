@@ -565,3 +565,147 @@ async fn start_stop_cycles_leave_no_task_running() {
 }
 
 
+
+/// A queue's state as `rabbitmqctl` lists it.
+struct QueueState {
+    ready: u64,
+    unacknowledged: u64,
+    consumers: u64,
+    durable: bool,
+}
+
+async fn queue_state(broker: &RabbitMqBroker, name: &str) -> Option<QueueState> {
+    let listed = rabbitmqctl(broker, &["list_queues", "-q", "--no-table-headers", "name", "messages_ready", "messages_unacknowledged", "consumers", "durable"]).await;
+    listed.lines().find_map(|line| {
+        let mut columns = line.split_whitespace();
+        (columns.next() == Some(name)).then(|| {
+            let mut number = || columns.next().and_then(|column| column.parse().ok()).expect("a numeric column");
+            QueueState { ready: number(), unacknowledged: number(), consumers: number(), durable: columns.next() == Some("true") }
+        })
+    })
+}
+
+/// A connection of the test's own to the broker, for the publishes and reads the link does not make.
+async fn raw_channel(broker: &RabbitMqBroker) -> (lapin::Connection, lapin::Channel) {
+    let connection = lapin::Connection::connect(&format!("amqp://guest:guest@{}/%2f", broker.server), lapin::ConnectionProperties::default()).await.expect("a raw connection");
+    let channel = connection.create_channel().await.expect("a raw channel");
+    (connection, channel)
+}
+
+/// Two requests from a publisher that sets a `reply_to` and no `correlation_id` are held apart,
+/// and a server's `close` answers each `Unavailable` and acknowledges each, so the broker keeps
+/// neither to hand to the next instance and dead-letters neither: the queue's policy names a
+/// dead-letter exchange, whose queue stays empty. Planted breaks: the held key being the
+/// `reply_to`, which leaves one request unanswered; the settlement at `close` removed, which
+/// leaves both requests in the queue once the server's connection is gone; the settlement a
+/// rejection, which dead-letters both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_answered_unavailable_at_close_is_acknowledged_and_each_request_is_held() {
+    let broker = RabbitMqBroker::start().await;
+    let pattern = "close.settles";
+    let (_connection, channel) = raw_channel(&broker).await;
+    let (dead_letters, dead) = ("close.settles.dlx", "close.settles.dead");
+    channel.exchange_declare(dead_letters.into(), lapin::ExchangeKind::Fanout, lapin::options::ExchangeDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("the dead-letter exchange");
+    channel.queue_declare(dead.into(), lapin::options::QueueDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("the dead-letter queue");
+    channel.queue_bind(dead.into(), dead_letters.into(), "".into(), lapin::options::QueueBindOptions::default(), lapin::types::FieldTable::default()).await.expect("the dead-letter binding");
+    rabbitmqctl(&broker, &["set_policy", "close-settles-dlx", "^close\\.settles$", &format!("{{\"dead-letter-exchange\":\"{dead_letters}\"}}"), "--apply-to", "queues"]).await;
+    let server = prepared(broker.link()).await;
+    let mut inbound = server.listen(&[Pattern::from(pattern).into()]).await.expect("the server's link listens");
+    channel.queue_declare("close.settles.replies".into(), lapin::options::QueueDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("the reply queue");
+    for _ in 0..2 {
+        let properties = lapin::BasicProperties::default().with_reply_to("close.settles.replies".into());
+        channel.basic_publish("".into(), pattern.into(), lapin::options::BasicPublishOptions::default(), b"null", properties).await.expect("a request is published");
+    }
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        held.push(tokio::time::timeout(PATIENCE, inbound.next()).await.expect("a request reaches the server").expect("the inbound stream is open"));
+    }
+
+    server.close().await.expect("the server's link closes");
+
+    let mut replies = channel
+        .basic_consume("close.settles.replies".into(), "".into(), lapin::options::BasicConsumeOptions::default(), lapin::types::FieldTable::default())
+        .await
+        .expect("a consumer on the reply queue");
+    for _ in 0..2 {
+        let reply = tokio::time::timeout(PATIENCE, replies.next()).await.expect("each held call is answered at `close`").expect("the reply consumer is open").expect("a reply");
+        assert!(String::from_utf8_lossy(&reply.data).contains("unavailable"), "the answer is not `unavailable`: {}", String::from_utf8_lossy(&reply.data));
+    }
+    // The broker requeues what a closed connection left unacknowledged when it sees the
+    // consumer go, so the count is read once none is left.
+    let gone = std::time::Instant::now();
+    let state = loop {
+        let state = queue_state(&broker, pattern).await.expect("the pattern's queue exists");
+        if state.consumers == 0 {
+            break state;
+        }
+        assert!(gone.elapsed() < RELEASE, "the pattern's consumer is still registered {RELEASE:?} after `close`");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!((state.ready, state.unacknowledged), (0, 0), "a call answered `unavailable` at `close` stays in the queue to run again");
+    let dead_lettered = queue_state(&broker, dead).await.expect("the dead-letter queue exists");
+    assert_eq!(dead_lettered.ready, 0, "a call answered `unavailable` at `close` was rejected, which dead-letters it");
+    drop(held);
+}
+
+/// Pattern queues are durable, a request and an event are published persistent, and a server
+/// refuses to start, naming the queue and the fix, when the broker holds its queue or an event
+/// exchange non-durable; a queue the broker holds durable with another argument is refused with
+/// the broker's text, which names that argument. Planted breaks: `pattern_queue_options` without
+/// `durable`; `PERSISTENT` removed from the publishes; `refuse_non_durable` removed, which leaves
+/// the broker's own `PRECONDITION_FAILED` text; `declare_refused` reading every
+/// `PRECONDITION_FAILED` as a non-durable queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn queues_are_durable_messages_persistent_and_a_non_durable_queue_is_refused() {
+    let broker = RabbitMqBroker::start().await;
+    let (_connection, channel) = raw_channel(&broker).await;
+
+    let pattern = "durable.pattern";
+    let server = prepared(broker.link()).await;
+    drop(server.listen(&[Pattern::from(pattern).into()]).await.expect("the server's link listens"));
+    assert!(queue_state(&broker, pattern).await.expect("the pattern's queue exists").durable, "the pattern's queue is not durable");
+    let exchanges = rabbitmqctl(&broker, &["list_exchanges", "-q", "--no-table-headers", "name", "durable"]).await;
+    assert!(
+        exchanges.lines().any(|line| line.split_whitespace().collect::<Vec<_>>() == [format!("ulo.rpc.event.{pattern}").as_str(), "true"]),
+        "the event exchange is not durable: {exchanges}"
+    );
+    server.close().await.expect("the server's link closes");
+
+    let client = broker.link();
+    let runtime: Arc<dyn Runtime> = Arc::new(Tokio::current());
+    let outbound = client.connect(&runtime).await.expect("the client's link connects");
+    let request = Frame::req(1, pattern, CallHeaders::new(), Data::new(b"null".as_slice()));
+    (outbound.send)(Pattern::from(pattern), request, Some(ReplyTo { id: 1 })).await.expect("the request is published");
+    emitted(&outbound, pattern).await.expect("the event is published");
+    for what in ["request", "event"] {
+        let message = channel.basic_get(pattern.into(), lapin::options::BasicGetOptions { no_ack: true }).await.expect("a get").unwrap_or_else(|| panic!("the {what} is not in the queue"));
+        assert_eq!(message.delivery.properties.delivery_mode(), &Some(2), "the {what} is not persistent");
+    }
+    client.close().await.expect("the client's link closes");
+
+    let old = "durable.old";
+    channel.queue_declare(old.into(), lapin::options::QueueDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("a non-durable queue");
+    let refused = prepared(broker.link()).await.listen(&[Pattern::from(old).into()]).await.err().expect("a server listened on a queue the broker holds non-durable");
+    let named = format!("{refused} {}", std::error::Error::source(&*refused).map(ToString::to_string).unwrap_or_default());
+    assert!(named.contains(old) && named.contains("non-durable") && named.contains("delete"), "the refusal does not name the queue and the fix: {named}");
+    assert!(!named.contains("PRECONDITION_FAILED"), "the broker's own text reached the refusal: {named}");
+    assert!(refused.is::<ulo::Permanent>(), "a non-durable queue is refused as retryable: {named}");
+
+    let old_exchange = "durable.old.exchange";
+    channel
+        .exchange_declare(format!("ulo.rpc.event.{old_exchange}").into(), lapin::ExchangeKind::Fanout, lapin::options::ExchangeDeclareOptions::default(), lapin::types::FieldTable::default())
+        .await
+        .expect("a non-durable exchange");
+    let refused = prepared(broker.link()).await.listen(&[Pattern::from(old_exchange).into()]).await.err().expect("a server listened with an event exchange the broker holds non-durable");
+    let named = format!("{refused} {}", std::error::Error::source(&*refused).map(ToString::to_string).unwrap_or_default());
+    assert!(named.contains("non-durable") && named.contains(&format!("ulo.rpc.event.{old_exchange}")), "the refusal does not name the exchange: {named}");
+
+    let other = "durable.other";
+    let mut ttl = lapin::types::FieldTable::default();
+    ttl.insert("x-message-ttl".into(), lapin::types::AMQPValue::LongInt(60_000));
+    channel.queue_declare(other.into(), lapin::options::QueueDeclareOptions { durable: true, ..Default::default() }, ttl).await.expect("a durable queue with a TTL");
+    let refused = prepared(broker.link()).await.listen(&[Pattern::from(other).into()]).await.err().expect("a server listened on a queue the broker holds with another argument");
+    let named = format!("{refused} {}", std::error::Error::source(&*refused).map(ToString::to_string).unwrap_or_default());
+    assert!(named.contains("x-message-ttl") && !named.contains("non-durable"), "the refusal does not name the argument that differs: {named}");
+    assert!(refused.is::<ulo::Permanent>(), "a queue held with another argument is refused as retryable: {named}");
+}

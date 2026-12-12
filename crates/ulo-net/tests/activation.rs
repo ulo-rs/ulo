@@ -1,18 +1,20 @@
 //! A descriptor inherited through the socket-activation protocol that is not a listening TCP
-//! socket fails only the endpoint that names it. The process inheriting the descriptors is the
-//! test binary run again as an ignored child test, `child_reads_a_mixed_set` or
-//! `child_reads_every_kind`, `LISTEN_PID` set to its own process ID by the shell it is started
+//! socket fails only the endpoint that names it, and a `bind_all` that fails puts the inherited
+//! sockets it took back. The process inheriting the descriptors is the test binary run again as an
+//! ignored child test, `child_reads_a_mixed_set`, `child_reads_every_kind` or
+//! `child_retries_bind_all`, `LISTEN_PID` set to its own process ID by the shell it is started
 //! through.
 #![cfg(unix)]
 
 use std::fs::File;
+use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 
 use command_fds::{CommandFdExt, FdMapping};
-use ulo_net::{Activation, ActivationError, ListenerName};
+use ulo_net::{Activation, ActivationError, BindError, Endpoint, ListenerName, bind_all};
 
 const CHILD: &str = "ULO_ACTIVATION_CHILD";
 
@@ -183,4 +185,34 @@ fn child_reads_every_kind() {
     for fd in [4, 5, 6, 7] {
         assert!(open(fd), "descriptor {fd}, never adopted, was closed");
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri refuses `socket` and `Command` under isolation")]
+fn a_failed_bind_all_puts_the_inherited_sockets_back_for_a_retry() {
+    let first = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let second = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let ports = [&first, &second].map(|listener| listener.local_addr().expect("its address").port());
+    run_child("child_retries_bind_all", vec![first.into(), second.into()], "web:web", &ports);
+}
+
+/// The child of the test above: descriptors 3 and 4 two listeners both named `web`.
+#[test]
+#[ignore = "run by the parent test, which hands it descriptors"]
+fn child_retries_bind_all() {
+    let Ok(ports) = std::env::var(CHILD) else { return };
+    let ports: Vec<u16> = ports.split(':').map(|port| port.parse().expect("a port")).collect();
+    let held = TcpListener::bind("127.0.0.1:0").expect("a listener holding its address");
+    let web = Endpoint::inherited("web");
+    let taken = Endpoint::Addr(held.local_addr().expect("its address"));
+
+    let refused = bind_all(&[web.clone(), web.clone(), taken]).err().expect("the held address fails the set");
+    assert!(matches!(&refused, BindError::Io { source, .. } if source.kind() == ErrorKind::AddrInUse), "{refused:?}");
+    for fd in [3, 4] {
+        assert!(open(fd), "inherited descriptor {fd} was closed by the failed `bind_all`");
+    }
+
+    let bound = bind_all(&[web.clone(), web]).expect("the retry finds both inherited sockets");
+    let bound: Vec<u16> = bound.iter().map(|listener| listener.local_addr().port()).collect();
+    assert_eq!(bound, ports, "the retry hands the sockets out in their inherited order");
 }

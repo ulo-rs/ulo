@@ -69,7 +69,7 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         impl #impl_generics #root::Validate for #name #ty_generics #where_clause {
             fn validate(&self) -> ::core::result::Result<(), ::std::vec::Vec<#root::FieldViolation>> {
                 #[allow(unused_imports)]
-                use #root::__derive::validate::{ViaChars as _, ViaItems as _};
+                use #root::__derive::validate::{ViaChars as _, ViaItems as _, ViaOption as _, ViaValue as _};
                 #[allow(unused_mut)]
                 let mut __ulo_violations: ::std::vec::Vec<#root::FieldViolation> = ::std::vec::Vec::new();
                 #(#checks)*
@@ -93,24 +93,40 @@ fn check(field: &FieldRules, rule: &Rule) -> TokenStream {
     match rule {
         Rule::Length { min, max } => {
             let measured = quote_spanned! {span=>
-                (&&#root::__derive::validate::LengthProbe(&self.#ident)).__ulo_length()
+                (&&#root::__derive::validate::LengthProbe(__ulo_value)).__ulo_length()
             };
             let test = bounded(quote!(__ulo_value), wire, "length must be", min.as_ref(), max.as_ref());
-            quote! {{
+            present(ident, quote! {
                 let __ulo_value: usize = #measured;
                 #test
-            }}
+            })
         }
         Rule::Range { min, max } => {
             let value = quote_spanned!(span=> self.#ident);
             bounded(value, wire, "must be", min.as_ref(), max.as_ref())
         }
         Rule::Email => {
-            let text = quote_spanned!(span=> ::core::convert::AsRef::<str>::as_ref(&self.#ident));
-            quote! {
+            let text = quote_spanned!(span=> ::core::convert::AsRef::<str>::as_ref(__ulo_value));
+            present(ident, quote! {
                 if !#root::__derive::validate::is_email(#text) {
                     ::std::vec::Vec::push(&mut __ulo_violations, #root::FieldViolation::new(#wire, "must be an email address"));
                 }
+            })
+        }
+    }
+}
+
+/// `body` run with `__ulo_value` bound to the field's value, two layers of `Option` taken off; it
+/// does not run where either layer is `None`.
+fn present(ident: &Ident, body: TokenStream) -> TokenStream {
+    let root = crate::root::transport();
+    let span = ident.span();
+    let outer = quote_spanned!(span=> (&&#root::__derive::validate::Present(&self.#ident)).__ulo_present());
+    let inner = quote_spanned!(span=> (&&#root::__derive::validate::Present(__ulo_value)).__ulo_present());
+    quote! {
+        if let ::core::option::Option::Some(__ulo_value) = #outer {
+            if let ::core::option::Option::Some(__ulo_value) = #inner {
+                #body
             }
         }
     }
@@ -294,6 +310,8 @@ fn apply_case(field: &str, rule: &str) -> String {
                 None => String::new(),
             }
         }
+        // serde writes a field under either as it is spelled, `UserId` included.
+        "lowercase" | "snake_case" => field.to_owned(),
         "kebab-case" => field.replace('_', "-"),
         "SCREAMING-KEBAB-CASE" => field.to_ascii_uppercase().replace('_', "-"),
         _ => field.to_owned(),

@@ -159,22 +159,32 @@ impl Smol {
     /// # Panics
     ///
     /// When a worker whose task panicked has ended, once `fut` has completed, unless `fut` itself
-    /// is panicking; and when the OS refuses a worker thread, as `std::thread::spawn` does. A panic
-    /// in `fut` unwinds out of this call after the workers are joined.
+    /// is panicking; and when the OS refuses a worker thread, after the workers already started
+    /// are joined and before `fut` is polled. A panic in `fut` unwinds out of this call after the
+    /// workers are joined. [`run`] answers a refused thread as [`RunError::Runtime`] instead.
     pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
+        match self.try_block_on(fut) {
+            Ok(output) => output,
+            Err(error) => panic!("`Smol::block_on` could not start a worker thread: {error}"),
+        }
+    }
+
+    /// `block_on`, answering a worker thread the OS refuses as its error, with `fut` dropped
+    /// unpolled and the workers already started joined.
+    fn try_block_on<F: Future>(&self, fut: F) -> io::Result<F::Output> {
         let stop = Arc::new(Stop { stopped: AtomicBool::new(false), event: Event::new() });
-        let workers = (0..self.workers)
-            .map(|_| {
-                let (smol, stop) = (self.clone(), Arc::clone(&stop));
-                std::thread::spawn(move || {
-                    let _current = Current::enter(smol.clone());
-                    async_io::block_on(smol.executor.run(stop.wait()));
-                })
-            })
-            .collect();
-        let _running = Running { stop, workers };
+        // Each worker is held in `running` as it starts, so a refusal part-way stops and joins the
+        // ones before it when `running` drops.
+        let mut running = Running { stop, workers: Vec::with_capacity(self.workers) };
+        for _ in 0..self.workers {
+            let (smol, stop) = (self.clone(), Arc::clone(&running.stop));
+            running.workers.push(thread("ulo-smol-worker", move || {
+                let _current = Current::enter(smol.clone());
+                async_io::block_on(smol.executor.run(stop.wait()));
+            })?);
+        }
         let _current = Current::enter(self.clone());
-        async_io::block_on(self.executor.run(fut))
+        Ok(async_io::block_on(self.executor.run(fut)))
     }
 
     /// The runtime whose [`block_on`](Self::block_on) runs on this thread, as its caller or as
@@ -382,17 +392,14 @@ impl RuntimeTask for Task {
 ///
 /// # Errors
 ///
-/// [`RunError::Startup`] when `wire`, `connect` or `listen` refuses the app, and
-/// [`RunError::Shutdown`] when its shutdown recorded failures.
-///
-/// # Panics
-///
-/// When the OS refuses the signal thread or a worker thread, as `std::thread::spawn` does.
+/// [`RunError::Runtime`] when the OS refuses the signal thread or a worker thread, before `wire`
+/// and with the threads already started joined; [`RunError::Startup`] when `wire`, `connect` or
+/// `listen` refuses the app; and [`RunError::Shutdown`] when its shutdown recorded failures.
 pub fn run(root: impl Module, servers: impl Servers) -> Result<Shutdown, RunError> {
     let workers = std::thread::available_parallelism().map_or(0, |threads| threads.get() - 1);
     let smol = Smol::new(Arc::new(Executor::new())).with_workers(workers);
-    let signals = Watch::start();
-    smol.block_on(async {
+    let signals = Watch::start().map_err(RunError::Runtime)?;
+    smol.try_block_on(async {
         let app = App::builder(root).runtime(smol.clone()).wire()?.connect().await?;
         let app = servers.bind_to(app).listen().await?;
         let unheard = tracing::dispatcher::get_default(|dispatch| dispatch.is::<NoSubscriber>());
@@ -404,6 +411,14 @@ pub fn run(root: impl Module, servers: impl Servers) -> Result<Shutdown, RunErro
         }
         Ok(app.serve(signals.first()).await?)
     })
+    .map_err(RunError::Runtime)?
+}
+
+/// A thread named `name` running `body`, or the OS's refusal.
+fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    tests::refusal()?;
+    std::thread::Builder::new().name(name.to_owned()).spawn(body)
 }
 
 /// The OS's shutdown signals, their handlers installed at [`start`](Self::start) and read on a
@@ -427,13 +442,13 @@ struct First {
 }
 
 impl Watch {
-    fn start() -> Watch {
+    fn start() -> io::Result<Watch> {
         let mut signals = os::Signals::install();
         let first = Arc::new(First { signal: Mutex::new(None), event: Event::new() });
         let stop = Arc::new(Stop { stopped: AtomicBool::new(false), event: Event::new() });
         let thread = {
             let (first, stop) = (Arc::clone(&first), Arc::clone(&stop));
-            std::thread::spawn(move || {
+            thread("ulo-signals", move || {
                 let mut watch = pin!(async {
                     let signal = signals.next().await;
                     *first.signal.lock().unwrap_or_else(PoisonError::into_inner) = Some(signal);
@@ -445,9 +460,9 @@ impl Watch {
                     Poll::Ready(()) => Poll::Ready(()),
                     Poll::Pending => watch.as_mut().poll(cx),
                 }));
-            })
+            })?
         };
-        Watch { first, stop, thread: Some(thread) }
+        Ok(Watch { first, stop, thread: Some(thread) })
     }
 
     async fn first(&self) -> Signal {
@@ -576,6 +591,9 @@ mod os {
 /// text and `Debug` is `Display`, so a `main` returning it prints the report.
 #[non_exhaustive]
 pub enum RunError {
+    /// The OS refused a thread `run` starts, a worker running the executor or the thread reading
+    /// the signals, and nothing was wired.
+    Runtime(io::Error),
     /// `wire`, `connect` or `listen` refused the app, and nothing served.
     Startup(StartupError),
     /// The app served, and its shutdown recorded failures.
@@ -597,6 +615,7 @@ impl From<ShutdownError> for RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            RunError::Runtime(error) => write!(f, "the smol runtime could not start a thread: {error}"),
             RunError::Startup(error) => fmt::Display::fmt(error, f),
             RunError::Shutdown(error) => fmt::Display::fmt(error, f),
         }
@@ -609,13 +628,137 @@ impl fmt::Debug for RunError {
     }
 }
 
-/// Transparent: the error it holds unchanged is its text, so that error's source is its source,
-/// and a chain reporter prints neither twice.
+/// Its text holds the wrapped error's text, so the wrapped error's source is its source, and a
+/// chain reporter prints no text twice. `Runtime` writes a sentence before the `io::Error`'s text,
+/// which names no runtime.
 impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            RunError::Runtime(error) => error.source(),
             RunError::Startup(error) => error.source(),
             RunError::Shutdown(error) => error.source(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ulo::{BoxError, DrainToken, Module, ModuleDef, ModuleIdentity, Mounted, Server, Transport};
+
+    use super::{Executor, RunError, Smol, run};
+
+    thread_local! {
+        /// How many more threads this thread may start before the next is refused; `None` refuses
+        /// none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// The refusal `thread` answers in place of the OS's, once this thread has started as many
+    /// threads as [`refusing_after`] allowed.
+    pub(super) fn refusal() -> io::Result<()> {
+        ALLOWED.with(|allowed| match allowed.get() {
+            Some(0) => Err(io::Error::new(io::ErrorKind::WouldBlock, "the test refuses this thread")),
+            Some(left) => {
+                allowed.set(Some(left - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        })
+    }
+
+    /// Lets this thread start `started` threads and refuses the one after.
+    fn refusing_after(started: usize) {
+        ALLOWED.with(|allowed| allowed.set(Some(started)));
+    }
+
+    fn refusing_none() {
+        ALLOWED.with(|allowed| allowed.set(None));
+    }
+
+    struct Nothing;
+
+    impl Transport for Nothing {
+        const KEY: &'static str = "nothing";
+        type Cx = ();
+        type Reply = ();
+    }
+
+    /// A server no test reaches: every refusal comes before `listen`.
+    struct Unreached;
+
+    impl Server for Unreached {
+        type Transport = Nothing;
+
+        async fn bind(&mut self, _mounted: Mounted<'_, Nothing>) -> Result<(), BoxError> {
+            unreachable!("`bind` ran after a refused thread")
+        }
+
+        async fn serve(&self) -> Result<(), BoxError> {
+            unreachable!("`serve` ran after a refused thread")
+        }
+
+        async fn drain(&self, _token: DrainToken) {}
+
+        async fn close(&self) -> Result<(), BoxError> {
+            Ok(())
+        }
+    }
+
+    /// A module recording whether `wire` registered it.
+    struct Recorded(Arc<AtomicBool>);
+
+    impl Module for Recorded {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+
+        fn register(&self, _m: &mut ModuleDef<'_>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `run`'s answer with the thread after the first `started` refused, and whether it wired.
+    fn refused_run(started: usize) -> (Result<ulo::Shutdown, RunError>, bool) {
+        let wired = Arc::new(AtomicBool::new(false));
+        refusing_after(started);
+        let answer = run(Recorded(Arc::clone(&wired)), Unreached);
+        refusing_none();
+        (answer, wired.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_refused_signal_thread_is_a_runtime_error_and_nothing_wires() {
+        let (answer, wired) = refused_run(0);
+        assert!(matches!(answer, Err(RunError::Runtime(_))), "`run` answered {answer:?}");
+        assert!(!wired, "the app was wired after the signal thread was refused");
+    }
+
+    #[test]
+    fn a_refused_worker_is_a_runtime_error_and_nothing_wires() {
+        if std::thread::available_parallelism().map_or(1, |threads| threads.get()) < 2 {
+            // `run` starts no worker on a single thread, so there is none to refuse.
+            return;
+        }
+        let (answer, wired) = refused_run(1);
+        assert!(matches!(answer, Err(RunError::Runtime(_))), "`run` answered {answer:?}");
+        assert!(!wired, "the app was wired after a worker was refused");
+    }
+
+    #[test]
+    fn a_refused_worker_leaves_the_future_unpolled_and_joins_the_workers_before_it() {
+        let smol = Smol::new(Arc::new(Executor::new())).with_workers(3);
+        let polled = AtomicBool::new(false);
+        refusing_after(1);
+        let answer = smol.try_block_on(async { polled.store(true, Ordering::SeqCst) });
+        refusing_none();
+        assert!(answer.is_err(), "the second worker was refused and `try_block_on` answered `Ok`");
+        assert!(!polled.load(Ordering::SeqCst), "the future was polled after a worker was refused");
+        // A running worker holds a clone of the executor.
+        assert_eq!(Arc::strong_count(smol.executor()), 1, "the worker started before the refusal is still running");
     }
 }

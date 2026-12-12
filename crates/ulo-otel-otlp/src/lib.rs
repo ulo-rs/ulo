@@ -54,7 +54,15 @@
 //! `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, because each client, the
 //! `ureq` one and reqwest's, applies the options' headers
 //! after the exporter has set the environment's, and the environment's other headers are still
-//! sent. The batch processor's `OTEL_BSP_*` and the
+//! sent.
+//!
+//! The OpenTelemetry specification sets no order between these variables and a setting given in
+//! code. `opentelemetry-otlp` lets code win for the endpoint, the timeout and the protocol, and
+//! merges the environment's headers over those it is given. ulo applies one rule to all four: a
+//! setting given explicitly in code wins over the environment, so the same options mean the same
+//! thing wherever the process runs.
+//!
+//! The batch processor's `OTEL_BSP_*` and the
 //! `OTEL_SPAN_*_LIMIT` names are read by the SDK; the options carry no value for them.
 //!
 //! One read is not an OpenTelemetry variable: the client takes its proxy from the environment

@@ -670,8 +670,10 @@ async fn a_terminal_execution_still_open_at_the_drain_timeout_is_cancelled_and_c
     within("serve", serving).await.unwrap().expect("shutdown reported a failure");
 }
 
+/// A hook counts as run once it has completed: the one cut by the dropped runner runs again from
+/// its start, and the ones that completed before it do not.
 #[tokio::test]
-async fn a_shutdown_whose_runner_is_dropped_mid_hook_resumes_without_running_a_hook_twice() {
+async fn a_shutdown_whose_runner_is_dropped_mid_hook_runs_the_cut_hook_again_and_no_completed_one() {
     let log = Log::new();
     let gate = Gate::new(false);
     let (l, g) = (log.clone(), Arc::clone(&gate));
@@ -701,17 +703,19 @@ async fn a_shutdown_whose_runner_is_dropped_mid_hook_resumes_without_running_a_h
     let handle = app.handle();
 
     let mut abandoned = Box::pin(handle.close(Signal::new("first")));
-    let outcome = tokio::time::timeout(Duration::from_millis(100), abandoned.as_mut()).await;
-    assert!(outcome.is_err(), "the shutdown finished though a hook was still waiting");
-    assert!(log.has("h2 start"));
+    tokio::select! {
+        _ = abandoned.as_mut() => panic!("the shutdown finished though a hook was still waiting"),
+        () = until(&log, "h2 start") => {}
+    }
     drop(abandoned);
+    gate.open();
 
     let report = within("second close", handle.close(Signal::new("second"))).await.expect("shutdown reported a failure");
     assert_eq!(report.signal.name(), "first", "the resumed shutdown keeps the trigger that started it");
     assert_eq!(
         log.events(),
-        ["h3", "h2 start", "h1", "destroy"],
-        "the hook that was running when its runner dropped is not started again, nor are the ones before it; the rest run once"
+        ["h3", "h2 start", "h2 start", "h2 end", "h1", "destroy"],
+        "the cut hook runs again from its start; the one completed before it does not, and the rest run once"
     );
     drop(app);
 }
@@ -781,17 +785,38 @@ async fn every_shutdown_path_that_reaches_the_close_step_closes_each_server_once
     }
 }
 
-/// The closes all start in the close step's first poll, so a runner dropped during the step
-/// leaves its successor nothing to start: each `close` runs once.
+/// A server for `TB` whose `close` logs `close b`, waits on `gate`, then fails.
+struct GatedClose(Log, Arc<Gate>);
+
+impl ulo::Server for GatedClose {
+    type Transport = TB;
+
+    async fn bind(&mut self, _mounted: ulo::Mounted<'_, TB>) -> Result<(), ulo::BoxError> {
+        Ok(())
+    }
+
+    async fn serve(&self) -> Result<(), ulo::BoxError> {
+        std::future::pending().await
+    }
+
+    async fn drain(&self, _token: ulo::DrainToken) {}
+
+    async fn close(&self) -> Result<(), ulo::BoxError> {
+        self.0.push("close b");
+        self.1.pass().await;
+        Err(Box::new(Boom::new("close b refused")))
+    }
+}
+
+/// A `close` counts as run once it has ended: the resumed shutdown starts again the one the
+/// dropped runner cut, starts no `close` that had ended, and reports what the re-run answers.
 #[tokio::test]
-async fn a_shutdown_whose_runner_is_dropped_mid_close_step_starts_no_close_again() {
+async fn a_shutdown_whose_runner_is_dropped_mid_close_step_runs_the_cut_close_again_and_reports_it() {
     let log = Log::new();
+    let gate = Gate::new(false);
     let app = listened(
-        App::builder(Empty).runtime(Tokio::current()).drain_timeout(Duration::from_millis(10)),
-        vec![
-            server(TestServer::<TA>::new("a", &log)),
-            server(TestServer::<TB>::new("b", &log).close_with(CloseMode::Pending)),
-        ],
+        App::builder(Empty).runtime(Tokio::current()).drain_timeout(Duration::ZERO),
+        vec![server(TestServer::<TA>::new("a", &log)), server(GatedClose(log.clone(), Arc::clone(&gate)))],
     )
     .await
     .unwrap_or_else(|error| panic!("listen() failed: {error}"));
@@ -799,13 +824,86 @@ async fn a_shutdown_whose_runner_is_dropped_mid_close_step_starts_no_close_again
     let closes = || log.events().into_iter().filter(|e| e.starts_with("close")).collect::<Vec<String>>();
 
     let mut abandoned = Box::pin(handle.close(Signal::new("first")));
-    let outcome = tokio::time::timeout(Duration::from_millis(300), abandoned.as_mut()).await;
-    assert!(outcome.is_err(), "the shutdown finished though `b`'s close never ends");
+    tokio::select! {
+        _ = abandoned.as_mut() => panic!("the shutdown finished though `b`'s close never ended"),
+        () = until(&log, "close a") => {}
+    }
     assert_eq!(closes(), ["close b", "close a"], "both closes started in the step's first poll");
     drop(abandoned);
+    gate.open();
 
-    let _ = within("second close", handle.close(Signal::new("second"))).await;
-    assert_eq!(closes(), ["close b", "close a"], "the resumed shutdown started a close again");
+    let failure = within("second close", handle.close(Signal::new("second"))).await.expect_err("the re-run close fails");
+    assert_eq!(closes(), ["close b", "close a", "close b"], "only the cut close runs again");
+    assert!(
+        matches!(&failure.failures[..], [ShutdownFailure::Close { transport, .. }] if *transport == TypeName::of::<TB>()),
+        "the re-run close's failure is the outcome, and nothing else is: {failure}"
+    );
+    drop(app);
+}
+
+/// A server for `TA` whose `drain` logs `drain a`, waits on `gate`, then logs `drain end a`.
+struct GatedDrain(Log, Arc<Gate>);
+
+impl ulo::Server for GatedDrain {
+    type Transport = TA;
+
+    async fn bind(&mut self, _mounted: ulo::Mounted<'_, TA>) -> Result<(), ulo::BoxError> {
+        Ok(())
+    }
+
+    async fn serve(&self) -> Result<(), ulo::BoxError> {
+        std::future::pending().await
+    }
+
+    async fn drain(&self, _token: ulo::DrainToken) {
+        self.0.push("drain a");
+        self.1.pass().await;
+        self.0.push("drain end a");
+    }
+
+    async fn close(&self) -> Result<(), ulo::BoxError> {
+        Ok(())
+    }
+}
+
+/// A drain cut by the dropped runner is entered again, and the resumed shutdown waits for it
+/// before the destroy step, under the window the first runner opened.
+#[tokio::test]
+async fn a_shutdown_whose_runner_is_dropped_mid_drain_waits_for_the_drain_again() {
+    let log = Log::new();
+    let gate = Gate::new(false);
+    let l = log.clone();
+    let app = listened(
+        App::builder(Mod::<A>::new(move |m| {
+            m.singleton(|| async { S1 }).on_destroy(log_destroy!(l, "destroy"));
+        }))
+        .runtime(Tokio::current())
+        .drain_timeout(Duration::from_secs(60)),
+        vec![server(GatedDrain(log.clone(), Arc::clone(&gate)))],
+    )
+    .await
+    .unwrap_or_else(|error| panic!("listen() failed: {error}"));
+    let handle = app.handle();
+
+    let mut abandoned = Box::pin(handle.close(Signal::new("first")));
+    tokio::select! {
+        _ = abandoned.as_mut() => panic!("the shutdown finished though the drain never ended"),
+        () = until(&log, "drain a") => {}
+    }
+    drop(abandoned);
+
+    let opener = {
+        let (log, gate) = (log.clone(), Arc::clone(&gate));
+        tokio::spawn(async move {
+            while log.count("drain a") < 2 {
+                tokio::task::yield_now().await;
+            }
+            gate.open();
+        })
+    };
+    within("second close", handle.close(Signal::new("second"))).await.expect("shutdown reported a failure");
+    within("opener", opener).await.expect("the opener did not panic");
+    assert_eq!(log.events(), ["drain a", "drain a", "drain end a", "destroy"], "the destroy step waits for the re-entered drain");
     drop(app);
 }
 

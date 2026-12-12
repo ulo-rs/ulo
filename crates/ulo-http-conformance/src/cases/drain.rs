@@ -120,7 +120,7 @@ impl H2c {
         let (sender, connection) = within(host.timer(), PATIENCE, handshake)
             .await
             .unwrap_or_else(|| panic!("the HTTP/2 handshake did not finish within {PATIENCE:?}, which is neither an answer nor a refusal"))
-            .unwrap_or_else(|error| panic!("the host does not serve HTTP/2 without TLS: declare the scenario not applicable ({error})"));
+            .unwrap_or_else(|error| panic!("the host does not serve HTTP/2 without TLS: declare `drain_http2` not applicable ({error})"));
         drop(host.runtime.spawn(Box::pin(async move {
             let _ = connection.await;
         })));
@@ -147,10 +147,12 @@ impl H2c {
 /// connection ends as the host's `drain_http2` declares. Where `GoAway`, the client receives
 /// GOAWAY with `NO_ERROR` within the patience: its next request on that connection fails as a
 /// GOAWAY the host sent. Where `Reset`, the connection takes requests until the host's stop
-/// deadline, no sooner than the drain window, and then fails with no GOAWAY received.
+/// deadline, no sooner than the drain window, and then fails with no GOAWAY received. On a host
+/// serving no HTTP/2 without TLS it fails before any request, naming `drain_goaway` to declare
+/// not applicable.
 pub async fn goaway<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
-    let mut send = h2_connect(&host).await;
+    let mut send = h2_connect(&host, "drain_goaway").await;
     let request = http::Request::get(host.url("/endless")).body(()).expect("a request");
     send = within(host.timer(), PATIENCE, send.ready())
         .await
@@ -215,17 +217,31 @@ pub async fn goaway<H: Host>(mode: Mode) {
 /// An HTTP/2 connection to the host through `h2` itself, which reports the GOAWAY frame, over the
 /// harness's stream seen through tokio's I/O traits, which are what `h2` reads; driven on a task of
 /// the app's runtime until it ends.
-pub(crate) async fn h2_connect<H: Host>(host: &Running<H>) -> h2::client::SendRequest<Bytes> {
+///
+/// The client's handshake ends once it has written its preface, before the host has read it, so
+/// the connection is shown to be HTTP/2 by a PING the host answers. A host serving no HTTP/2
+/// without TLS fails `scenario` here, named in the message, rather than at the first request.
+pub(crate) async fn h2_connect<H: Host>(host: &Running<H>, scenario: &str) -> h2::client::SendRequest<Bytes> {
+    let not_h2 = |error: &dyn std::fmt::Display| -> ! {
+        panic!("the host does not serve HTTP/2 without TLS: declare `{scenario}` not applicable ({error})")
+    };
     let stream = host.connection().await;
     let handshake = within(host.timer(), PATIENCE, h2::client::handshake(stream.compat())).await.unwrap_or_else(|| {
         panic!("the HTTP/2 handshake did not finish within {PATIENCE:?}, which is neither an answer nor a refusal")
     });
-    let (send, connection) =
-        handshake.unwrap_or_else(|error| panic!("the host does not serve HTTP/2 without TLS: declare the scenario not applicable ({error})"));
+    let (send, mut connection) = handshake.unwrap_or_else(|error| not_h2(&error));
+    let mut ping = connection.ping_pong().expect("a new connection's ping is untaken");
     drop(host.runtime.spawn(Box::pin(async move {
         let _ = connection.await;
     })));
-    send
+    match within(host.timer(), PATIENCE, ping.ping(h2::Ping::opaque())).await {
+        None => panic!(
+            "the host answered no HTTP/2 PING within {PATIENCE:?}, which is neither an answer nor a refusal; a host serving no \
+             HTTP/2 without TLS declares `{scenario}` not applicable"
+        ),
+        Some(Err(error)) => not_h2(&error),
+        Some(Ok(_)) => send,
+    }
 }
 
 /// Starts the app's `close` on a task of the app's runtime and waits for the drain to begin.

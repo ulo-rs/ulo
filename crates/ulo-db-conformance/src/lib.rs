@@ -189,8 +189,9 @@ impl Capabilities {
     }
 }
 
-/// A reader of the migrator's version table, as one replica's client sees it.
-type Reader = Arc<dyn Fn() -> ulo::BoxFuture<'static, usize> + Send + Sync>;
+/// A reader of the migrator's version table, as one replica's client sees it: what a migration
+/// hands to [`MigrationProbe::reads_with`].
+pub type Reader = Arc<dyn Fn() -> ulo::BoxFuture<'static, usize> + Send + Sync>;
 
 /// What the lock scenario learns about the migrations a host supplies: how many replicas reached
 /// them, and how many migrations the server's version table holds once they are done.
@@ -261,15 +262,16 @@ impl MigrationProbe {
     /// own client; the latest replaces the earlier. A migration scenario fails, naming this method,
     /// when no migration called it.
     ///
-    /// The reader is an `Arc<dyn Fn() -> ulo::BoxFuture<'static, usize> + Send + Sync>` answering
+    /// The reader is a [`Reader`] answering
     /// how many rows the table holds, zero where it does not exist yet:
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use ulo_db_conformance::{Harness, MigrationProbe, OnTokio};
+    /// use ulo_db_conformance::{Harness, MigrationProbe, OnTokio, Reader};
     ///
     /// let probe = MigrationProbe::new();
-    /// probe.reads_with(Arc::new(|| -> ulo::BoxFuture<'static, usize> { Box::pin(async { 1 }) }));
+    /// let reader: Reader = Arc::new(|| -> ulo::BoxFuture<'static, usize> { Box::pin(async { 1 }) });
+    /// probe.reads_with(reader);
     /// assert_eq!(OnTokio::block_on(probe.applied()), 1);
     /// ```
     pub fn reads_with(&self, reader: Reader) {

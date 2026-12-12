@@ -35,6 +35,18 @@ use ulo::{Bound, BoxError, PrepareEntry, PrepareError, TypeName, Unreached};
 
 use crate::count::Count;
 
+/// `error`, or the error inside each `Permanent` wrapping it.
+fn unmarked<'e>(error: &'e (dyn std::error::Error + 'static)) -> &'e (dyn std::error::Error + 'static) {
+    let mut shown = error;
+    for _ in 0..32 {
+        match shown.source() {
+            Some(wrapped) if shown.is::<ulo::Permanent>() => shown = wrapped,
+            _ => break,
+        }
+    }
+    shown
+}
+
 /// Whether `error` or an error down its `source()` chain is a `Permanent`.
 fn carries_permanent(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut next = Some(error);
@@ -210,7 +222,8 @@ impl Failure {
     }
 
     /// A failure from another component's error: a `PrepareError` keeps its names and entries and
-    /// writes its text against the report's, any other error its `Display`.
+    /// writes its text against the report's, any other error its `Display`, and a `Permanent` the
+    /// `Display` of the error it wraps, the marker's label left out.
     pub fn from_error(error: BoxError) -> Failure {
         match error.downcast::<PrepareError>() {
             Ok(prepared) => {
@@ -224,7 +237,7 @@ impl Failure {
             }
             Err(error) => {
                 let permanent = carries_permanent(&*error);
-                Failure { permanent, ..Failure::plain(error.to_string()) }
+                Failure { permanent, ..Failure::plain(unmarked(&*error).to_string()) }
             }
         }
     }

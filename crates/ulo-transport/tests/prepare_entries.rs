@@ -3,7 +3,7 @@
 
 use std::panic::Location;
 
-use ulo::{BoxError, PrepareEntry, PrepareError, TypeName, Unreached};
+use ulo::{BoxError, Permanent, PrepareEntry, PrepareError, TypeName, Unreached};
 use ulo_transport::prepare::{Failure, Failures};
 
 struct Gateway;
@@ -28,6 +28,18 @@ fn a_failure_from_a_components_prepare_error_passes_its_entries_on_whole() {
     assert_eq!(entries[1].subject(), Some("pre-dispatch entry"));
     assert_eq!(entries[1].scopes(), ["/ws".to_owned()]);
     assert_eq!((entries[2].subject(), entries[2].scopes()), (Some("upgrade path"), &[][..]));
+}
+
+/// A link's `Permanent` refusal is written as the error it wraps, the marker's label left out,
+/// and marks the report permanent.
+#[test]
+fn a_links_permanent_failure_is_written_as_the_error_it_wraps() {
+    let mut failures = Failures::new();
+    failures.push_link_error("kafka", Box::new(Permanent::new("pattern `a.*` names no topic")) as BoxError);
+
+    let error = failures.into_error();
+    assert_eq!(error.to_string(), "link `kafka`: pattern `a.*` names no topic");
+    assert!(error.is_permanent(), "the `Permanent` is lost");
 }
 
 #[test]

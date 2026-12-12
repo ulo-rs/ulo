@@ -23,6 +23,8 @@ futures-util.workspace = true
 rumqttc.workspace = true
 # The platform's root certificates for `mqtts://`, loaded once per link off the runtime's workers.
 rustls-native-certs.workspace = true
+# Decodes the percent-escapes in a url's user and password.
+percent-encoding.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }

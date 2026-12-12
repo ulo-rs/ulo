@@ -61,8 +61,11 @@ impl<'a> ModuleDef<'a> {
         ModuleDef { node }
     }
 
-    /// Imports `module`: this module sees its exports. Imports are registered after this
-    /// module's `register` returns, in the order written, which is part of collection order.
+    /// Imports `module`: this module sees its exports. An export under a key this module binds
+    /// itself does not yield to the module's own binding: the key then has two sources, and a
+    /// read of it is [`WiringError::Ambiguous`](crate::WiringError::Ambiguous). Imports are
+    /// registered after this module's `register` returns, in the order written, which is part of
+    /// collection order.
     ///
     /// Two imports of an equal identity, from anywhere in the graph, are one module, and must
     /// carry equal [`settings`](Module::settings). Modules may import one another, directly or
@@ -163,6 +166,25 @@ impl<'a> ModuleDef<'a> {
         let location = Location::caller();
         let dependencies = factory_dependencies::<Args, F>();
         self.push_hook(HookKind::OnModuleInit, erase_init_hook::<Args, F, E>(hook), dependencies, location)
+    }
+
+    /// Adds the module's own bootstrap hook: a closure whose parameters are injection points, read
+    /// with this module's visibility, returning a future of `Result<(), E>`. `connect` runs it
+    /// after every init hook of the graph, this module's own [`on_init`](Self::on_init) among
+    /// them, and after the bootstrap hooks of this module's singletons. An `Err`, a failed read or
+    /// a timeout fails `connect` as [`ConnectError::Hook`](crate::ConnectError::Hook) naming
+    /// [`HookKind::OnApplicationBootstrap`], and everything that initialized is destroyed.
+    ///
+    /// Bounded as [`on_init`](Self::on_init) is.
+    #[track_caller]
+    pub fn on_bootstrap<Args, F, E>(&mut self, hook: F) -> ModuleHook<'_>
+    where
+        F: Factory<Args, Output = Result<(), E>>,
+        E: Into<BoxError> + Send + 'static,
+    {
+        let location = Location::caller();
+        let dependencies = factory_dependencies::<Args, F>();
+        self.push_hook(HookKind::OnApplicationBootstrap, erase_init_hook::<Args, F, E>(hook), dependencies, location)
     }
 
     /// Adds the module's own destroy hook, a closure of injection points returning a future of

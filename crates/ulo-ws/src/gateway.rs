@@ -228,7 +228,9 @@ pub struct GatewaySettings {
     /// The keep-alive Ping's period: 30 seconds built in; `Bound::Unbounded` sends none.
     pub ping_interval: Bound,
     /// How long a Pong, and the client's Close after the server's, may take: 30 seconds built
-    /// in. A missed Pong ends the connection as [`DisconnectReason::Lost`].
+    /// in. It also bounds a write: a peer that takes no byte of one for this long has stopped
+    /// reading. A missed Pong or a write stalled this long ends the connection as
+    /// [`DisconnectReason::Lost`]; `Bound::Unbounded` bounds neither.
     pub pong_timeout: Bound,
     /// Which server serves the gateway: [`Port::Http`] unset, `port = own` on the attribute for
     /// a standalone server such as `ulo_ws_hyper::Server`.
@@ -359,9 +361,13 @@ pub enum Overflow {
     /// The default: the queue is discarded and the connection closes with 1008 `slow consumer`.
     #[default]
     Close,
-    /// The oldest queued message is dropped to make room: `overflow = drop_oldest`. It may be any
-    /// queued message, an answer, a streamed answer's frame or its closing `complete` or `error`
-    /// among them, so a client can wait on an `id` that is never answered.
+    /// The oldest queued broadcast, [`Connection::send`] frame or streamed item is dropped to make
+    /// room: `overflow = drop_oldest`. What ends a message the client sent, a single answer, an
+    /// error envelope or a stream's closing `complete` or `error`, is never dropped, so every
+    /// message with an `id` is still answered. With none of the droppable kind queued, a broadcast
+    /// or `send` frame that finds the queue full is dropped itself, and an answer is queued past
+    /// `max_outbound`, by at most `max_inflight` answers: a message is answered once, and the
+    /// connection reads no message while it writes.
     DropOldest,
 }
 
@@ -544,9 +550,9 @@ pub enum DisconnectReason {
     ProtocolError,
     /// The drain's 1001, or a [`Connection::close`] with 1001 once the drain has begun.
     Drain,
-    /// An I/O error, a connection closed without a Close frame, or a Pong that missed
-    /// `pong_timeout`, a ping tick or a wait for the Pong that the runtime refused once the Pong was
-    /// due included.
+    /// An I/O error, a connection closed without a Close frame, a write the peer took nothing of
+    /// for `pong_timeout`, or a Pong that missed `pong_timeout`, a ping tick or a wait for the Pong
+    /// that the runtime refused once the Pong was due included.
     Lost,
     /// The runtime timing the keep-alive refused a ping tick or the wait for a Pong, having shut
     /// down, and the connection closed with 1001 and the shutdown phrase. Nothing is known of the

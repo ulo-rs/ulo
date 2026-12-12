@@ -33,8 +33,9 @@
 //! they cannot apply to: `routing_extension` on the reference, `missing_host_refused` on any host
 //! but the reference, `drain_http1` on a host whose [`Host::connections_read`] answers `None`, and
 //! `drain_http2`, `drain_goaway` and `reset_before_head` on a host that serves no HTTP/2 without
-//! TLS. Any other declared scenario passes or fails on what the host does, so one declared for a
-//! single mode's sake can pass in the other.
+//! TLS, each naming the scenario to declare. Any other declared scenario passes or fails on what
+//! the host does. A scenario that cannot apply in one mode alone is declared for that mode, as
+//! `nested::<scenario>` or `fallback::<scenario>`, and runs in the other.
 //!
 //! ## Runtimes
 //!
@@ -302,27 +303,31 @@ pub fn routing_label(routing: &Routing) -> String {
 /// Written once, at module level, in a host crate's `tests/conformance.rs`:
 ///
 /// - `http_conformance_suite!(MyHost)`, or
-/// - `http_conformance_suite!(MyHost; not_applicable { scenario: "reason", .. })`.
+/// - `http_conformance_suite!(MyHost; not_applicable { scenario: "reason", nested::scenario: "reason", .. })`.
 ///
 /// `$host` is a type implementing [`Host`], named as the invoking module names it. Each scenario
 /// becomes a test `nested::<scenario>` and a test `fallback::<scenario>`, run in [`Mode::Nested`]
-/// and [`Mode::Fallback`]. The macro also defines a `static`, a local `macro_rules!` and the
+/// and [`Mode::Fallback`]. The macro also defines a `static`, two local `macro_rules!` and the
 /// modules `nested`, `fallback` and two named `__ulo_http_conformance_*`, so it is written once per
 /// module and the module holds no items of those names. The scenarios a test binary runs at once
 /// are bounded by `ULO_CONFORMANCE_PARALLEL`, read through [`Slots`].
 ///
-/// A scenario that cannot apply to a host is declared with its reason, and stamped
-/// `#[ignore = "<reason>"]` in both modes, so the test report counts it as ignored rather than
-/// passed and prints the reason beside it. The reason is a string literal:
+/// A scenario that cannot apply to a host is declared with its reason and stamped
+/// `#[ignore = "<reason>"]`, so the test report counts it as ignored rather than passed and prints
+/// the reason beside it. A bare name declares the scenario in both modes; `nested::<scenario>` or
+/// `fallback::<scenario>`, the name of the stamped test, declares it in that mode alone, and the
+/// other mode runs it. The reason is a string literal:
 ///
 /// ```ignore
 /// # // reason: names a host type defined in the adapter crate's own tests/conformance.rs
-/// ulo_http_conformance::http_conformance_suite!(HyperHost<OnTokio>; not_applicable {
-///     routing_extension: "the reference has no host around the app to read `Routing`",
+/// ulo_http_conformance::http_conformance_suite!(AxumHost; not_applicable {
+///     missing_host_refused: "the host owns its wire policy, a request without `Host` among it",
+///     nested::double_slash_is_no_route: "`nest_service` hands the app `/api//hit` as `/hit`",
 /// });
 /// ```
 ///
-/// A declared name that is no scenario fails to compile, and so does a name declared twice:
+/// A declared name that is no scenario fails to compile, and so does a scenario declared twice
+/// for one mode, a bare name and the same name prefixed included:
 ///
 /// ```compile_fail,E0428
 /// # struct HyperHost;
@@ -332,28 +337,62 @@ pub fn routing_label(routing: &Routing) -> String {
 /// });
 /// ```
 ///
-/// A declaration covers both modes; a scenario that cannot apply in one mode alone is declared for
-/// both. `cargo test -- --ignored` runs the declared scenarios. `routing_extension` on the
-/// reference, `missing_host_refused` on any other host, `drain_http1` on a host whose
+/// ```compile_fail,E0428
+/// # struct HyperHost;
+/// ulo_http_conformance::http_conformance_suite!(HyperHost; not_applicable {
+///     routing_extension: "the reference has no host around the app to read `Routing`",
+///     fallback::routing_extension: "a second reason for the fallback mode",
+/// });
+/// ```
+///
+/// `cargo test -- --ignored` runs the declared scenarios. `routing_extension` on the reference,
+/// `missing_host_refused` on any other host, `drain_http1` on a host whose
 /// [`Host::connections_read`] answers `None`, and `drain_http2`, `drain_goaway` and
-/// `reset_before_head` on a host serving no HTTP/2 without TLS fail there; any other scenario
-/// passes or fails on what the host does.
+/// `reset_before_head` on a host serving no HTTP/2 without TLS fail there, naming the scenario to
+/// declare; any other scenario passes or fails on what the host does.
 #[macro_export]
 macro_rules! http_conformance_suite {
     ($host:ty $(,)?) => {
         $crate::http_conformance_suite!($host; not_applicable {});
     };
-    ($host:ty; not_applicable { $($skip:ident : $why:literal),* $(,)? } $(,)?) => {
-        $crate::http_conformance_suite!(@stamper [$] $host; $($skip : $why),*);
+    ($host:ty; not_applicable { $($declared:tt)* } $(,)?) => {
+        $crate::http_conformance_suite!(@declared [$] $host; [] []; $($declared)*);
     };
-    (@stamper [$d:tt] $host:ty; $($skip:ident : $why:literal),*) => {
-        macro_rules! __ulo_http_conformance_stamp {
+    // Sorts the declarations into the two modes' lists: `nested::` or `fallback::` to that mode's
+    // alone, a bare name to both.
+    (@declared [$d:tt] $host:ty; [$($nested:tt)*] [$($fallback:tt)*]; nested :: $skip:ident : $why:literal $(, $($rest:tt)*)?) => {
+        $crate::http_conformance_suite!(@declared [$d] $host; [$($nested)* ($skip $why)] [$($fallback)*]; $($($rest)*)?);
+    };
+    (@declared [$d:tt] $host:ty; [$($nested:tt)*] [$($fallback:tt)*]; fallback :: $skip:ident : $why:literal $(, $($rest:tt)*)?) => {
+        $crate::http_conformance_suite!(@declared [$d] $host; [$($nested)*] [$($fallback)* ($skip $why)]; $($($rest)*)?);
+    };
+    (@declared [$d:tt] $host:ty; [$($nested:tt)*] [$($fallback:tt)*]; $skip:ident : $why:literal $(, $($rest:tt)*)?) => {
+        $crate::http_conformance_suite!(@declared [$d] $host; [$($nested)* ($skip $why)] [$($fallback)* ($skip $why)]; $($($rest)*)?);
+    };
+    (@declared [$d:tt] $host:ty; [$($nested:tt)*] [$($fallback:tt)*];) => {
+        $crate::http_conformance_suite!(@stamper [$d] $host; [$($nested)*] [$($fallback)*]);
+    };
+    (@stamper [$d:tt] $host:ty; [$(($nested:ident $nested_why:literal))*] [$(($fallback:ident $fallback_why:literal))*]) => {
+        macro_rules! __ulo_http_conformance_stamp_nested {
             $(
-                ($skip, $d($d test:tt)*) => {
+                ($nested, $d($d test:tt)*) => {
                     #[test]
                     // A literal: libtest prints an `ignore` reason only when it is one, and drops
                     // a `concat!`'s.
-                    #[ignore = $why]
+                    #[ignore = $nested_why]
+                    $d($d test)*
+                };
+            )*
+            ($d other:ident, $d($d test:tt)*) => {
+                #[test]
+                $d($d test)*
+            };
+        }
+        macro_rules! __ulo_http_conformance_stamp_fallback {
+            $(
+                ($fallback, $d($d test:tt)*) => {
+                    #[test]
+                    #[ignore = $fallback_why]
                     $d($d test)*
                 };
             )*
@@ -365,14 +404,20 @@ macro_rules! http_conformance_suite {
         // A declared name that is no scenario names no constant in `__ulo_http_conformance_scenarios`,
         // a test build or any other: the stamped functions exist in a test build alone, and a
         // doctest is none.
-        $(const _: () = __ulo_http_conformance_scenarios::$skip;)*
-        // A name declared twice is defined twice here (E0428). The stamper would match the first
-        // declaration alone and drop the second's reason.
+        $(const _: () = __ulo_http_conformance_scenarios::$nested;)*
+        $(const _: () = __ulo_http_conformance_scenarios::$fallback;)*
+        // A name declared twice for one mode, bare and prefixed included, is defined twice here
+        // (E0428). The stamper would match the first declaration alone and drop the second's reason.
         #[allow(dead_code, non_upper_case_globals)]
         mod __ulo_http_conformance_declared {
-            $(pub(super) const $skip: () = ();)*
+            mod nested {
+                $(const $nested: () = ();)*
+            }
+            mod fallback {
+                $(const $fallback: () = ();)*
+            }
         }
-        $crate::http_conformance_suite!(@cases $host; [$($skip),*];
+        $crate::http_conformance_suite!(@cases $host;
             routing_hit => routing::hit,
             not_found_with_no_route => routing::not_found,
             method_not_allowed_with_allow => routing::method_not_allowed,
@@ -419,7 +464,7 @@ macro_rules! http_conformance_suite {
             drain_abandoned => drain::abandoned,
         );
     };
-    (@cases $host:ty; [$($skip:ident),*]; $($name:ident => $module:ident :: $case:ident),* $(,)?) => {
+    (@cases $host:ty; $($name:ident => $module:ident :: $case:ident),* $(,)?) => {
         static __ULO_HTTP_CONFORMANCE_SLOTS: $crate::Slots = $crate::Slots::new();
         #[allow(dead_code, non_upper_case_globals)]
         mod __ulo_http_conformance_scenarios {
@@ -428,7 +473,7 @@ macro_rules! http_conformance_suite {
         mod nested {
             use super::*;
             $(
-                __ulo_http_conformance_stamp!($name, fn $name() {
+                __ulo_http_conformance_stamp_nested!($name, fn $name() {
                     let _slot = super::__ULO_HTTP_CONFORMANCE_SLOTS.hold(None);
                     <<$host as $crate::Host>::Harness as $crate::Harness>::block_on(
                         $crate::cases::$module::$case::<$host>($crate::Mode::Nested),
@@ -439,7 +484,7 @@ macro_rules! http_conformance_suite {
         mod fallback {
             use super::*;
             $(
-                __ulo_http_conformance_stamp!($name, fn $name() {
+                __ulo_http_conformance_stamp_fallback!($name, fn $name() {
                     let _slot = super::__ULO_HTTP_CONFORMANCE_SLOTS.hold(None);
                     <<$host as $crate::Host>::Harness as $crate::Harness>::block_on(
                         $crate::cases::$module::$case::<$host>($crate::Mode::Fallback),

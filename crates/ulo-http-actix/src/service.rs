@@ -93,7 +93,7 @@ impl Service<ServiceRequest> for ActixService {
 }
 
 /// actix's request head, on `http` 0.2, as the app's on `http` 1. `None` for a URI that does not
-/// re-parse, which actix parsed already and so never yields.
+/// re-parse: an HTTP/2 `:path` with no leading slash, which `h2` 0.3 accepts and `http` 1 refuses.
 fn head(host: &HttpRequest) -> Option<http::request::Parts> {
     let (mut head, ()) = http::Request::new(()).into_parts();
     head.method = http::Method::from_bytes(host.method().as_str().as_bytes()).ok()?;

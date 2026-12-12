@@ -64,13 +64,13 @@
 //!   link and the client's alike. The client fails a call whose frame is larger `BadRequest` with
 //!   `reason: "payload_too_large"` before writing it; a server answers a larger request the same
 //!   way when its first 4 KiB name its call, drops a larger event unanswered, and reads on either
-//!   way.
+//!   way. A larger reply fails its call at the client the same way, and the client reads on.
 //! - A server closes a connection idle for 60 s ([`Tcp::idle_timeout`]) and stops reading a peer
 //!   that does not read its answers.
 //! - A server holds any number of connections unless [`Tcp::max_connections`] bounds them.
-//! - TLS is server-side only, through `ulo_net::Tls` with no ALPN ([`Tcp::tls`]). The client side
-//!   speaks plain TCP, so a `Tcp` client reaches a TLS server only through something that
-//!   terminates TLS for it.
+//! - TLS is set on each side: a server's certificate through `ulo_net::Tls` with no ALPN
+//!   ([`Tcp::tls`]), a client's rustls `ClientConfig` through [`Tcp::client_tls`], which checks
+//!   the server's certificate against the host name or IP address the client connects to.
 
 #![warn(missing_docs)]
 

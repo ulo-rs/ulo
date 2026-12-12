@@ -369,3 +369,29 @@ async fn the_sdl_names_the_schema_and_the_playground_is_given_both_paths() {
     })
     .await;
 }
+
+/// A request the engine can refuse from the document alone is answered as that refusal when the
+/// context cannot be built: a syntax error, a missing required variable and an operation name the
+/// document does not hold are the client's fault and say so, where a valid request is the server's
+/// and is `Failed`.
+#[tokio::test]
+async fn a_request_refused_by_its_document_is_not_hidden_by_a_context_that_cannot_be_built() {
+    with_engine::<Broken, _>(async |app, engine| {
+        let syntax = execute(app, &engine, GqlRequest::new("{ ")).await;
+        assert_eq!(syntax.outcome(), Outcome::RequestError);
+        assert_eq!(syntax.fault(), Some(RequestFault::Syntax));
+        assert_eq!(syntax.data(), None);
+
+        let missing = execute(app, &engine, GqlRequest::new("query A($n: String!) { hello(name: $n) }")).await;
+        assert_eq!(missing.outcome(), Outcome::RequestError);
+        assert_eq!(missing.fault(), Some(RequestFault::Coercion));
+
+        let unknown = execute(app, &engine, GqlRequest { operation_name: Some("Missing".into()), ..GqlRequest::new("query A { answer }") }).await;
+        assert_eq!(unknown.outcome(), Outcome::RequestError);
+        assert_eq!(unknown.fault(), Some(RequestFault::Operation));
+
+        let valid = execute(app, &engine, GqlRequest::new("{ answer }")).await;
+        assert_eq!(valid.outcome(), Outcome::Failed, "a request that would have executed is the server's fault");
+    })
+    .await;
+}

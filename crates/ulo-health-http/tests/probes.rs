@@ -111,6 +111,19 @@ async fn a_down_reason_is_redacted_before_it_reaches_the_body() {
     app.stop().await;
 }
 
+/// A `Permanent` down reason reads as the error it wraps, the marker's label left out, as the
+/// core's reports read.
+#[tokio::test]
+async fn a_permanent_down_reason_reads_as_the_error_it_wraps() {
+    let refused = Toggle::down_permanently("db", "password authentication failed");
+    let mut root = Root::new().check(&refused);
+    root.http = HealthHttp::new().detail(true);
+    let app = start(root).await;
+    let body = app.get("/health/ready").await.json();
+    assert_eq!(body["checks"]["db"][0]["output"], "password authentication failed", "{body}");
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn configured_paths_are_the_paths_served_with_slashes_normalised_and_the_defaults_gone() {
     let mut root = Root::new();

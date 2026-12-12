@@ -278,3 +278,15 @@ async fn the_sdl_names_the_schema_and_the_playground_is_given_both_paths() {
     })
     .await;
 }
+
+/// A mutation beside `EmptyMutation` is refused as a validation error before it executes: juniper's
+/// own validation lets it through and its executor panics looking up the mutation root.
+#[tokio::test]
+async fn a_mutation_the_schema_has_no_root_for_is_a_validation_error() {
+    with_engine(async |app, engine| {
+        let response = execute(app, &engine, GqlRequest::new("mutation { answer }")).await;
+        assert_eq!(response.outcome(), Outcome::RequestError);
+        assert_eq!(response.fault(), Some(RequestFault::Validation));
+    })
+    .await;
+}

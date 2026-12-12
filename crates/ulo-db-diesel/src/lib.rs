@@ -129,11 +129,13 @@
 //!
 //! # TLS
 //!
-//! diesel-async connects Postgres with tokio-postgres's `NoTls`, so the default `sslmode=prefer`
-//! connects in plain text even to a server that offers TLS, and `sslmode=require` fails every
-//! connect with `error performing TLS handshake`. That failure is not classified permanent, so a
-//! start under `sslmode=require` retries until `connect_within` runs out. This crate builds
-//! mysql_async without a TLS backend. No test exercises a TLS connection through this store.
+//! This store does not negotiate TLS. diesel-async connects Postgres with tokio-postgres's
+//! `NoTls`, and this crate builds mysql_async without a TLS backend. `validate` therefore refuses
+//! a Postgres URL whose `sslmode` is anything but `disable`, `prefer` included, which would
+//! connect in plain text even to a server that offers TLS, and a MySQL URL with
+//! `require_ssl=true`. mysql_async reads no `ssl-mode` and refuses it as an unknown parameter. A
+//! Postgres URL that names no `sslmode` is accepted and connects in plain text. Use a network path that is private or encrypted outside the
+//! connection, or a store that negotiates TLS, such as `ulo-db-sqlx`.
 
 #![warn(missing_docs)]
 

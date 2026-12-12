@@ -306,6 +306,7 @@ impl<S> TestApp<S> {
     /// [`AppBuilder::timer`](crate::AppBuilder::timer) does, and it wins over the runtime's in
     /// either order: `.runtime(r).timer(t)` and `.timer(t).runtime(r)` both spawn on `r` and time
     /// with `t`, a real executor under a test's clock.
+    #[track_caller]
     pub fn timer(self, timer: impl Timer) -> TestApp<Settled> {
         TestApp { builder: self.builder.timer(timer), _s: PhantomData }
     }
@@ -314,6 +315,7 @@ impl<S> TestApp<S> {
     /// services read it as `Dep<dyn Runtime>`, and as `Dep<dyn Timer>`. Its clock is the app's only
     /// when no [`timer`](Self::timer) was given, so `.timer(t).runtime(r)` spawns on `r` and times
     /// with `t`.
+    #[track_caller]
     pub fn runtime(self, runtime: impl Runtime) -> TestApp<Settled> {
         TestApp { builder: self.builder.runtime(runtime), _s: PhantomData }
     }
@@ -430,6 +432,22 @@ impl TestApp<Pending> {
             last.target = target;
         }
         this
+    }
+}
+
+/// An override left unscoped is a complete state: it must match exactly one binding when `wire()`
+/// runs. The server starters take `impl Into<TestApp>`, so an app whose last call was an
+/// `override_*` starts as it is.
+impl From<TestApp<Pending>> for TestApp<Settled> {
+    fn from(app: TestApp<Pending>) -> Self {
+        app.into_state()
+    }
+}
+
+/// A collection override left unqualified targets the unqualified collection.
+impl From<TestApp<PendingMany>> for TestApp<Settled> {
+    fn from(app: TestApp<PendingMany>) -> Self {
+        app.into_state()
     }
 }
 

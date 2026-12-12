@@ -125,8 +125,9 @@ pub trait Link: Send + Sync + 'static {
     }
 
     /// What the link refuses before any I/O and without an app: on a tokio-based link, being built
-    /// outside a runtime and given none; on the TCP link, a client endpoint that is not an IP
-    /// address and port. [`RpcClient::new`](crate::RpcClient::new) calls it and
+    /// outside a runtime and given none; on the NATS, MQTT, Redis and Kafka links, a url that does
+    /// not parse; on the TCP link, a client endpoint that is neither an IP address and port nor a
+    /// host name and port. [`RpcClient::new`](crate::RpcClient::new) calls it and
     /// refuses the client, and `RpcClientModule` calls it from its init hook, failing the app's
     /// `connect`, so a client's link that can never connect fails where it is set up rather than as
     /// each call's `Unavailable`. It runs when a client takes the link, not when the link is built,

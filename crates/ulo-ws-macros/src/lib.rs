@@ -118,12 +118,16 @@ pub fn gateway(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   `E` converts into `ulo_ws::CallError` or into a boxed error. A boxed error is answered by
 ///   the kind of the `CallError` or framework error it holds, and as `Internal` otherwise.
 ///
-/// An `E` that converts into neither but implements `Serialize` makes the whole `Result` a
-/// serializable value: an `Err` is then answered as success, `{"id","data":{"Err":..}}`.
+/// An `E` that converts into neither does not compile, even when it implements `Serialize`: the
+/// error names the `Err` type as not an error. A `Result` whose `E` is data would otherwise be
+/// encoded whole and an `Err` answered as success.
 ///
 /// A message sent without an `id` is answered only by a failure, written as the `error` envelope
-/// without an `id`, and by a stream, written without an `id`; a single answer or `()` writes
-/// nothing.
+/// without an `id`; a single answer or `()` writes nothing. A handler returning a stream, bare or
+/// in a `Result`, declares a streamed answer, which has no frames to carry without an `id`: such a
+/// message is refused `bad_request` before the handler runs. A `Reply` declares nothing, so a
+/// `Reply::Many` it answers to a message without an `id` is dropped unwritten and the message
+/// refused `bad_request` the same way.
 ///
 /// # Compile errors
 ///

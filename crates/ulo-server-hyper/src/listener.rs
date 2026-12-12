@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::io;
+use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -173,10 +174,12 @@ impl<T: Read + Unpin> Read for Io<T> {
         // far it was filled. Until the first read is counted the inner read fills a buffer of
         // this one's own instead, at most what the cursor has room for, and the bytes are copied
         // into the cursor: one copy of a connection's first bytes, every later read passing
-        // straight through.
-        let mut first = [0u8; FIRST_READ];
+        // straight through. The buffer is left uninitialized, as hyper's own is, so a poll that
+        // finds nothing to read costs no zeroing; a reader needing initialized memory, as
+        // `FuturesIo` does, zeroes what it is offered itself.
+        let mut first = [MaybeUninit::<u8>::uninit(); FIRST_READ];
         let room = buf.remaining().min(FIRST_READ);
-        let mut probe = ReadBuf::new(&mut first[..room]);
+        let mut probe = ReadBuf::uninit(&mut first[..room]);
         match Pin::new(&mut this.inner).poll_read(cx, probe.unfilled()) {
             Poll::Ready(Ok(())) => {}
             other => return other,

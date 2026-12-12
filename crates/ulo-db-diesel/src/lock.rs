@@ -36,16 +36,32 @@ pub(crate) mod postgres {
     /// `lock_timeout` holds the wait to `bound` on the server as well, so a session `ulo-db` gives
     /// up on at its bound stops waiting rather than taking the lock after the start has failed.
     ///
-    /// The server's expiry (SQLSTATE 55P03) arrives as a bare `DatabaseError` whose SQLSTATE
-    /// diesel-async drops, not as `ulo_db::LockTimedOut`, and `lock_error` leaves it retryable.
-    /// `ulo-db`'s own clock for the same bound starts before this connection is made, so under
-    /// `StoreModule` it expires first and the start reports the lock wait.
+    /// The server's expiry (SQLSTATE 55P03) is answered as `ulo_db::LockTimedOut`, as `ulo-db-sqlx`
+    /// answers it. diesel-async drops the SQLSTATE, so the expiry is recognised by the server's
+    /// message, `canceling statement due to lock timeout`; a server writing its messages in
+    /// another language leaves it a bare retryable `DatabaseError`. `ulo-db`'s own clock for the
+    /// same bound starts before this connection is made, so under `StoreModule` it usually
+    /// expires first and the start reports the lock wait either way.
     pub(crate) async fn lock(pool: PgPool, bound: Duration) -> Result<DieselLock, BoxError> {
         let mut conn = pool.manager().create().await?;
         let millis = bound.as_millis().clamp(1, i32::MAX as u128);
         conn.batch_execute(&format!("SET lock_timeout = {millis}")).await?;
-        conn.batch_execute(&format!("SELECT pg_advisory_lock({MIGRATION_LOCK_KEY})")).await?;
+        conn.batch_execute(&format!("SELECT pg_advisory_lock({MIGRATION_LOCK_KEY})"))
+            .await
+            .map_err(|e| lock_timeout(e, bound))?;
         Ok(DieselLock { held: Box::new(Held(conn)) })
+    }
+
+    /// `error` as `LockTimedOut` when it is the server's `lock_timeout` expiry.
+    pub(super) fn lock_timeout(error: diesel::result::Error, bound: Duration) -> BoxError {
+        match &error {
+            diesel::result::Error::DatabaseError(_, info)
+                if info.message().to_ascii_lowercase().contains("lock timeout") =>
+            {
+                ulo_db::LockTimedOut::new(bound).into()
+            }
+            _ => error.into(),
+        }
     }
 
     pub(crate) async fn unlock(guard: DieselLock) {
@@ -55,6 +71,59 @@ pub(crate) mod postgres {
         let Held(mut conn) = *held;
         if let Err(e) = conn.batch_execute(&format!("SELECT pg_advisory_unlock({MIGRATION_LOCK_KEY})")).await {
             tracing::warn!(error = %e, "releasing the postgres migration lock failed; closing its session releases it");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::time::Duration;
+
+        use diesel::result::{DatabaseErrorInformation, DatabaseErrorKind, Error};
+
+        use super::lock_timeout;
+
+        struct Info(&'static str);
+
+        impl DatabaseErrorInformation for Info {
+            fn message(&self) -> &str {
+                self.0
+            }
+            fn details(&self) -> Option<&str> {
+                None
+            }
+            fn hint(&self) -> Option<&str> {
+                None
+            }
+            fn table_name(&self) -> Option<&str> {
+                None
+            }
+            fn column_name(&self) -> Option<&str> {
+                None
+            }
+            fn constraint_name(&self) -> Option<&str> {
+                None
+            }
+            fn statement_position(&self) -> Option<i32> {
+                None
+            }
+        }
+
+        fn database_error(message: &'static str) -> Error {
+            Error::DatabaseError(DatabaseErrorKind::Unknown, Box::new(Info(message)))
+        }
+
+        #[test]
+        fn the_servers_lock_timeout_is_a_lock_timed_out() {
+            let bound = Duration::from_millis(800);
+            let mapped = lock_timeout(database_error("canceling statement due to lock timeout"), bound);
+            let timed_out = mapped.downcast_ref::<ulo_db::LockTimedOut>().expect("a LockTimedOut");
+            assert_eq!(format!("{timed_out}"), format!("{}", ulo_db::LockTimedOut::new(bound)));
+        }
+
+        #[test]
+        fn another_database_error_stays_itself() {
+            let mapped = lock_timeout(database_error("permission denied for function pg_advisory_lock"), Duration::ZERO);
+            assert!(mapped.is::<Error>(), "{mapped}");
         }
     }
 }

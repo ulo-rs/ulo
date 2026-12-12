@@ -199,6 +199,42 @@ async fn an_execution_opens_through_a_module_handle_with_that_modules_visibility
     close(app).await;
 }
 
+/// A `TraceSource` answering one fixed context, counting the calls it was handed a span in.
+struct Fixed(Arc<std::sync::atomic::AtomicUsize>);
+
+const OWN_SPAN: [u8; 8] = [7; 8];
+
+impl ulo::TraceSource for Fixed {
+    fn start(&self, _span: &tracing::Span, _inbound: Option<&ulo::TraceContext>) -> ulo::TraceContext {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ulo::TraceContext::new([1; 16], OWN_SPAN, 1, ulo::TraceState::new()).expect("a valid context")
+    }
+}
+
+#[tokio::test]
+async fn an_opened_execution_hands_its_span_to_the_trace_source() {
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let s = Arc::clone(&started);
+    let app = connected(Mod::<A>::new(move |m| {
+        let s = Arc::clone(&s);
+        m.singleton(move || {
+            let s = Arc::clone(&s);
+            async move { Fixed(s) }
+        })
+        .also_as::<dyn ulo::TraceSource>(|a| a);
+    }))
+    .await;
+    let module = app.module::<Mod<A>>().unwrap();
+
+    let traced = Execution::open(&module, ExecOptions::new().span(tracing::Span::none())).unwrap();
+    assert_eq!(traced.trace().map(ulo::TraceContext::span_id), Some(OWN_SPAN), "the source's answer is the execution's context");
+    let untraced = Execution::open(&module, ExecOptions::new()).unwrap();
+    assert!(untraced.trace().is_none(), "no span, no call to the source");
+    assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop((traced, untraced));
+    close(app).await;
+}
+
 #[tokio::test]
 async fn draining_refuses_new_executions() {
     let app = connected_on_tokio(Mod::<A>::bare()).await;

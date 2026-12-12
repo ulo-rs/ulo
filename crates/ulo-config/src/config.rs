@@ -24,11 +24,6 @@ pub struct Config {
 pub(crate) struct Loaded {
     pub(crate) tree: Tree,
     pub(crate) failures: Vec<SourceFailure>,
-    /// Whether a `Defaults` source was added. Nothing reads it: a typed read is bounded by
-    /// `DeserializeOwned` alone, so it cannot call `Default`, and the type's `#[serde(default)]`
-    /// supplies what is missing.
-    #[allow(dead_code)]
-    pub(crate) defaults: bool,
     /// The paths of the leaves a section read consumed, shared by every clone of the `Config`.
     consumed: Mutex<BTreeSet<String>>,
 }
@@ -85,19 +80,19 @@ impl ConfigBuilder {
     ///
     /// Never fails: a source that is missing (unless `.optional()`), unreadable or malformed is
     /// recorded in the value, and every section read of the result reports that failure, so it
-    /// reaches [`AppBuilder::wire`](ulo::AppBuilder::wire) through each module that reads one.
+    /// reaches [`AppBuilder::wire`](ulo::AppBuilder::wire) through each module that reads one. A
+    /// section cannot know which keys the failed source would have supplied, so each reports it,
+    /// and a wiring report lists it once per module.
     /// Reads files and the process environment synchronously, so it runs in `main` and not inside a
     /// runtime worker.
     pub fn load(self) -> Config {
         let mut tree = Tree::empty();
         let mut failures = Vec::new();
-        let mut defaults = false;
         for source in &self.sources {
             let layer = source.read();
             tree.overlay(layer.tree);
             failures.extend(layer.failures);
-            defaults |= layer.defaults;
         }
-        Config { loaded: Arc::new(Loaded { tree, failures, defaults, consumed: Mutex::new(BTreeSet::new()) }) }
+        Config { loaded: Arc::new(Loaded { tree, failures, consumed: Mutex::new(BTreeSet::new()) }) }
     }
 }

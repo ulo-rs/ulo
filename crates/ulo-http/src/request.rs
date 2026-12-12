@@ -21,7 +21,8 @@ pub struct Request {
     /// Method, target, version, headers and extensions. A pre-dispatch entry may rewrite the
     /// target through [`set_path`](Self::set_path).
     pub head: Parts,
-    /// The body, unread.
+    /// The body, unread. On the HTTP transport a middleware reads it held to the body limit
+    /// [`MaxBody`](crate::MaxBody) describes, which the service applies.
     pub body: HttpBody,
     /// The connection the request arrived on.
     pub conn: ConnInfo,

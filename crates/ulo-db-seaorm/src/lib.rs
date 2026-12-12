@@ -78,9 +78,10 @@
 //! # Connecting
 //!
 //! The pool is lazy on all three engines, so the start waits on `ping` unless the module is
-//! `.lazy()`. On Postgres and MySQL an unset `acquire_timeout_secs` is SQLx's 30 s, which is as
-//! long as `ulo-db`'s default connect bound, so set it, or raise `connect_within`, for `.retries`
-//! to get a second attempt.
+//! `.lazy()`. An unset `acquire_timeout_secs` is 5 s on all three engines, as `ulo-db-sqlx`'s
+//! pools wait, so against an unreachable server one attempt spends 5 s of `ulo-db`'s default 30 s
+//! connect bound and `.retries` gets the attempts after it. An `acquire_timeout_secs` as long as
+//! `connect_within` leaves one attempt the whole bound.
 //!
 //! SQLite is built through `ulo-db-sqlx`'s lazy pool and wrapped by
 //! `SqlxSqliteConnector::from_sqlx_sqlite_pool`, because SeaORM's own SQLite connector queries

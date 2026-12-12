@@ -32,7 +32,8 @@
 //! - Listening sockets inherited through `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID` (systemd
 //!   socket activation, `ulo dev --listen`), on Unix.
 //! - TLS from PEM files, PEM bytes or a caller-built rustls `ServerConfig`; PEM keys are loaded
-//!   with rustls's `ring` provider.
+//!   with the process's default rustls crypto provider when one is installed, else with rustls's
+//!   `ring` provider.
 //! - Host names, resolved through the system resolver on the runtime's blocking pool, for the links
 //!   that take one ([`EndpointSpec::target`]).
 //!

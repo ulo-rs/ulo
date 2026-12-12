@@ -16,6 +16,8 @@ pub struct BoundListener {
     listener: TcpListener,
     endpoint: Endpoint,
     local: SocketAddr,
+    /// The position among `LISTEN_FDS` of an inherited socket, for [`bind_all`] to put back.
+    inherited: Option<usize>,
 }
 
 impl BoundListener {
@@ -27,21 +29,29 @@ impl BoundListener {
     ///
     /// [`BindError::Io`] when the OS refuses the address or the socket; [`BindError::Activation`]
     /// when the inherited socket is missing, already taken, not a listening TCP socket, or not
-    /// this process's, when the activation variables are malformed, and off Unix.
+    /// this process's, when the activation variables are malformed, and off Unix. An inherited
+    /// socket is left in the activation table on every error.
     pub fn bind(endpoint: &Endpoint) -> Result<BoundListener, BindError> {
         let os_error = |source: io::Error| BindError::Io { endpoint: endpoint.clone(), source };
-        let listener = match endpoint {
+        let (listener, inherited) = match endpoint {
             Endpoint::Addr(addr) => {
                 let listener = TcpListener::bind(addr).map_err(os_error)?;
                 listener.set_nonblocking(true).map_err(os_error)?;
-                listener
+                (listener, None)
             }
-            Endpoint::Inherited(name) => Activation::get()
-                .and_then(|activation| activation.take(name))
-                .map_err(BindError::Activation)?,
+            Endpoint::Inherited(name) => {
+                let (index, listener) =
+                    Activation::get().and_then(|activation| activation.take_indexed(name)).map_err(BindError::Activation)?;
+                (listener, Some(index))
+            }
         };
-        let local = listener.local_addr().map_err(os_error)?;
-        Ok(BoundListener { listener, endpoint: endpoint.clone(), local })
+        match listener.local_addr() {
+            Ok(local) => Ok(BoundListener { listener, endpoint: endpoint.clone(), local, inherited }),
+            Err(source) => {
+                restore(inherited, listener);
+                Err(os_error(source))
+            }
+        }
     }
 
     /// The actual address: port 0 reports the port the OS chose.
@@ -60,22 +70,40 @@ impl BoundListener {
     }
 }
 
-/// Binds every endpoint, all-or-nothing: when one fails, the listeners already opened are closed
+/// Binds every endpoint, all-or-nothing: when one fails, the listeners already opened are released
 /// before the error returns, so a server's `bind` leaves nothing half-bound. Listeners come back in
 /// the order of `endpoints`.
 ///
-/// An inherited socket taken before the failure is closed with the rest and cannot be taken again
-/// in this process: a retry answers [`ActivationError::Missing`] for it.
+/// Releasing closes a bound address and puts an inherited socket back where it was taken from, so
+/// a retry binds the same inherited socket again, in the same order among those one name answers
+/// for.
 ///
 /// # Errors
 ///
 /// The [`BindError`] of the first endpoint that fails, as [`BoundListener::bind`] answers it.
 pub fn bind_all(endpoints: &[Endpoint]) -> Result<Vec<BoundListener>, BindError> {
-    let mut bound = Vec::with_capacity(endpoints.len());
+    let mut bound: Vec<BoundListener> = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        bound.push(BoundListener::bind(endpoint)?);
+        match BoundListener::bind(endpoint) {
+            Ok(listener) => bound.push(listener),
+            Err(error) => {
+                for listener in bound {
+                    restore(listener.inherited, listener.listener);
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(bound)
+}
+
+/// Puts an inherited socket back in the activation table, and closes any other.
+fn restore(inherited: Option<usize>, listener: TcpListener) {
+    // An inherited socket was taken through `Activation::get`, which answers the same table on
+    // every call.
+    if let (Some(index), Ok(activation)) = (inherited, Activation::get()) {
+        activation.restore(index, listener);
+    }
 }
 
 /// Why an endpoint could not be bound.

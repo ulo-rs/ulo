@@ -155,12 +155,14 @@ impl UpgradeHandler for Handoff {
         })
     }
 
+    /// Closes the table `prepare` built: its connections, and broadcast delivery when no other
+    /// server's table still holds it. With no table, nothing on this port started delivery, and
+    /// nothing stops.
     fn close(&self) -> BoxFuture<'_, ()> {
         let table = self.table();
         Box::pin(async move {
-            match table {
-                Some(table) => table.close().await,
-                None => self.hub.stop(),
+            if let Some(table) = table {
+                table.close().await;
             }
         })
     }

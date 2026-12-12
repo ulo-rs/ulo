@@ -33,17 +33,26 @@ pub(crate) fn take_all(attrs: &mut Vec<Attribute>, name: &str) -> Vec<Attribute>
     taken
 }
 
-/// Attributes that never make a method a handler: the language's own, the ulo enhancer markers
-/// and `#[meta]`, which `#[handlers]` consumes, and `#[construct]`, which `#[controller]` consumes
+/// Attributes that never make a method a handler: the language's own, an unsafe attribute
+/// (`#[unsafe(no_mangle)]`, which edition 2024 requires), the tool attributes (`rustfmt::skip`,
+/// `clippy::..`), `tracing`'s `instrument`, the ulo enhancer markers and
+/// `#[meta]`, which `#[handlers]` consumes, and `#[construct]`, which `#[controller]` consumes
 /// when it stacks on the same impl. A method carrying `#[meta]` alone is not a handler. A marker
 /// under a wrong qualifier is inert too, so it is reported for its qualifier rather than taken for
 /// a transport attribute.
+///
+/// Any other attribute is taken for a transport's: a transport attribute is defined outside this
+/// crate, so `#[handlers]` cannot tell it from the helper attribute of a crate it does not know.
 pub(crate) fn is_inert(attr: &Attribute) -> bool {
     const INERT: &[&str] = &[
-        "doc", "allow", "warn", "deny", "expect", "cfg", "cfg_attr", "inline", "must_use", "deprecated",
-        "track_caller", "guards", "interceptors", "error_handlers", "meta", "construct",
+        "doc", "allow", "warn", "deny", "forbid", "expect", "cfg", "cfg_attr", "inline", "must_use",
+        "deprecated", "track_caller", "cold", "target_feature", "no_mangle", "export_name", "link_section",
+        "unsafe", "instrument", "guards", "interceptors", "error_handlers", "meta", "construct",
     ];
-    INERT.iter().any(|name| is(attr, name))
+    const TOOLS: &[&str] = &["rustfmt", "clippy", "rustc", "rustdoc", "rust_analyzer", "miri", "diagnostic"];
+    let segments = &attr.path().segments;
+    let tool = segments.len() > 1 && segments.first().is_some_and(|s| TOOLS.iter().any(|t| s.ident == t));
+    tool || INERT.iter().any(|name| is(attr, name))
 }
 
 /// `Ok` for a marker path written bare, `guards`, or as `ulo::guards` or `::ulo::guards`; an
@@ -79,6 +88,32 @@ fn refusal(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inert(text: &str) -> bool {
+        let method: syn::ImplItemFn = syn::parse_str(&format!("{text} fn f() {{}}")).unwrap();
+        is_inert(&method.attrs[0])
+    }
+
+    #[test]
+    fn helper_attributes_are_inert_and_a_transport_attribute_is_not() {
+        for text in [
+            "#[rustfmt::skip]",
+            "#[clippy::too_many_arguments]",
+            "#[tracing::instrument]",
+            "#[instrument(skip(self))]",
+            "#[cold]",
+            "#[no_mangle]",
+            "#[unsafe(no_mangle)]",
+            "#[forbid(unsafe_code)]",
+            "#[target_feature(enable = \"avx2\")]",
+            "#[inline]",
+        ] {
+            assert!(inert(text), "{text}");
+        }
+        for text in ["#[ulo_http::get(\"/\")]", "#[ulo_ws::message(\"m\")]", "#[get(\"/\")]", "#[rustfmt_like::skip]"] {
+            assert!(!inert(text), "{text}");
+        }
+    }
 
     fn checked(text: &str) -> Result<(), String> {
         check_marker(&syn::parse_str::<Path>(text).unwrap()).map_err(|e| e.to_string())

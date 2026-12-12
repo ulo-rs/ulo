@@ -13,13 +13,20 @@ pub const MB: u64 = 1024 * 1024;
 /// A route's body limit in bytes, overriding the server's `.max_body(..)`, 2 MiB unset:
 /// `#[meta(MaxBody(50 * MB))]`.
 ///
-/// The body extractors enforce it. A `Content-Length` over it is refused with 413 before any of the
-/// body is read; `Json`, `Form` and `Bytes` also count what they read and fail with 413 the moment
-/// it passes, before deserialization. `BodyStream` and `Multipart` count as the handler reads, and
-/// end with a `TooLarge` error there. The limit binds the body extractors alone. A body a guard or
-/// interceptor reads through [`HttpCx::take_body`](crate::HttpCx::take_body), or a middleware reads
-/// from [`Request::body`](crate::Request::body), is read whole whatever its size: code reading it
-/// there counts the bytes itself.
+/// The limit holds the request body wherever it is read. The body extractors refuse a
+/// `Content-Length` over it with 413 before any of the body is read; `Json`, `Form` and `Bytes`
+/// fail with 413 the moment the bytes read pass it, before deserialization, and `BodyStream` and
+/// `Multipart` end with a `TooLarge` error as the handler reads. A body a guard or interceptor
+/// reads through [`HttpCx::take_body`](crate::HttpCx::take_body), or a middleware reads from
+/// [`Request::body`](crate::Request::body), ends with an `ExtractError::TooLarge` naming `body`,
+/// boxed, at the frame that takes the count past the limit, or at once when its declared length
+/// is over it; returned with `?`, it answers 413.
+///
+/// Before routing the route is not known, so an unscoped pre-dispatch entry reads under the
+/// largest limit any route declares, or the server's `max_body` when that is larger. Once routing
+/// decides, the body is held to the route's limit, the bytes already read counted, and a request
+/// no route matches to the server's `max_body`. A body a middleware rebuilds is held from routing
+/// on as the one it replaced.
 ///
 /// HTTP metadata: written on a handler of another transport, it fails to compile there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,7 +13,7 @@ use ulo::{BoxError, Runtime, TaskHandle, Timer, TypeName};
 use ulo_transport::{Classify, ErrorKind};
 
 use crate::broadcast::{Audience, BroadcastAdapter, NodeId, Target};
-use crate::connection::{ConnId, Outbound};
+use crate::connection::{ConnId, Outbound, Sent};
 use crate::envelope;
 use crate::gateway::{GatewayConfig, GatewayRuntime};
 
@@ -29,9 +29,20 @@ pub(crate) struct Hub {
     /// Each prepared gateway's path under its controller's type, for `Rooms::gateway::<G>()`: one
     /// path per registration, two modules registering one gateway type serving it at two paths.
     paths: Mutex<HashMap<TypeName, Vec<Arc<str>>>>,
-    /// The delivery task, which reaches the hub through a `Weak` and is aborted when the hub
-    /// drops: the hub owns it, and the task does not own the hub.
-    delivery: Mutex<Option<TaskHandle>>,
+    delivery: Mutex<Delivery>,
+}
+
+/// The delivery task and the gateway tables it runs for. One lock holds both, so a table's
+/// [`hold`](Hub::hold) and another's last [`release`](Hub::release) cannot interleave to leave a
+/// held hub with no task.
+#[derive(Default)]
+struct Delivery {
+    /// Reaches the hub through a `Weak` and is aborted at the last release or when the hub drops:
+    /// the hub owns it, and the task does not own the hub.
+    task: Option<TaskHandle>,
+    /// The tables that started and have not closed: every server's, a standalone server's and the
+    /// hand-off's on the HTTP server's port, share one hub.
+    holders: usize,
 }
 
 struct Member {
@@ -48,7 +59,7 @@ impl Hub {
             adapter,
             members: Mutex::new(HashMap::new()),
             paths: Mutex::new(HashMap::new()),
-            delivery: Mutex::new(None),
+            delivery: Mutex::new(Delivery::default()),
         }
     }
 
@@ -101,21 +112,46 @@ impl Hub {
         members.get(&id).map(|member| member.rooms.iter().cloned().collect()).unwrap_or_default()
     }
 
+    fn delivery(&self) -> std::sync::MutexGuard<'_, Delivery> {
+        self.delivery.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts one gateway table among those delivery runs for, before its [`start`](Self::start):
+    /// a table that holds the hub keeps delivery running through another table's close.
+    pub(crate) fn hold(&self) {
+        self.delivery().holders += 1;
+    }
+
+    /// Takes back one [`hold`](Self::hold); the last stops delivery and drops the adapter's
+    /// subscription. A table releases as it closes, or as it drops unclosed.
+    pub(crate) fn release(&self) {
+        let task = {
+            let mut delivery = self.delivery();
+            delivery.holders = delivery.holders.saturating_sub(1);
+            if delivery.holders == 0 { delivery.task.take() } else { None }
+        };
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
     /// Starts delivering what the adapter carries to this process's members, once, as a task on
-    /// `runtime`, the app's, whose clock times the adapter's wait, and returns once the adapter's subscription is live; the task lives
-    /// until [`stop`](Self::stop) or the hub's drop, the application's last holder of it gone. An
-    /// adapter that cannot subscribe fails this, and the server's `bind` with it. Called from a
-    /// server's `bind` or the hand-off's `bound`.
+    /// `runtime`, the app's, whose clock times the adapter's wait, and returns once the adapter's
+    /// subscription is live; the task lives until the last [`release`](Self::release) or the
+    /// hub's drop, the application's last holder of it gone. An adapter that cannot subscribe
+    /// fails this, and the server's `bind` with it. Called from a server's `bind` or the
+    /// hand-off's `bound`, after the table's [`hold`](Self::hold).
     pub(crate) async fn start(self: &Arc<Self>, runtime: &Arc<dyn Runtime>) -> Result<(), BoxError> {
-        if self.delivery.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+        if self.delivery().task.is_some() {
             return Ok(());
         }
         let timer: Arc<dyn Timer> = runtime.clone();
         let mut carried = self.adapter.subscribe(self.node, timer).await?;
-        let mut delivery = self.delivery.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut delivery = self.delivery();
         // Another server's bind subscribed while this one waited; its task stays and this
-        // subscription drops.
-        if delivery.is_some() {
+        // subscription drops. Every table having closed while it waited, nothing holds the hub and
+        // the subscription drops too.
+        if delivery.task.is_some() || delivery.holders == 0 {
             return Ok(());
         }
         let hub: Weak<Hub> = Arc::downgrade(self);
@@ -125,14 +161,8 @@ impl Hub {
                 hub.deliver(&target, &frame);
             }
         }));
-        *delivery = Some(task);
+        delivery.task = Some(task);
         Ok(())
-    }
-
-    pub(crate) fn stop(&self) {
-        if let Some(task) = self.delivery.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            task.abort();
-        }
     }
 
     /// One carried broadcast, re-encoded for each addressed member's gateway and queued on its
@@ -153,7 +183,7 @@ impl Hub {
             let gateway = &member.gateway;
             match envelope::event(gateway.settings().codec, &gateway.event_field, &carried) {
                 Ok(message) => {
-                    let _ = member.outbound.push(message);
+                    let _ = member.outbound.push(message, Sent::Droppable);
                 }
                 Err(error) => tracing::warn!(%error, gateway = %gateway.path, "a WebSocket broadcast could not be encoded"),
             }
@@ -161,11 +191,11 @@ impl Hub {
     }
 }
 
-/// A hub dropped without `stop`, its server dropped without `close` and the app's singletons and
-/// graph gone, ends its delivery task, and with it the adapter's subscription.
+/// A hub dropped with delivery running, the app's singletons and graph gone, ends its delivery
+/// task, and with it the adapter's subscription.
 impl Drop for Hub {
     fn drop(&mut self) {
-        if let Some(task) = self.delivery.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
+        if let Some(task) = self.delivery.get_mut().unwrap_or_else(PoisonError::into_inner).task.take() {
             task.abort();
         }
     }

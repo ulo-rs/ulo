@@ -1,11 +1,12 @@
 //! `ulo_runtime_tokio::testing::start` serves a `TestApp` on the current tokio runtime. The server
 //! binds no socket, so the test names no HTTP crate.
 
+use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
 use ulo::testing::{ScriptedTimer, TestApp, TestServer};
-use ulo::{BoundAddr, BoxError, DrainToken, Mounted, Server, Transport, module};
+use ulo::{BoundAddr, BoxError, DrainToken, Module, ModuleDef, ModuleIdentity, Mounted, Server, Transport, module};
 use ulo_runtime_tokio::Tokio;
 use ulo_runtime_tokio::testing::start;
 
@@ -76,5 +77,27 @@ async fn start_on_keeps_a_clock_set_after_the_runtime() {
     let app = TestApp::of(AppModule).runtime(Tokio::current()).timer(clock.clone());
     let served = TestServer::start_on(app, Beacon).await.expect("starts");
     assert!(sleeps_on(&served, &clock), "the app times on the scripted clock");
+    served.close().await.expect("close is clean");
+}
+
+struct Greeting(&'static str);
+
+struct Greeted;
+
+impl Module for Greeted {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.value(Greeting("production"));
+    }
+}
+
+#[tokio::test]
+async fn start_takes_an_app_whose_last_call_is_an_override() {
+    let app = TestApp::of(Greeted).override_value::<Greeting>(Arc::new(Greeting("test")));
+    let served = start(app, Beacon).await.expect("starts");
+    assert_eq!(served.handle().get::<Greeting>().await.expect("bound").0, "test");
     served.close().await.expect("close is clean");
 }

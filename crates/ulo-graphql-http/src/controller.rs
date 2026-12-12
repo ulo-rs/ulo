@@ -135,7 +135,8 @@ async fn post<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError
         return Err(ExtractError::unsupported_media_type("body", "application/json").into());
     }
     let media = Media::negotiate(cx.headers())?;
-    let body = <Bytes as FromCall<Http>>::from_call(&cx).await?;
+    // An empty body is a request that is not JSON, answered in the response format as one is.
+    let body = <Option<Bytes> as FromCall<Http>>::from_call(&cx).await?.unwrap_or_default();
     let request = match decode_json::<GqlRequest>(&body) {
         Ok(request) => request,
         Err(failure) => {
@@ -311,9 +312,11 @@ fn not_acceptable() -> BoxError {
 }
 
 /// The 405 for a GET whose operation is a mutation, which the specification forbids executing:
-/// a `BadRequest` whose source is [`MethodNotAllowed`] with `Allow` as the router computes it for
-/// this path, offered to the error handlers as the router's 405 is and rendered 405 with `Allow`
-/// when none claims it.
+/// a `BadRequest` whose source is [`MethodNotAllowed`] with `Allow` written out for the two routes
+/// the endpoint mounts, GET and POST on one path, plus the `HEAD` and `OPTIONS` the router adds.
+/// `tests/mount.rs` compares it with the router's own `OPTIONS` answer, so a third mounted method
+/// this value omits, or a change to the router's order, fails there. It is offered to the error
+/// handlers as the router's 405 is and rendered 405 with `Allow` when none claims it.
 fn mutation_over_get() -> BoxError {
     let refused = MethodNotAllowed::new(Method::GET, HeaderValue::from_static("GET, HEAD, POST, OPTIONS"));
     BoxError::from(CallError::new(ErrorKind::BadRequest, "a mutation is not executed over GET; send it as a POST").with_source(refused))

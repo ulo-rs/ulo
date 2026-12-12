@@ -74,11 +74,15 @@ pub(crate) struct Bound<L> {
 
 /// How each connection is served, from the server's settings.
 pub(crate) struct Protocols {
-    /// HTTP/1.1, or HTTP/2 when the connection opens with its preface: a TLS connection, whose
-    /// protocol ALPN settled, and a plain one when h2c is on.
+    /// HTTP/1.1, or HTTP/2 when the connection opens with its preface: a plain connection when
+    /// h2c is on.
     auto: auto::Builder<RuntimeExecutor>,
-    /// HTTP/1.1 alone, for a plain connection when h2c is off, since the auto builder accepts the
-    /// HTTP/2 preface on any connection it serves with upgrades.
+    /// HTTP/2 alone, for a TLS connection whose ALPN settled `h2`: `auto`'s settings, its version
+    /// fixed. HTTP/2 carries no per-request upgrade here, so it is served without them.
+    http2: auto::Builder<RuntimeExecutor>,
+    /// HTTP/1.1 alone, for a TLS connection whose ALPN settled `http/1.1` or nothing, and a plain
+    /// one when h2c is off, since the auto builder accepts the HTTP/2 preface on any connection it
+    /// serves with upgrades.
     http1: http1::Builder,
     h2c: bool,
 }
@@ -109,7 +113,8 @@ impl Protocols {
         }
         let mut http1 = http1::Builder::new();
         http1.timer(timer).header_read_timeout(header_timeout);
-        Protocols { auto, http1, h2c: cfg.h2c }
+        let http2 = auto.clone().http2_only();
+        Protocols { auto, http2, http1, h2c: cfg.h2c }
     }
 }
 
@@ -199,11 +204,27 @@ macro_rules! drive {
     }};
 }
 
+/// Which of [`Protocols`]' builders serves a connection.
+enum Served {
+    /// HTTP/1.1, or HTTP/2 when the connection opens with its preface.
+    Detected,
+    Http2,
+    Http1,
+}
+
 /// One connection after its handshake: HTTP until the connection ends, each request converted and
-/// answered by the `AppService`, except one [`convert::missing_host`] refuses.
+/// answered by the `AppService`, except one [`convert::missing_host`] refuses. On TLS the protocol
+/// ALPN settled is the one served, HTTP/2 for `h2` and HTTP/1.1 for `http/1.1` or none (RFC 9113
+/// §3.3), whatever the client sends first; a plain connection is HTTP/1.1, or either by its first
+/// bytes when h2c is on.
 async fn connection<L: Listener>(accepted: Accepted<L>, service: AppService, protocols: Arc<Protocols>) {
     let Accepted { io, conn, draining } = accepted;
-    let detect_h2 = conn.tls.is_some() || protocols.h2c;
+    let served = match &conn.tls {
+        Some(tls) if tls.alpn.as_deref() == Some(b"h2".as_slice()) => Served::Http2,
+        Some(_) => Served::Http1,
+        None if protocols.h2c => Served::Detected,
+        None => Served::Http1,
+    };
     let peer = conn.peer;
     let service = hyper::service::service_fn(move |req: http::Request<Incoming>| {
         let reply = match convert::missing_host(&req) {
@@ -212,9 +233,10 @@ async fn connection<L: Listener>(accepted: Accepted<L>, service: AppService, pro
         };
         async move { Ok::<_, Infallible>(reply.await) }
     });
-    if detect_h2 {
-        drive!(protocols.auto.serve_connection_with_upgrades(io, service), draining, peer);
-    } else {
-        drive!(protocols.http1.serve_connection(io, service).with_upgrades(), draining, peer);
+    match served {
+        Served::Detected => drive!(protocols.auto.serve_connection_with_upgrades(io, service), draining, peer),
+        // `serve_connection_with_upgrades` reads the first bytes whatever the builder's version.
+        Served::Http2 => drive!(protocols.http2.serve_connection(io, service), draining, peer),
+        Served::Http1 => drive!(protocols.http1.serve_connection(io, service).with_upgrades(), draining, peer),
     }
 }

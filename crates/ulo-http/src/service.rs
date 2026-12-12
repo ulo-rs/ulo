@@ -17,7 +17,7 @@ use ulo::{
     AppHandle, BoxError, BoxFuture, CancelReason, DispatchStage, ExecOptions, Execution, ExecutionRef, MountedHandler,
     Runtime, StreamOutcome, Timer, TraceMode, Transport,
 };
-use ulo_transport::{Admission, CallError, ErrorKind, Permit, span};
+use ulo_transport::{Admission, CallError, ErrorKind, ExtractError, Permit, span};
 
 use crate::backend::HttpConfig;
 use crate::body::HttpBody;
@@ -33,7 +33,7 @@ use crate::router::pattern::{Pattern, has_backslash, has_dot_segment};
 use crate::router::{RouteTarget, Routed, Router};
 use crate::routing::Routing;
 use crate::trace;
-use crate::transport::{ClientAddr, Http, RequestHead};
+use crate::transport::{ClientAddr, Http, ReceivedUri, RequestHead};
 use crate::upgrade::{ServingConfig, UpgradeHandler};
 
 /// What a backend calls per request: load shedding, the pre-dispatch stage, routing, `dispatch`,
@@ -50,10 +50,12 @@ use crate::upgrade::{ServingConfig, UpgradeHandler};
 ///    alone, its body read by it, and hyper closes the connection after the answer.
 /// 3. `Execution::open` at the root module. Refused during the drain: 503 with `Retry-After` and
 ///    `Connection: close`, answered directly, no pre-dispatch stage.
-/// 4. The inputs `RequestHead` and `ClientAddr` seeded, as the client sent them; the
+/// 4. The target as received kept as a [`ReceivedUri`] in the request's
+///    extensions, the inputs `RequestHead` and `ClientAddr` seeded, as the client sent them; the
 ///    `ulo_transport::span::call` span entered, its `url.path` the request's
 ///    [`OriginalPath`] when an embedding's adapter supplied one, and
-///    the path received otherwise.
+///    the path received otherwise. The body is held to the largest body limit any route declares,
+///    the server's when that is larger, and a read past it ends with `ExtractError::TooLarge`.
 /// 5. A path holding a `.` or `..` segment, each dot raw, `%2E` or `%2e`, or a `\`, raw, `%5C` or
 ///    `%5c`, answers 400 as a problem document, offered to no error handler and seen by no
 ///    pre-dispatch entry, with the headers each unscoped `Cors` entry adds to a response it passes
@@ -62,7 +64,10 @@ use crate::upgrade::{ServingConfig, UpgradeHandler};
 ///    instead, before any entry, so the host routes it as the client sent it. A path an unscoped
 ///    entry rewrites to a refused one is answered 400 at routing, logged at `warn`. Otherwise the
 ///    unscoped pre-dispatch entries, in order, inside `AppHandle::catch_panic`.
-/// 6. An `Upgrade` request on an upgrade path, inside an embedding's prefix, goes to its
+/// 6. `RequestHead` reseeded with the head routing reads, so a path an unscoped entry rewrote is
+///    the one every later reader sees, and the body narrowed to the matched route's limit, the
+///    server's for a miss or an upgrade path, the bytes already read counted against it. An
+///    `Upgrade` request on an upgrade path, inside an embedding's prefix, goes to its
 ///    `UpgradeHandler`, after the scoped entries whose scope matches its path. Otherwise routing: a miss runs the scoped entries
 ///    whose scope matches its path, then is offered to the global error handlers through
 ///    `ulo::recover(None, ..)` as a `CallError` whose source is [`NoRoute`],
@@ -77,9 +82,11 @@ use crate::upgrade::{ServingConfig, UpgradeHandler};
 ///    `HttpConfig::timeout_grace`, which bounds their answer's body as well: unclaimed, not
 ///    answered within the grace, or answered with a body still open when it runs out or, one the
 ///    server waits on, past 1 MiB within it, it renders 504.
-/// 8. The `HttpCx` built from the request as the stage leaves it, and `ulo::dispatch` with the
-///    route's call; an error no handler claims rendered as problem details, `Timeout` (504) when
-///    the execution's cancel reason is `Deadline`.
+/// 8. `RequestHead` reseeded and the `HttpCx` built from the request as the stage leaves it, and
+///    `ulo::dispatch` with the route's call; an error no handler claims rendered as problem
+///    details, `Timeout` (504) when the execution's cancel reason is `Deadline`. A path parameter
+///    that is not UTF-8 once percent-decoded replaces the call with a `Malformed` failure naming
+///    `path`, 400 unclaimed, after the guards and interceptors admit.
 /// 9. A final 1xx is passed to the backend only as an [`UpgradeHandler`]'s 101: a backend writes a
 ///    101 as a protocol switch that hands the connection away, and any other 1xx as an interim
 ///    answer after which the client reads the next response as this one's. A handler, a
@@ -231,6 +238,7 @@ impl ServiceInner {
         let Ok(exec) = Execution::open(&self.app.root(), opts) else {
             return render::draining(&self.config);
         };
+        req.head.extensions.insert(ReceivedUri(req.head.uri.clone()));
         exec.seed(RequestHead { parts: req.head.clone() });
         if let Some(peer) = req.conn.peer {
             exec.seed(ClientAddr(peer));
@@ -242,6 +250,9 @@ impl ServiceInner {
             req.body = HttpBody::new(Watched { inner: body, polled: Arc::clone(&polled) });
             Untouched { polled, path: req.path().to_owned() }
         });
+        // The route's own limit is not known before routing, and a route's may exceed the
+        // server's, so the body is read under the largest any route takes until `route` narrows it.
+        req.body = std::mem::take(&mut req.body).capped(self.router.max_body_ceiling);
         let tracking = Arc::new(Tracking { routing: OnceLock::new(), forward, switched: AtomicBool::new(false), handed: AtomicBool::new(false) });
         if let Some(pending) = req.upgrade.take() {
             req.upgrade = Some(gated(pending, Arc::clone(&tracking)));
@@ -368,13 +379,17 @@ impl ServiceInner {
                 tracing::warn!(path = req.path(), "an unscoped pre-dispatch entry rewrote the path to one refused before routing; answered 400");
                 return refused;
             }
+            exec.seed(RequestHead { parts: req.head.clone() });
             let outside = req.head.extensions.get::<crate::embed::OutsidePrefix>().is_some();
             if !outside && req.headers().contains_key(UPGRADE) {
                 let taker = self.upgrades.iter().find(|(path, _)| path.matches(req.path()).is_some()).map(|(_, taker)| Arc::clone(taker));
                 if let Some(taker) = taker {
+                    let limit = self.config.max_body;
+                    let req = narrowed(req, limit);
                     let serving = ServingConfig(Arc::clone(&self.config));
                     let marks = Arc::clone(&tracking);
-                    let end: Rest = Box::new(move |mut req| {
+                    let end: Rest = Box::new(move |req| {
+                        let mut req = narrowed(req, limit);
                         req.head.extensions.insert(serving);
                         let answer = taker.upgrade(req);
                         Box::pin(async move {
@@ -399,6 +414,7 @@ impl ServiceInner {
             let miss = match routed {
                 Ok((target, params, head_from_get)) => {
                     tracking.route(Routing::Matched { route: Arc::clone(&target.route), handler: Arc::clone(target.handler.info()) });
+                    let req = narrowed(req, target.max_body);
                     return self.found(&exec, req, target, params, head_from_get, &call_span).await;
                 }
                 Err(miss) => miss,
@@ -410,14 +426,15 @@ impl ServiceInner {
                 Miss::NotImplemented => Routing::MethodNotImplemented,
             });
             let handle = exec.handle();
+            let req = narrowed(req, self.config.max_body);
             // Under `Miss::Forward` a path no route matches belongs to the host when it can route
             // the request again, and the host protects its own routes: no scoped entry speaks for
             // them. A miss the app answers itself, its body read or its path rewritten, runs them.
             if outside || (matches!(miss, Miss::NotFound) && tracking.forwardable(&req)) {
-                return self.unmatched(&handle, req, miss, &tracking).await;
+                return self.unmatched(&exec, req, miss, &tracking).await;
             }
             let this = Arc::clone(&self);
-            let at = handle.clone();
+            let at = Arc::clone(&exec);
             let end: Rest = Box::new(move |req| Box::pin(async move { this.unmatched(&at, req, miss, &tracking).await }));
             self.unrouted(&handle, req, end).await
         })
@@ -442,7 +459,7 @@ impl ServiceInner {
 
     /// A miss's answer: forwardable under `Miss::Forward` when nothing changed the request,
     /// otherwise offered to the global error handlers.
-    async fn unmatched(&self, exec: &ExecutionRef, req: Request, miss: Miss, tracking: &Tracking) -> Response {
+    async fn unmatched(&self, exec: &Arc<Execution>, req: Request, miss: Miss, tracking: &Tracking) -> Response {
         if matches!(miss, Miss::NotFound) && self.forward {
             if tracking.forwardable(&req) {
                 return self.forwardable();
@@ -458,7 +475,7 @@ impl ServiceInner {
 
     async fn found(
         self: &Arc<Self>,
-        exec: &Execution,
+        exec: &Arc<Execution>,
         req: Request,
         target: Arc<RouteTarget>,
         params: PathParams,
@@ -472,8 +489,8 @@ impl ServiceInner {
         call_span.record(span::HANDLER, field::display(HandlerName(&target.handler)));
         let timeout = target.timeout;
         let response = match timeout {
-            None => self.scoped(handle.clone(), req, target, params).await,
-            Some(after) => self.timed(handle.clone(), req, target, params, after).await,
+            None => self.scoped(Arc::clone(exec), req, target, params).await,
+            Some(after) => self.timed(Arc::clone(exec), req, target, params, after).await,
         };
         if head_from_get {
             owes_nothing(response.body(), response.status(), &handle);
@@ -486,7 +503,7 @@ impl ServiceInner {
     /// The scoped sub-step and `dispatch`, raced against the route's timeout.
     async fn timed(
         self: &Arc<Self>,
-        exec: ExecutionRef,
+        holder: Arc<Execution>,
         req: Request,
         target: Arc<RouteTarget>,
         params: PathParams,
@@ -495,7 +512,8 @@ impl ServiceInner {
         // The pipeline owns the request, and a timeout drops it with the request inside.
         let head = Arc::new(RequestHead { parts: req.head.clone() });
         let conn = req.conn.clone();
-        let pipeline = self.scoped(exec.clone(), req, Arc::clone(&target), params.clone());
+        let exec = holder.handle();
+        let pipeline = self.scoped(holder, req, Arc::clone(&target), params.clone());
         match race(pipeline, self.timer.sleep(after), &exec).await {
             Raced::Done(response, deadline) => response.map(|body| body.rewrapped(|inner| TimedBody { inner, deadline, exec })),
             Raced::Expired => self.expired(&exec, head, conn, &target, params).await,
@@ -556,14 +574,14 @@ impl ServiceInner {
     }
 
     /// The scoped sub-step, `dispatch` after it.
-    fn scoped(self: &Arc<Self>, exec: ExecutionRef, req: Request, target: Arc<RouteTarget>, params: PathParams) -> BoxFuture<'static, Response> {
+    fn scoped(self: &Arc<Self>, exec: Arc<Execution>, req: Request, target: Arc<RouteTarget>, params: PathParams) -> BoxFuture<'static, Response> {
         let steps = target.stage.runnable(&req);
         if steps.is_empty() {
             return self.dispatch(exec, req, target, params);
         }
         let at = StageCx {
             service: Arc::clone(self),
-            exec: exec.clone(),
+            exec: exec.handle(),
             head: Arc::new(RequestHead { parts: req.head.clone() }),
             conn: req.conn.clone(),
             route: Some((Arc::clone(&target), params.clone())),
@@ -573,10 +591,17 @@ impl ServiceInner {
         pre_dispatch::run(Arc::new(at), steps, 0, req, end)
     }
 
-    fn dispatch(self: &Arc<Self>, exec: ExecutionRef, req: Request, target: Arc<RouteTarget>, params: PathParams) -> BoxFuture<'static, Response> {
+    fn dispatch(self: &Arc<Self>, holder: Arc<Execution>, req: Request, target: Arc<RouteTarget>, params: PathParams) -> BoxFuture<'static, Response> {
         let this = Arc::clone(self);
         Box::pin(async move {
             let Request { head, body, conn, .. } = req;
+            // A body a scoped entry replaced is held to the route's limit as the one it replaced.
+            let body = body.capped(target.max_body);
+            // The handler's `Dep<RequestHead>` and its `cx.head()` are one head: the request as
+            // the scoped entries left it.
+            holder.seed(RequestHead { parts: head.clone() });
+            let exec = holder.handle();
+            let undecodable = params.undecodable.clone();
             let route = MatchedRoute {
                 handler: target.handler.clone(),
                 pattern: Arc::clone(&target.pattern),
@@ -585,7 +610,13 @@ impl ServiceInner {
             };
             let cx = this.context(&exec, Arc::new(RequestHead { parts: head }), conn, Some(route), Some(body));
             let call = Arc::clone(&target.call);
-            let response = match ulo::dispatch(&target.handler, &exec, &cx, move |cx| (*call)(cx)).await {
+            // A parameter that decodes to no UTF-8 fails where a `Path<T>` would, after the
+            // guards and inside the interceptors, whatever the handler reads.
+            let answered = match undecodable {
+                None => ulo::dispatch(&target.handler, &exec, &cx, move |cx| (*call)(cx)).await,
+                Some(name) => ulo::dispatch(&target.handler, &exec, &cx, move |cx| undecodable_param(cx, name)).await,
+            };
+            let response = match answered {
                 Ok(response) => response,
                 Err(err) => render::render_error(err, &exec, cx.app(), &this.config),
             };
@@ -602,7 +633,7 @@ impl ServiceInner {
         response
     }
 
-    async fn miss(&self, exec: &ExecutionRef, req: Request, miss: Miss) -> Response {
+    async fn miss(&self, holder: &Arc<Execution>, req: Request, miss: Miss) -> Response {
         let err: BoxError = match miss {
             Miss::Options(allow, _) => return options(allow),
             Miss::NotFound => Box::new(NoRoute::error()),
@@ -610,6 +641,9 @@ impl ServiceInner {
             Miss::NotImplemented => Box::new(MethodNotImplemented::error(req.head.method.clone())),
         };
         let Request { head, body, conn, .. } = req;
+        let body = body.capped(self.config.max_body);
+        holder.seed(RequestHead { parts: head.clone() });
+        let exec = &holder.handle();
         let cx = self.context(exec, Arc::new(RequestHead { parts: head }), conn, None, Some(body));
         let response = match ulo::recover::<Http>(None, exec, &cx, err).await {
             Ok(response) => response,
@@ -709,6 +743,24 @@ fn malformed(path: &str, config: &HttpConfig) -> Option<Response> {
         return Some(render::dot_segment(config));
     }
     has_backslash(path).then(|| render::backslash(config))
+}
+
+/// The call a route runs in place of its handler when the path parameter `name` decodes to bytes
+/// that are not UTF-8: `ExtractError::Malformed` naming `path`, 400 unless an error handler
+/// claims it. The message names the parameter and holds none of its bytes.
+fn undecodable_param(cx: HttpCx, name: Arc<str>) -> BoxFuture<'static, Result<Response, BoxError>> {
+    Box::pin(async move {
+        let text = format!("the path parameter `{name}` is not UTF-8 once percent-decoded");
+        let source = cx.app().redact_as(BoxError::from(text.clone()), text);
+        Err(BoxError::from(ExtractError::malformed("path", source)))
+    })
+}
+
+/// `req` with its body held to `limit` bytes from here on, the bytes an unscoped entry read before
+/// routing counted.
+fn narrowed(mut req: Request, limit: u64) -> Request {
+    req.body = std::mem::take(&mut req.body).capped(limit);
+    req
 }
 
 /// 204 with `Allow`: `OPTIONS` on a path whose routes have no `OPTIONS` handler.

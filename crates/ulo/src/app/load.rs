@@ -51,6 +51,8 @@ pub(crate) async fn load(
     let env = WireEnv {
         timer: shared.config.timer.clone(),
         runtime: shared.config.runtime.clone(),
+        timer_at: shared.config.timer_at,
+        runtime_at: shared.config.runtime_at,
         knobs_set: shared.config.knobs_set(),
         zero_defaults: Vec::new(),
     };

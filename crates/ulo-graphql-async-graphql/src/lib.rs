@@ -123,9 +123,12 @@ use ulo_graphql::{BoxStream, Engine, GqlError, GqlRequest, GqlResponse, Location
 /// execution, so it need not be exported to the module serving the endpoint. Its binding is read
 /// at each call, not checked when the application wires: a context that is not bound, or whose
 /// construction fails, fails each call with [`Outcome::Failed`](ulo_graphql::Outcome::Failed), a
-/// 500 over HTTP, and an `error` log line. The context is resolved before the document is
-/// parsed, so a request that would be a request error, one that does not parse among them, also
-/// answers `Failed` then.
+/// 500 over HTTP, and an `error` log line. A document that does not parse, an operation name that
+/// selects no operation, a variable of a required type that is not supplied and an extension that
+/// is not a GraphQL value are answered as request errors before the context is resolved. The
+/// schema validates inside its own `execute`, which takes the request with the context already in
+/// its data, so a document the schema refuses, an unknown field for one, also answers `Failed`
+/// while the context cannot be built.
 ///
 /// The playground is async-graphql's GraphiQL page. The crate documentation has an example.
 pub struct AsyncGraphql<S, C> {
@@ -236,26 +239,36 @@ pub async fn dep<T: ?Sized + Send + Sync + 'static>(ctx: &async_graphql::Context
 }
 
 /// The async-graphql request for `req`, carrying the call's context and its execution, and the
-/// fault a request error the schema answers for it would be. A context that cannot be built is
-/// answered `Failed`: nothing executed, and the fault is the server's.
+/// fault a request error the schema answers for it would be.
+///
+/// A document that does not parse, an operation name that selects nothing, a variable of a
+/// required type that is not supplied and an extension that is not a GraphQL value are answered
+/// before the context is built, so a context that cannot be built never hides them. The schema
+/// validates inside `Schema::execute`, which takes the request with the context already in its
+/// data, so a document the schema refuses, an unknown field for one, is reached only with the
+/// context built. A context that cannot be built is answered `Failed`:
+/// nothing executed, and the fault is the server's.
 async fn request<C: Send + Sync + 'static>(
     module: &ModuleRef,
     req: GqlRequest,
     exec: ExecutionRef,
 ) -> Result<(async_graphql::Request, RequestFault), Box<GqlResponse>> {
-    let context = match module.with_execution(&exec).get::<C>().await {
-        Ok(context) => context,
-        Err(error) => {
-            tracing::error!(%error, "the GraphQL context could not be built");
-            return Err(Box::new(GqlResponse::failed(vec![GqlError::new("the request's context could not be built")])));
-        }
-    };
     let supplied = req.variables.unwrap_or_default();
     let mut request = async_graphql::Request::new(req.query);
     if let Some(name) = req.operation_name {
         request = request.operation_name(name);
     }
+    if let Err(error) = request.parsed_query() {
+        return Err(Box::new(GqlResponse::request_fault(RequestFault::Syntax, vec![error_of(&error)])));
+    }
     let fault = fault_before_execution(&mut request);
+    if fault == RequestFault::Operation {
+        let message = match &request.operation_name {
+            Some(name) => format!("Unknown operation named \"{name}\""),
+            None => "Operation name required in request.".to_owned(),
+        };
+        return Err(Box::new(GqlResponse::request_fault(RequestFault::Operation, vec![GqlError::new(message)])));
+    }
     if let Some(errors) = missing_variables(&mut request, &supplied) {
         return Err(Box::new(GqlResponse::request_fault(RequestFault::Coercion, errors)));
     }
@@ -273,14 +286,22 @@ async fn request<C: Send + Sync + 'static>(
             }
         }
     }
+    let context = match module.with_execution(&exec).get::<C>().await {
+        Ok(context) => context,
+        Err(error) => {
+            tracing::error!(%error, "the GraphQL context could not be built");
+            return Err(Box::new(GqlResponse::failed(vec![GqlError::new("the request's context could not be built")])));
+        }
+    };
     Ok((request.data(context).data(exec), fault))
 }
 
 /// The fault a request error the schema answers before execution is, told from the document:
 /// `Syntax` when it does not parse, `Operation` when it selects no single operation by
-/// `operationName`, and `Validation` otherwise. async-graphql validates before it selects the
-/// operation, so a document failing both answers validation's errors under `Operation`; the draft
-/// gives the two the same status. The parse is cached on the request, which the schema reuses.
+/// `operationName`, and `Validation` otherwise. An `Operation` fault is answered from here, with
+/// async-graphql's own message, before the schema runs or the context is built, so a document that
+/// also fails validation answers the selection error. The parse is cached on the request, which the
+/// schema reuses.
 fn fault_before_execution(request: &mut async_graphql::Request) -> RequestFault {
     let operation_name = request.operation_name.clone();
     let Ok(document) = request.parsed_query() else { return RequestFault::Syntax };

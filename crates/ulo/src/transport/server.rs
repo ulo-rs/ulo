@@ -135,8 +135,9 @@ pub trait Server: Send + Sync + 'static {
 
     /// Acquires the sockets and mounts `mounted`'s handlers. All-or-nothing for this server's own
     /// listeners: one that fails closes every listener it opened before returning `Err`. An
-    /// error fails `listen()` as `StartupError::Bind`, redacted, and `listen()` closes the
-    /// servers already bound.
+    /// error fails `listen()` as `StartupError::Bind`, redacted, as does a panic, caught with its
+    /// message as the `source`, and `listen()` closes the servers already bound. The failing
+    /// server is dropped without its `close`.
     fn bind(&mut self, mounted: Mounted<'_, Self::Transport>) -> impl Future<Output = Result<(), BoxError>> + Send;
 
     /// Accepts and serves until drained. Each call opens an [`Execution`](crate::Execution), at
@@ -156,6 +157,9 @@ pub trait Server: Send + Sync + 'static {
     /// execution is live, and drops the future at the window's deadline. A server answering what
     /// arrives during the drain without opening an execution, a refusal, waits here for those
     /// answers to be sent, since the wait for live executions does not cover them.
+    ///
+    /// Called once per shutdown, and again, with a clone of the same token, when the shutdown's
+    /// runner was dropped before this future completed and another `close` or `serve` resumes it.
     fn drain(&self, token: DrainToken) -> impl Future<Output = ()> + Send;
 
     /// Closes the sockets. An error is recorded as `ShutdownFailure::Close` with reason
@@ -164,6 +168,10 @@ pub trait Server: Send + Sync + 'static {
     /// Bounded by what is left of `shutdown_timeout`, or by `hook_timeout` when no cap is set.
     /// A `close` that exceeds its bound is dropped and recorded with reason `TimedOut`, and once
     /// the cap has expired, so is one that does not finish on its first poll.
+    ///
+    /// Called once per shutdown, and again when the shutdown's runner was dropped before this
+    /// future ended and another `close` or `serve` resumes it. A failed `listen()` calls it on each
+    /// server whose `bind` had completed, under the same bound, before it returns.
     fn close(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
 
     /// The addresses this server listens on once bound: port 0 reports the port the OS
@@ -414,7 +422,7 @@ pub(crate) fn mounted_parts<T: Transport>(
     app: &AppHandle,
 ) -> Result<MountedParts<T>, RuntimeMissing> {
     let Some(runtime) = app.shared.config.runtime.clone() else {
-        return Err(RuntimeMissing { transport: TypeName::of::<T>() });
+        return Err(RuntimeMissing::new(TypeName::of::<T>()));
     };
     Ok((mounted_handlers::<T>(app), runtime))
 }

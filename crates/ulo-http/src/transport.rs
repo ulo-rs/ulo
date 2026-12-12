@@ -55,8 +55,13 @@ impl HttpCarried for Http {}
 /// service. Read as `Option<Dep<RequestHead>>` in a service shared with another transport, where
 /// it is `None`.
 ///
-/// The seeded input is the head as the client sent it, before any pre-dispatch rewrite;
-/// [`HttpCx::head`](crate::HttpCx::head) is the head as the stage left it.
+/// The seeded input follows the request through the pre-dispatch stage. Inside an unscoped entry
+/// it is the head the app received. From routing on it is the head routing matched, a path an
+/// unscoped entry rewrote included, and from the guards on it is the head the handler's
+/// [`HttpCx::head`](crate::HttpCx::head) holds, so both answer one path. A service built inside an
+/// unscoped entry keeps the head it read then. The target before any rewrite is
+/// [`received_uri`](Self::received_uri), for an access log or a redirect back to what the client
+/// asked for.
 #[derive(Clone)]
 pub struct RequestHead {
     pub(crate) parts: Parts,
@@ -97,15 +102,43 @@ impl RequestHead {
         &self.parts.headers
     }
 
-    /// The path of the target, without the query: as the client sent it on the seeded
-    /// `Dep<RequestHead>`, as the pre-dispatch stage left it on [`HttpCx::head`](crate::HttpCx::head).
+    /// The path of the target, without the query, as this head holds it: [`RequestHead`] says
+    /// which head each reader sees.
     pub fn path(&self) -> &str {
         self.parts.uri.path()
+    }
+
+    /// The target as the app received it, before any pre-dispatch entry rewrote it: the
+    /// [`ReceivedUri`] in the head's extensions. Under an embedding nested at a prefix it is the
+    /// target after the host stripped the prefix; the path the client sent is the
+    /// [`OriginalPath`](crate::embed::OriginalPath) the adapter supplies, or
+    /// [`HttpCx::mount_prefix`](crate::HttpCx::mount_prefix) joined to this path. A head whose
+    /// extensions hold none, an entry having built a new head without it, answers
+    /// [`uri`](Self::uri).
+    pub fn received_uri(&self) -> &Uri {
+        self.parts.extensions.get::<ReceivedUri>().map_or(&self.parts.uri, |received| &received.0)
     }
 
     /// The `http` crate's request parts, extensions included.
     pub fn parts(&self) -> &Parts {
         &self.parts
+    }
+}
+
+/// The request target as the app received it, which the service puts in every request's
+/// `http::Extensions` before the pre-dispatch stage runs: a middleware reads it as
+/// `req.head.extensions.get::<ReceivedUri>()`, and a handler through
+/// [`RequestHead::received_uri`] or [`HttpCx::received_uri`](crate::HttpCx::received_uri). A
+/// rewrite through [`Request::set_path`](crate::Request::set_path) leaves it as it was, so an
+/// access log or a redirect reads what the client asked for while routing reads the rewritten
+/// path. `Debug` prints the path and no query, as [`RequestHead`]'s does.
+#[derive(Clone)]
+pub struct ReceivedUri(pub Uri);
+
+/// The query is left out: it may carry a token.
+impl fmt::Debug for ReceivedUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ReceivedUri").field(&self.0.path()).finish()
     }
 }
 
@@ -135,6 +168,15 @@ mod tests {
         }
         for kept in ["POST", "/users", "authorization", "cookie"] {
             assert!(text.contains(kept), "{kept} is kept: {text}");
+        }
+    }
+
+    #[test]
+    fn a_received_uri_s_debug_output_carries_the_path_and_no_query() {
+        let received = ReceivedUri("/old/users?token=q7".parse().unwrap());
+        for text in [format!("{received:?}"), format!("{received:#?}")] {
+            assert!(!text.contains("q7"), "the query appears in {text}");
+            assert!(text.contains("/old/users"), "the path is kept: {text}");
         }
     }
 }

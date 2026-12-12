@@ -8,7 +8,7 @@ fn hook(error: &ConnectError) -> bool {
 }
 
 fn bind(error: &StartupError) -> bool {
-    matches!(error, StartupError::Bind { transport: _, source: _ })
+    matches!(error, StartupError::Bind { transport: _, source: _, teardown: _ })
 }
 
 fn main() {

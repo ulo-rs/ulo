@@ -53,23 +53,32 @@
 //! | --- | --- | --- |
 //! | [`Json<T>`] | consumes | 400 empty or not JSON, 415 media type, 413 over the limit, 422 shape |
 //! | [`Form<T>`] | consumes | 400 empty, 415 media type, 413 over the limit, 422 shape |
-//! | [`Bytes`] | consumes | 413 over the limit |
-//! | [`BodyStream`] | consumes | 413 on a declared length over the limit; later errors arrive as items |
+//! | [`Bytes`] | consumes | 400 empty, 413 over the limit |
+//! | [`BodyStream`] | consumes | 400 empty, 413 on a declared length over the limit; later errors arrive as items |
 //! | [`Multipart`] | consumes | 400 empty, 415 without `multipart/form-data` and a boundary, 413 |
-//! | [`Path<T>`] | none | 400 a value that does not parse; a shape the route lacks fails at startup |
+//! | [`Path<T>`] | none | 400 a value that does not parse or is not UTF-8; a shape the route lacks fails at startup |
 //! | [`Query<T>`] | none | 400 missing field or a value that does not parse |
 //! | [`Header<H>`] | none | 400 absent or unparsable |
 //! | [`HeaderMap`], [`HttpCx`] | none | never |
-//! | [`LastEventId`] | none | 400 not UTF-8 |
+//! | [`LastEventId`] | none | 400 absent or not UTF-8 |
 //! | [`Host<T>`] | none | 500 when the hosting framework did not supply `T` |
 //!
-//! `Option<E>` is `None` where `E` finds nothing, and [`Valid<E>`] runs [`Validate`] on what `E`
-//! read, failing with 422. The body limit is the route's [`MaxBody`], else the server's
-//! (2 MiB by default).
+//! `Option<E>` is `None` where `E` finds its input absent and fails as `E` otherwise. For a body
+//! extractor the input is absent when the body is empty: no body, `Content-Length: 0`, or a
+//! streamed body that ends before its first byte. Absence is decided first, so an empty body is
+//! `None` whatever its `Content-Type`; a body with bytes then gets the extractor's checks in a fixed
+//! order, the media type before the content. For a header extractor the input is absent when the
+//! header is missing. [`Valid<E>`] runs [`Validate`] on what `E` read, failing with 422.
+//!
+//! A path parameter that is not UTF-8 once percent-decoded fails the call with 400 after the
+//! guards and interceptors admit, whatever the handler reads.
 //!
 //! Every body extractor also fails 500 when a guard or interceptor took the body first
-//! ([`HttpCx::take_body`]), and 499 when the caller goes away mid-body. A body read outside an
-//! extractor, by a guard or a middleware, is bounded by no limit.
+//! ([`HttpCx::take_body`]), and 499 when the caller goes away mid-body. The body limit is the
+//! route's [`MaxBody`], else the server's (2 MiB by default), and it holds every read of the body:
+//! an extractor's, a guard's through [`HttpCx::take_body`], and a middleware's. A pre-dispatch entry
+//! that runs before routing reads under the largest limit any route declares, the server's when
+//! that is larger.
 //!
 //! # Handler example
 //!
@@ -220,13 +229,14 @@ pub use server::Server;
 pub use service::AppService;
 pub use sse::{Event, EventFieldError, EventId, EventName, Sse, SseItem};
 pub use tower_bridge::Service;
-pub use transport::{ClientAddr, Http, HttpCarried, RequestHead};
+pub use transport::{ClientAddr, Http, HttpCarried, ReceivedUri, RequestHead};
 pub use upgrade::{UpgradeHandler, Upgrades};
 pub use ulo_http_macros::{delete, get, head, options, patch, post, put};
 
 /// `bytes::Bytes`, and as a handler parameter the whole request body, read up to the route's
 /// [`MaxBody`] whatever its `Content-Type`. It consumes the body: a handler has at most one
-/// body-consuming parameter, a second failing to compile.
+/// body-consuming parameter, a second failing to compile. An empty body is `Missing` (400), so
+/// `Option<Bytes>` is `None` for one.
 pub use bytes::Bytes;
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode};
 pub use ulo_transport::{

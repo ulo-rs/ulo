@@ -131,7 +131,8 @@ impl<S: Store> StoreModule<S> {
         self
     }
 
-    /// Attempts after the first, for the store's one retry loop. Unbounded by default, so
+    /// The retries of the store's one retry loop: the first attempt plus `n` retries, so
+    /// `.retries(5)` allows six attempts and `.retries(0)` one. Unbounded by default, so
     /// `connect_within` ends the loop; a count ends it earlier, with the last attempt's error.
     pub fn retries(mut self, n: u32) -> Self {
         self.retries = n;

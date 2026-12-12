@@ -102,10 +102,13 @@
 //! ← {"event":"said","data":{...}}                          a broadcast
 //! ```
 //!
-//! A message without an `id` is fire-and-forget: a single answer or no answer writes nothing, a
-//! failure writes the `error` envelope without an `id`, and a streamed answer is written, its
-//! frames carrying no `id`. `cancel` is reserved; `id` and `data` cannot be the event
-//! field. The event field's name is `event` unless the gateway's `event` setting names another.
+//! A message without an `id` is fire-and-forget: a single answer or no answer writes nothing, and
+//! a failure writes the `error` envelope without an `id`. A streamed answer is told apart only by
+//! its `id`, so a message without one to a handler whose return type is a stream is refused
+//! `bad_request`, written without an `id`, before the handler runs; a stream from a handler that
+//! declares none, one returning `Reply`, is dropped unwritten and refused the same way once the
+//! handler has run. `cancel` is reserved; `id` and `data` cannot be the event field. The event
+//! field's name is `event` unless the gateway's `event` setting names another.
 //! Under `codec = msgpack` the same keys travel as a MessagePack map in a binary frame. An event
 //! no handler answers is `unimplemented`, and a message the envelope cannot read `bad_request`.
 //!

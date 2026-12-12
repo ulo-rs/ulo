@@ -1,6 +1,6 @@
 //! The call a frame names, read from the frame's leading bytes alone: a server answers a frame
-//! over its `max_frame` under the frame's `id` without decoding the body past them, which it reads
-//! and drops.
+//! over its `max_frame` under the frame's `id`, and a client fails the call a reply frame over its
+//! `max_frame` belongs to, each without decoding the body past them, which it reads and drops.
 //!
 //! The frame is a map whose entries come in any order, so the `t` and `id` entries are found only
 //! where they precede everything the leading bytes cut off. `ulo-rpc`'s codec writes `t` and `id`
@@ -36,6 +36,27 @@ thread_local! {
     pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The reply frames that name the call a client fails when one is over its `max_frame`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replying {
+    Res,
+    Item,
+    Err,
+    End,
+}
+
+impl Replying {
+    fn of(t: &[u8]) -> Option<Replying> {
+        match t {
+            b"res" => Some(Replying::Res),
+            b"item" => Some(Replying::Item),
+            b"err" => Some(Replying::Err),
+            b"end" => Some(Replying::End),
+            _ => None,
+        }
+    }
+}
+
 /// How deep a value skipped ahead of `t` or `id` may nest; one nesting deeper names no call.
 const DEPTH: usize = 32;
 
@@ -46,12 +67,24 @@ const DEPTH: usize = 32;
 pub(crate) fn call(codec: Codec, bytes: &[u8]) -> Option<(Calling, u64)> {
     #[cfg(test)]
     SCANS.with(|scans| scans.set(scans.get() + 1));
-    let (t, id) = match codec {
-        Codec::Json => Json { bytes, at: 0 }.entries()?,
-        Codec::Cbor => Cbor { bytes, at: 0 }.entries()?,
-        _ => return None,
-    };
+    let (t, id) = entries(codec, bytes)?;
     Some((Calling::of(t)?, id))
+}
+
+/// The kind and `id` of the reply `bytes`, a reply frame's first bytes, belong to, read as
+/// [`call`] reads a call's.
+pub(crate) fn reply(codec: Codec, bytes: &[u8]) -> Option<(Replying, u64)> {
+    let (t, id) = entries(codec, bytes)?;
+    Some((Replying::of(t)?, id))
+}
+
+/// The `t` and `id` entries at the top level of the frame's map, both complete in `bytes`.
+fn entries(codec: Codec, bytes: &[u8]) -> Option<(&[u8], u64)> {
+    match codec {
+        Codec::Json => Json { bytes, at: 0 }.entries(),
+        Codec::Cbor => Cbor { bytes, at: 0 }.entries(),
+        _ => None,
+    }
 }
 
 struct Json<'a> {

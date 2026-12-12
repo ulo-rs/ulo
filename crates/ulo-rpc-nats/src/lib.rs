@@ -69,7 +69,7 @@
 //! - A client fails every call waiting on the lost connection `Unavailable`: the reply inbox is
 //!   resubscribed, but what was published to it meanwhile is gone. The next call opens a new
 //!   connection.
-//! - The first connection is tried once against each server in the url: a server's `bind` fails
+//! - The first connection is tried once against each server in the url: a server's `listen` fails
 //!   when none answers, and a client's call fails `Unavailable`. A connection that is accepted
 //!   and never answered is bounded by [`Nats::connect_within`], 30 s unset, and fails with
 //!   [`ConnectTimedOut`].
@@ -83,8 +83,11 @@
 //!   at `close` subscribes and publishes to an `_INBOX.` subject of its own. A client's connection
 //!   publishes to the patterns' subjects and `ulo.rpc.control`, and subscribes to `_INBOX.`
 //!   subjects of its own.
-//! - No authentication: the link has no credentials setting, and async-nats does not send a user
-//!   or password written in the url's userinfo.
+//! - Authentication: a user and password, or a token, written in the url's userinfo, or one of
+//!   [`NatsAuth`]'s four logins, a token, a user and password, an NKey seed or a credentials file,
+//!   set with [`Nats::auth`]. Both on one link is refused where the link is taken. A server
+//!   denying the connection a subscription to its `_INBOX.` subjects ends a server's `close`
+//!   after a bounded wait for the echo it confirms its last messages with, a `warn` logged.
 //! - JetStream is not used.
 //!
 //! # TLS
@@ -95,7 +98,7 @@
 //! directory, removed once the last link and connection holding it have dropped it. A process
 //! killed before then leaves that one file, uniquely named and holding public data.
 //!
-//! A server's `bind` waits for that load on either scheme, and a `tls://` client's connect waits for
+//! A server's `listen` waits for that load on either scheme, and a `tls://` client's connect waits for
 //! it too, each for at most [`Nats::roots_timeout`], 30 s unset. A `nats://` client does not wait.
 //! A `tls://` link whose load fails or outlasts the bound is refused; a `nats://` link connects
 //! without the file. async-nats reconnects a connection with the options it was made with, so a
@@ -137,5 +140,5 @@
 
 mod link;
 
-pub use link::Nats;
+pub use link::{Nats, NatsAuth};
 pub use ulo_rpc::ConnectTimedOut;

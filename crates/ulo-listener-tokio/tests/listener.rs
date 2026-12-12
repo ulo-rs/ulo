@@ -1,7 +1,7 @@
 //! The tokio listener through `ulo-server-hyper`'s accept loop: a socket on port 0 adopted, a
 //! connection reported with both its addresses, a TLS connection's ALPN and SNI read off its
-//! session, and adopting outside a tokio runtime refused with the listener named rather than a
-//! panic.
+//! session, and adopting outside a tokio runtime, or on one without an I/O driver, refused with the
+//! listener named rather than a panic.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -118,4 +118,18 @@ fn adopting_outside_a_tokio_runtime_is_refused_naming_the_listener() {
     };
     let text = error.to_string();
     assert!(text.contains("tokio listener") && text.contains("no tokio runtime"), "the refusal names neither: {text}");
+}
+
+#[test]
+fn adopting_on_a_runtime_without_io_is_refused_naming_the_listener() {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime with no I/O driver");
+    let _entered = runtime.enter();
+    let listener = BoundListener::bind(&Endpoint::parse("127.0.0.1:0").expect("an address")).expect("a port");
+    let addr = listener.local_addr();
+    let Err(error) = TokioListener::adopt(listener, None) else {
+        panic!("the tokio listener adopted a socket on a runtime with no I/O driver");
+    };
+    let text = error.to_string();
+    assert!(text.contains("tokio listener") && text.contains("enable_io"), "the refusal names neither: {text}");
+    assert!(std::net::TcpStream::connect(addr).is_err(), "the refused socket at {addr} still accepts");
 }

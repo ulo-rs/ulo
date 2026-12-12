@@ -53,10 +53,10 @@ const START_PAUSE: Duration = Duration::from_secs(2);
 
 /// Starts the broker container, waiting for its ready line, and tries again after a short pause
 /// when a start fails.
-async fn started(advertised: &str) -> ContainerAsync<GenericImage> {
+async fn started(advertised: &str, auto_create: bool) -> ContainerAsync<GenericImage> {
     let mut last = String::new();
     for attempt in 1..=START_ATTEMPTS {
-        match image(advertised).start().await {
+        match image(advertised, auto_create).start().await {
             Ok(container) => return container,
             Err(error) => {
                 last = report(&error);
@@ -70,7 +70,7 @@ async fn started(advertised: &str) -> ContainerAsync<GenericImage> {
     startup_failed!("the Kafka container did not start in any of {START_ATTEMPTS} attempts; last error: {last}")
 }
 
-fn image(advertised: &str) -> testcontainers::ContainerRequest<GenericImage> {
+fn image(advertised: &str, auto_create: bool) -> testcontainers::ContainerRequest<GenericImage> {
     GenericImage::new("apache/kafka-native", "3.8.0")
         .with_exposed_port(SERVER_PORT.tcp())
         .with_exposed_port(CLIENT_PORT.tcp())
@@ -93,6 +93,7 @@ fn image(advertised: &str) -> testcontainers::ContainerRequest<GenericImage> {
         .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
         // A group's first join otherwise waits three seconds for more members.
         .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
+        .with_env_var("KAFKA_AUTO_CREATE_TOPICS_ENABLE", if auto_create { "true" } else { "false" })
 }
 
 struct KraftBroker {
@@ -112,33 +113,7 @@ impl Broker for KraftBroker {
     const PARALLEL: Option<NonZeroUsize> = NonZeroUsize::new(4);
 
     async fn start() -> Self {
-        let server = Relay::bind().await;
-        let client = Relay::bind().await;
-        let advertised = format!(
-            "SERVER://{},CLIENT://{},BROKER://localhost:9094",
-            server.local_addr().unwrap_or_else(|error| startup_failed!("the server relay has no address: {}", report(&error))),
-            client.local_addr().unwrap_or_else(|error| startup_failed!("the client relay has no address: {}", report(&error))),
-        );
-        let (container, addrs) = unshadowed("the Kafka container", || {
-            let advertised = advertised.clone();
-            async move {
-                let container = started(&advertised).await;
-                let mut addrs = Vec::new();
-                for port in [SERVER_PORT, CLIENT_PORT] {
-                    let port = container.get_host_port_ipv4(port).await
-                        .unwrap_or_else(|error| startup_failed!("the Kafka listener is not mapped: {}", report(&error)));
-                    addrs.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-                }
-                (container, addrs)
-            }
-        })
-        .await;
-        for addr in &addrs {
-            reachable(*addr, Duration::from_secs(10)).await;
-        }
-        let server = Relay::listen(server, addrs[0]);
-        let client = Relay::listen(client, addrs[1]);
-        KraftBroker { server, client, _container: container }
+        Self::start_with(true).await
     }
 
     fn link(&self) -> Kafka {
@@ -164,10 +139,44 @@ impl Broker for KraftBroker {
         Some(self.client.open().await)
     }
 
-    /// A consumer group takes its partitions a few seconds after `bind`, and a record waits for
+    /// A consumer group takes its partitions a few seconds after `listen`, and a record waits for
     /// the next fetch.
     fn budget(&self) -> Budget {
         Budget::new(Duration::from_secs(30), Duration::from_secs(3), Duration::from_secs(30))
+    }
+}
+
+impl KraftBroker {
+    /// A broker that creates a topic on the first request naming it when `auto_create`, and not
+    /// otherwise.
+    async fn start_with(auto_create: bool) -> Self {
+        let server = Relay::bind().await;
+        let client = Relay::bind().await;
+        let advertised = format!(
+            "SERVER://{},CLIENT://{},BROKER://localhost:9094",
+            server.local_addr().unwrap_or_else(|error| startup_failed!("the server relay has no address: {}", report(&error))),
+            client.local_addr().unwrap_or_else(|error| startup_failed!("the client relay has no address: {}", report(&error))),
+        );
+        let (container, addrs) = unshadowed("the Kafka container", || {
+            let advertised = advertised.clone();
+            async move {
+                let container = started(&advertised, auto_create).await;
+                let mut addrs = Vec::new();
+                for port in [SERVER_PORT, CLIENT_PORT] {
+                    let port = container.get_host_port_ipv4(port).await
+                        .unwrap_or_else(|error| startup_failed!("the Kafka listener is not mapped: {}", report(&error)));
+                    addrs.push(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+                }
+                (container, addrs)
+            }
+        })
+        .await;
+        for addr in &addrs {
+            reachable(*addr, Duration::from_secs(10)).await;
+        }
+        let server = Relay::listen(server, addrs[0]);
+        let client = Relay::listen(client, addrs[1]);
+        KraftBroker { server, client, _container: container }
     }
 }
 
@@ -558,4 +567,62 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = KraftBroker::start().await;
     tasks::cycles_leave_no_task_running(|handle| broker.link().with_handle(handle), Kafka::live_tasks, tasks::Counted::LinkAndRuntime).await;
+}
+
+/// Two clients naming one `reply_topic` each receive the reply to their own call. Each reads
+/// every partition of the topic from its connect, outside a group, and drops a reply that is not
+/// its own, where a group named as the topic would split the partitions between them and leave
+/// one client's calls unanswered. Planted break: the reply consumer's `group.id` the reply topic
+/// again, subscribed in a group.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_sharing_a_reply_topic_each_receive_their_own_replies() {
+    let broker = KraftBroker::start().await;
+    let app = App::builder(Empty).runtime(ulo_runtime_tokio::Tokio::current()).wire().expect("the app wires").connect().await.expect("the app connects");
+    let pattern = "shared.reply.pattern";
+    let mut server = broker.link().group("shared.reply");
+    server.prepare(&app.handle()).await.expect("the server's link prepares");
+    let mut inbound = server.listen(&[Pattern::from(pattern).into()]).await.expect("the server's link listens");
+    let handle = app.handle();
+    let runtime = handle.runtime().expect("the app has a runtime");
+    let links = [broker.client_link(&[]).reply_topic("shared.replies"), broker.client_link(&[]).reply_topic("shared.replies")];
+    let mut outbounds = Vec::new();
+    for link in &links {
+        outbounds.push(link.connect(runtime).await.expect("a client's link connects"));
+    }
+    for (index, outbound) in outbounds.iter_mut().enumerate() {
+        let request = Frame::req(1, pattern, CallHeaders::new(), Data::new(b"null".as_slice()));
+        (outbound.send)(Pattern::from(pattern), request, Some(ReplyTo { id: 1 })).await.expect("the request is produced");
+        let delivery = tokio::time::timeout(Duration::from_secs(60), inbound.next())
+            .await
+            .expect("the request did not reach the server within a minute")
+            .expect("the server's inbound stream ended");
+        let Frame::Req { id: local, .. } = delivery.frame else { panic!("the server received something other than the request: {:?}", delivery.frame) };
+        delivery.reply.as_ref().expect("a request carries its reply path").send(Frame::res(local, Data::new(b"2".as_slice()))).await.expect("the reply is produced");
+        let answer = tokio::time::timeout(Duration::from_secs(60), outbound.replies.next()).await.ok().flatten();
+        assert!(matches!(answer, Some(Frame::Res { id: 1, .. })), "client {index} did not receive its reply: {answer:?}");
+    }
+    let _ = app.close(Signal::new("conformance")).await;
+}
+
+/// A request to a pattern no server created, on a broker that does not create topics, fails as
+/// `NoDestination`, the miss signal, and not as a delivery timeout: the producer's
+/// `message.timeout.ms` outlasts the 30 s librdkafka holds a record for an unknown topic. The
+/// assertion is on the classification; the wait is librdkafka's, 30 s. Planted break:
+/// `DELIVERY_TIMEOUT` at 30000, which leaves the two bounds to race.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_to_a_topic_the_broker_will_not_create_fails_as_no_destination() {
+    let broker = KraftBroker::start_with(false).await;
+    let app = App::builder(Empty).runtime(ulo_runtime_tokio::Tokio::current()).wire().expect("the app wires").connect().await.expect("the app connects");
+    let client = broker.client_link(&[]);
+    let handle = app.handle();
+    let outbound = client.connect(handle.runtime().expect("the app has a runtime")).await.expect("the client's link connects");
+    let pattern = "never.created";
+    let request = Frame::req(1, pattern, CallHeaders::new(), Data::new(b"null".as_slice()));
+    let refused = tokio::time::timeout(Duration::from_secs(90), (outbound.send)(Pattern::from(pattern), request, Some(ReplyTo { id: 1 })))
+        .await
+        .expect("the request was neither delivered nor refused within 90 s")
+        .expect_err("a request to a topic the broker does not have was produced");
+    assert!(refused.is::<ulo_rpc::NoDestination>(), "the miss is not `NoDestination`: {refused}");
+    client.close().await.expect("the client's link closes");
+    let _ = app.close(Signal::new("conformance")).await;
 }

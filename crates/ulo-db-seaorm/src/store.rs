@@ -66,9 +66,7 @@ impl Store for SeaOrm {
             if let Some(n) = o.min_connections {
                 connect.min_connections(n);
             }
-            if let Some(secs) = o.acquire_timeout_secs {
-                connect.acquire_timeout(Duration::from_secs(secs));
-            }
+            connect.acquire_timeout(Duration::from_secs(o.acquire_timeout_secs.unwrap_or(DEFAULT_ACQUIRE_SECS)));
             connect.connect_lazy(true);
             Database::connect(connect).await.map_err(|error| refusal(&error, &url))
         })
@@ -101,6 +99,11 @@ impl Store for SeaOrm {
         })
     }
 }
+
+/// The wait for a pooled connection when `acquire_timeout_secs` is not set, `ulo-db-sqlx`'s default.
+/// SQLx's own is 30 s, as long as `ulo-db`'s default connect bound, which would leave one attempt
+/// against an unreachable server the whole bound and `.retries(..)` no second attempt.
+const DEFAULT_ACQUIRE_SECS: u64 = 5;
 
 /// SeaORM's SQLite connector sets 1 when the options name no maximum; the wrapped pool keeps it.
 #[cfg(feature = "sqlite")]

@@ -119,12 +119,13 @@ impl ExecOptions {
         ExecOptions { trace: Some(ctx.received()), ..self }
     }
 
-    /// A span its caller created and has not entered, for a standalone `execute` to trace: with a
-    /// `TraceSource` bound, `execute` calls `TraceSource::start` with it and the inbound context,
-    /// records the answer through `Execution::set_trace` and runs the closure inside it. Without
-    /// a source, or under `TraceMode::Off`, the span is entered and nothing else happens.
-    /// `Execution::open` reads no span: a transport traces a call through
-    /// `ulo_transport::span::call`.
+    /// A span its caller created and has not entered, to trace the execution in: with a
+    /// `TraceSource` bound, the execution calls `TraceSource::start` with it and the inbound
+    /// context as it opens, and records the answer through `Execution::set_trace`. A standalone
+    /// `execute` then runs the closure inside the span; [`Execution::open`] leaves entering it to
+    /// its caller, who keeps a clone. Without a source, or under `TraceMode::Off`, nothing is
+    /// started, and `execute` enters the span alone. A transport traces a call through
+    /// `ulo_transport::span::call`, which starts the source itself, and passes no span here.
     pub fn span(self, span: tracing::Span) -> Self {
         ExecOptions { span: Some(span), ..self }
     }
@@ -222,9 +223,15 @@ pub(crate) struct StreamEnd {
 impl Execution {
     /// Opens an execution resolving with `module`'s visibility. Refused from Draining on with
     /// `Closed`. For transports and standalone code alike. Carries the construction `module` was
-    /// read for, as [`ModuleRef::execute`] does.
-    pub fn open(module: &ModuleRef, opts: ExecOptions) -> Result<Execution, Closed> {
-        module.app.open(module.module, opts, false, module.building.clone())
+    /// read for, as [`ModuleRef::execute`] does. A span in `opts` is handed to the app's
+    /// `TraceSource`, as [`ExecOptions::span`] describes, before `open` returns.
+    pub fn open(module: &ModuleRef, mut opts: ExecOptions) -> Result<Execution, Closed> {
+        let span = opts.span.take();
+        let exec = module.app.open(module.module, opts, false, module.building.clone())?;
+        if let Some(span) = &span {
+            module.app.start_trace(&exec, span);
+        }
+        Ok(exec)
     }
 
     /// Opens a connection's cleanup during the drain: allowed in Draining, counted in the drain
@@ -232,9 +239,15 @@ impl Execution {
     /// `Server::drain`, proves a transport opens it; the phase check decides whether it may, so a
     /// token used after the drain has ended gets `Closed`. A terminal execution refused, or still
     /// uncommitted when the drain ends, counts in `Shutdown::terminal_skipped`.
-    pub fn open_terminal(token: &DrainToken, module: &ModuleRef, opts: ExecOptions) -> Result<Execution, Closed> {
+    /// A span in `opts` is handed to the `TraceSource` as [`open`](Self::open) hands it.
+    pub fn open_terminal(token: &DrainToken, module: &ModuleRef, mut opts: ExecOptions) -> Result<Execution, Closed> {
         let _ = token;
-        module.app.open(module.module, opts, true, module.building.clone())
+        let span = opts.span.take();
+        let exec = module.app.open(module.module, opts, true, module.building.clone())?;
+        if let Some(span) = &span {
+            module.app.start_trace(&exec, span);
+        }
+        Ok(exec)
     }
 
     /// Seeds an execution input, read as `Dep<T>` through the input's key by every resolver of

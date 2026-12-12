@@ -77,7 +77,9 @@ use proc_macro::TokenStream;
 ///   (one reply, encoded by the link's codec), `Bytes` (a binary reply), a hand-built
 ///   `ulo_rpc::Reply` or `ulo_rpc::Data` or another `IntoReply<Rpc>` type, or a
 ///   `Stream<Item = Result<U, E>>` with `U: Serialize` (a streamed reply). The `Result`'s `E` is any
-///   error; one that implements `Classify` keeps its kind on the wire. A stream item's `E`
+///   error; one that implements `Classify` keeps its kind on the wire. An `E` that is not an
+///   error, one that is only `Serialize`, fails to compile, reported as the `Err` type not being an
+///   error. A stream item's `E`
 ///   implements `Classify`, or is `ulo::BoxError`: an item error such as `std::io::Error` fails to
 ///   compile, reported as an unsatisfied `__ulo_into_reply` bound. A type that is both `Serialize`
 ///   and `IntoReply<Rpc>` is ambiguous and fails to compile.

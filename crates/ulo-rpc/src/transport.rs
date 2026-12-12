@@ -269,15 +269,14 @@ impl fmt::Debug for Reply {
 /// them through [`RpcCx::headers`], and the client sets them with `.header(name, value)` on a call.
 ///
 /// Names are kept as sent, in order, and a name may repeat. [`get`](Self::get) matches a name
-/// exactly, case included; the framework's own reads of `traceparent` and `tracestate` ignore
-/// case.
+/// exactly, case included; the framework's own reads of `deadline-ms`, `traceparent` and
+/// `tracestate` ignore case.
 ///
 /// `deadline-ms` is reserved: the client writes it from the call's bound, the time left in
-/// milliseconds, and refuses a call whose caller set it. The server makes it the execution's
-/// deadline, and refuses a call whose value it cannot read `BadRequest` with the reason
-/// `bad_deadline` before the handler runs. Both match the name exactly, case included: a
-/// `Deadline-Ms` header is neither refused by the client nor read by the server, and travels as an
-/// ordinary header.
+/// milliseconds, and refuses a call whose caller set it. The server makes the first value under
+/// that name the execution's deadline, and refuses a call whose value it cannot read `BadRequest`
+/// with the reason `bad_deadline` before the handler runs. Both match the name without regard to
+/// case, so `Deadline-Ms` is refused by the client and read by the server as `deadline-ms` is.
 ///
 /// The W3C Trace Context headers are reserved per call. On a call made
 /// `.within` an execution that carries a trace context, forwarded or its own, the client writes
@@ -314,6 +313,11 @@ impl CallHeaders {
         self.entries.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
     }
 
+    /// The first value under a name equal to `name` without regard to ASCII case.
+    pub(crate) fn get_ignoring_case(&self, name: &str) -> Option<&str> {
+        self.entries.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+
     /// Appends `value` under `name`, keeping any value already under it.
     pub fn insert(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.entries.push((name.into(), value.into()));
@@ -338,7 +342,7 @@ impl CallHeaders {
     /// and `Err` with the value as sent when it is not a whole number of milliseconds a `u64`
     /// holds, an empty, negative or overflowing value among them.
     pub(crate) fn deadline(&self) -> Result<Option<Duration>, &str> {
-        let Some(value) = self.get("deadline-ms") else { return Ok(None) };
+        let Some(value) = self.get_ignoring_case("deadline-ms") else { return Ok(None) };
         value.trim().parse::<u64>().map(|millis| Some(Duration::from_millis(millis))).map_err(|_| value)
     }
 }

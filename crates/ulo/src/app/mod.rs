@@ -27,7 +27,7 @@ use crate::binding::Qualifier;
 use crate::dependency::Dep;
 use crate::dependency::FromContainer;
 use crate::error::{
-    Closed, ConfigureErrors, ConnectError, FailureReason, LookupError, PreparePanicked, RuntimeMissing, ServeEnd, Shutdown,
+    Closed, ConfigureErrors, ConnectError, LookupError, PreparePanicked, RuntimeMissing, ServeEnd, Shutdown,
     ShutdownError, ShutdownFailure, StartupError,
 };
 use crate::execution::trace::{TraceMode, TraceSource};
@@ -184,6 +184,10 @@ pub(crate) struct AppConfig {
     pub(crate) runtime: Option<Arc<dyn Runtime>>,
     /// The runtime as given to `.runtime(..)`, which a later `.timer(..)` takes the spawning of.
     spawner: Option<Arc<dyn Runtime>>,
+    /// The calls that supplied `timer` and `runtime`, which a wiring report names as the source of
+    /// the `dyn Timer` and `dyn Runtime` bindings.
+    pub(crate) timer_at: Option<&'static Location<'static>>,
+    pub(crate) runtime_at: Option<&'static Location<'static>>,
     /// The graph's secrets, which the app's runtime redacts a spawned task's panic with. The app
     /// sets them once a graph exists.
     pub(crate) redactor: Redactor,
@@ -283,6 +287,7 @@ impl AppBuilder {
     /// `.runtime(r).timer(t)` and `.timer(t).runtime(r)` both spawn on `r` and time with `t`, and
     /// `Dep<dyn Runtime>` then sleeps and reads the time on `t`, so the app has one clock whatever
     /// reads it. Of several `.timer(..)` calls the last wins.
+    #[track_caller]
     pub fn timer(mut self, timer: impl Timer) -> Self {
         let timer: Arc<dyn Timer> = Arc::new(timer);
         self.config.runtime = self.config.spawner.as_ref().map(|spawner| {
@@ -290,6 +295,7 @@ impl AppBuilder {
         });
         self.config.timer = Some(timer);
         self.config.timer_explicit = true;
+        self.config.timer_at = Some(Location::caller());
         self
     }
 
@@ -306,8 +312,13 @@ impl AppBuilder {
     /// It supplies the clock only when no [`timer`](Self::timer) was given: an explicit timer
     /// keeps the clock whichever call came first, `.timer(t).runtime(r)` spawning on `r` and timing
     /// with `t`. A later `.runtime(..)` replaces the runtime and, absent a timer, its clock.
+    #[track_caller]
     pub fn runtime(mut self, runtime: impl Runtime) -> Self {
         let runtime: Arc<dyn Runtime> = Arc::new(runtime);
+        self.config.runtime_at = Some(Location::caller());
+        if !self.config.timer_explicit {
+            self.config.timer_at = Some(Location::caller());
+        }
         let clock = match (self.config.timer_explicit, &self.config.timer) {
             (true, Some(timer)) => Arc::clone(timer),
             _ => Arc::clone(&runtime) as Arc<dyn Timer>,
@@ -410,6 +421,8 @@ impl AppBuilder {
         let env = wire::WireEnv {
             timer: self.config.timer.clone(),
             runtime: self.config.runtime.clone(),
+            timer_at: self.config.timer_at,
+            runtime_at: self.config.runtime_at,
             knobs_set: self.config.knobs_set(),
             zero_defaults: self.config.zero_defaults(),
         };
@@ -441,18 +454,22 @@ impl App<Wired> {
     /// constructions, checks or hooks run at once.
     ///
     /// Then, under `TraceMode::On`, resolves the `dyn TraceSource` the root module sees, if one is
-    /// bound, for [`AppHandle::trace_source`] to answer. A source that cannot be read, one two
-    /// exports answer or one bound per execution, fails the connect as `ConnectError::Construct`
-    /// naming it.
+    /// bound, for [`AppHandle::trace_source`] to answer. A source that two exports answer or that
+    /// is bound per execution fails the connect as `ConnectError::TraceSource`, and one whose
+    /// construction fails as `ConnectError::Construct` naming it.
     ///
     /// Each construction, check and hook runs under its [`Bound`](crate::Bound) with panics caught.
-    /// Dropping the returned future stops the walk at its current await and runs no destroy hook.
+    /// Dropping the returned future drops the app: the walk stops at its current await and no
+    /// destroy hook runs. A [`ModuleRef`] or handle a constructor kept then
+    /// answers `LookupError::Closed` and opens no execution, and the singletons built so far drop
+    /// with the last of them.
     ///
     /// # Errors
     ///
     /// `StartupError::Connect`, its `error` the first failure: `ConnectError::Construct` for a
     /// constructor that failed, panicked or overran, `ConnectError::Readiness` for a readiness
-    /// check out of attempts, and `ConnectError::Hook` for an init or bootstrap hook.
+    /// check out of attempts, `ConnectError::Hook` for an init or bootstrap hook, and
+    /// `ConnectError::TraceSource` for a trace source the root module cannot read.
     ///
     /// A failure runs the `OnModuleDestroy` hooks of every binding and module that had initialized,
     /// in reverse startup order, each under its bound and all under `shutdown_timeout`; a hook that
@@ -492,16 +509,14 @@ impl App<Wired> {
 
 /// A `dyn TraceSource` lookup at `connect` that answered neither a source nor `NotFound`.
 fn trace_source_failure(graph: &crate::graph::Graph, error: LookupError) -> ConnectError {
-    let key = Key::of::<dyn TraceSource, ()>().name(BindingKind::Single);
     let module = graph.module(graph.root).name.clone();
-    let reason = match error {
-        LookupError::Construct { reason, .. } => *reason,
-        other => {
-            let text = other.to_string();
-            FailureReason::Errored(Redacted::from_parts(Box::new(other), text))
+    match error {
+        LookupError::Construct { reason, .. } => {
+            let key = Key::of::<dyn TraceSource, ()>().name(BindingKind::Single);
+            ConnectError::Construct { key, module, reason: *reason }
         }
-    };
-    ConnectError::Construct { key, module, reason }
+        error => ConnectError::TraceSource { module, error },
+    }
 }
 
 impl App<Connected> {
@@ -526,29 +541,39 @@ impl App<Connected> {
     ///    controller and its transport, unless [`AppBuilder::unserved`] names that transport: a
     ///    controller of a transport the app binds no server for, and a WebSocket gateway declared
     ///    `port = own` with no standalone WebSocket server queued.
-    /// 2. `bind` on each server in order. When one fails, those already bound are closed before
-    ///    the error returns, so a refused app holds no sockets. Those `close` calls run one after
-    ///    another with no bound and no panic catch, and an error one returns is not reported: a
-    ///    `close` that never ends keeps `listen` from returning. A `bind` that panics is not
-    ///    caught either: the panic leaves `listen`, and the servers already bound drop without
-    ///    their `close`.
+    /// 2. `bind` on each server in order, as `StartupError::Bind`. A `bind` that panics is caught
+    ///    and reported as that server's failure, its `source` the panic's message, which
+    ///    [`is_panic`](crate::is_panic) recognises. When one fails, those already bound are closed
+    ///    before the error returns, so a refused app holds no sockets: every `close` at once, each
+    ///    bounded and its panic caught as at the shutdown's close step, and each one that fails,
+    ///    panics or exceeds its bound recorded in `Bind`'s `teardown`.
     ///
     /// Refuses an app that binds a transport with no `Runtime` before either step, one given
-    /// `.timer(..)` alone included: `StartupError::Bind` carrying `RuntimeMissing` in its `source`.
+    /// `.timer(..)` alone included: `StartupError::Bind` carrying `RuntimeMissing` in its `source`,
+    /// naming every queued server's transport.
     ///
-    /// A failed `listen` consumes the app without running its shutdown: no destroy or shutdown
-    /// hook runs, and a `close` on a handle taken earlier answers
-    /// [`ShutdownFailure::Dropped`] and runs none either. The singletons drop with the app's
-    /// shared state, at its last handle's drop.
+    /// A failed `listen` then undoes `connect`: the `OnModuleDestroy` hooks run for every binding
+    /// and module that had initialized, the lazily loaded ones first, in the order the shutdown's
+    /// destroy step runs them, each under its bound and all under a `shutdown_timeout` cap that
+    /// starts as the clean-up does. What they record is in `Bind`'s `teardown` or in
+    /// [`ConfigureErrors::teardown`](crate::ConfigureErrors::teardown). No before-shutdown or
+    /// on-shutdown hook runs, the app never having served. The clean-up is the app's one shutdown: a
+    /// `close` on a handle taken earlier that arrives during it waits for it and runs no hook again,
+    /// and one arriving once `listen` has returned answers [`ShutdownFailure::Dropped`]. The
+    /// singletons drop with the app's shared state, at its last handle's drop. Dropping the returned
+    /// future drops the app and stops the clean-up at its current await: a `close` already called
+    /// on a handle resumes the shutdown, and without one the hooks not yet run never run.
     pub async fn listen(mut self) -> Result<App<Bound>, StartupError> {
         let mut queued = std::mem::take(&mut self.servers);
         if self.shared.config.runtime.is_none()
             && let Some(server) = queued.first()
         {
             let transport = server.transport_name();
-            let refusal = RuntimeMissing { transport };
+            let refusal = RuntimeMissing::of(transport, queued.iter().map(|server| server.transport_name()));
             let text = refusal.to_string();
-            return Err(StartupError::Bind { transport, source: Redacted::from_parts(Box::new(refusal), text) });
+            drop(queued);
+            let teardown = shutdown::listen_failed(&self.shared, &[]).await;
+            return Err(StartupError::Bind { transport, source: Redacted::from_parts(Box::new(refusal), text), teardown });
         }
         let handle = self.handle();
 
@@ -570,18 +595,29 @@ impl App<Connected> {
             }
         }
         if !refused.is_empty() {
-            return Err(StartupError::Configure(ConfigureErrors::collect(refused, &self.shared.graph().secrets)));
+            let report = ConfigureErrors::collect(refused, &self.shared.graph().secrets);
+            // The servers drop first: a transport lets go of what its `prepare` took at its drop.
+            drop(queued);
+            let teardown = shutdown::listen_failed(&self.shared, &[]).await;
+            return Err(StartupError::Configure(report.with_teardown(teardown)));
         }
 
         let mut bound: Vec<Arc<dyn ErasedServer>> = Vec::with_capacity(queued.len());
-        for mut server in queued {
+        let mut queued = queued.into_iter();
+        while let Some(mut server) = queued.next() {
             let transport = server.transport_name();
-            if let Err(error) = server.bind(&handle).await {
-                let source = redact(&self.shared.graph().secrets, error);
-                for done in &bound {
-                    let _ = done.close().await;
-                }
-                return Err(StartupError::Bind { transport, source });
+            let failed = match CatchUnwind::new(async { server.bind(&handle).await }).await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(redact(&self.shared.graph().secrets, error)),
+                Err(payload) => Some(redact_panic(&self.shared.graph().secrets, payload)),
+            };
+            if let Some(source) = failed {
+                // The failed server and those not yet bound drop before the clean-up, as after a
+                // refused `prepare`; a server's `bind` is all-or-nothing for its own listeners.
+                drop(server);
+                drop(queued);
+                let teardown = shutdown::listen_failed(&self.shared, &bound).await;
+                return Err(StartupError::Bind { transport, source, teardown });
             }
             bound.push(Arc::from(server));
         }

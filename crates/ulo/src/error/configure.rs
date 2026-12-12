@@ -7,6 +7,7 @@ use std::error::Error;
 use std::fmt;
 use std::panic::Location;
 
+use crate::error::{ShutdownFailure, write_teardown};
 use crate::redact::{Redacted, SecretRegistry, redact, redact_as};
 use crate::timer::BoxError;
 use crate::type_name::TypeName;
@@ -28,6 +29,7 @@ use crate::type_name::TypeName;
 /// report's names when the report is built, before it is redacted.
 pub struct ConfigureErrors {
     errors: Vec<ConfigureError>,
+    teardown: Vec<ShutdownFailure>,
 }
 
 const _: () = assert!(size_of::<ConfigureErrors>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -69,7 +71,12 @@ impl ConfigureErrors {
                 ConfigureError { transport, source, transport_full: full.contains(&transport) }
             })
             .collect();
-        ConfigureErrors { errors }
+        ConfigureErrors { errors, teardown: Vec::new() }
+    }
+
+    /// The report with `teardown`, what the clean-up of the failed `listen()` recorded.
+    pub(crate) fn with_teardown(self, teardown: Vec<ShutdownFailure>) -> Self {
+        ConfigureErrors { teardown, ..self }
     }
 
     /// The entries, in the order the report prints them.
@@ -85,6 +92,14 @@ impl ConfigureErrors {
     /// Whether the report has no entry; one `listen()` answers always has one.
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
+    }
+
+    /// Each failure the `OnModuleDestroy` hooks run after the refusal recorded, in the order they
+    /// ran: a `ShutdownFailure::Hook` that panicked, timed out, was skipped once
+    /// `shutdown_timeout` expired, or, for a closure hook, failed to read a parameter. Empty when
+    /// none failed. `Display` writes them after the entries.
+    pub fn teardown(&self) -> &[ShutdownFailure] {
+        &self.teardown
     }
 }
 
@@ -105,7 +120,10 @@ impl fmt::Display for ConfigureErrors {
         for error in &self.errors {
             write!(f, "\n\n  × {error}")?;
         }
-        Ok(())
+        if !self.teardown.is_empty() {
+            f.write_str("\n")?;
+        }
+        write_teardown(f, "the destroy hooks run for what had started", &self.teardown)
     }
 }
 

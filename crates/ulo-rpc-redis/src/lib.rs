@@ -13,8 +13,8 @@
 //!
 //! - `tls`: `rediss://` URLs, through rustls with the webpki roots. Off by default; without it,
 //!   and with no other crate in the build turning on the `redis` crate's TLS support
-//!   (`ulo-ws-redis` does), a `rediss://` URL is refused where the link parses it, in a server's
-//!   `prepare` and at each of a client's connects, which fails the call `Unavailable`.
+//!   (`ulo-ws-redis` does), a `rediss://` URL is refused where the link is taken: in a server's
+//!   `prepare`, and by `RpcClient::new` as `UnusableLink`.
 //! - `integration` and `conformance-probe` build the crate's own tests and are not for
 //!   applications.
 //!
@@ -49,7 +49,9 @@
 //! # Reconnecting
 //!
 //! A server's Pub/Sub connection that drops is reconnected, an attempt every 500 ms until one
-//! succeeds, and its channels subscribed again; what was published meanwhile is lost. Its
+//! succeeds, each attempt ending at [`connect_within`](Redis::connect_within) when Redis accepts
+//! the connection and does not answer, and its channels subscribed again; what was published
+//! meanwhile is lost. Its
 //! publisher connection is the redis crate's `ConnectionManager`, which reconnects after a lost
 //! connection. A client's reply channel is never subscribed again: when the client's Pub/Sub
 //! connection drops, every call waiting on it fails `Unavailable`, and the next call connects

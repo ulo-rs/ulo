@@ -144,7 +144,9 @@ fn rpc_paths() -> Paths {
 }
 
 /// A pattern is a subject, channel, queue or topic name: non-empty, without whitespace or control
-/// characters, which no broker accepts in one.
+/// characters, which no broker accepts in one. `ulo-rpc`'s `server.rs` holds a copy, which refuses
+/// the same patterns with the same words for a controller mounted by hand; a proc-macro crate
+/// exports no function for it to call.
 fn check_pattern(pattern: &str) -> Result<(), &'static str> {
     if pattern.is_empty() {
         return Err("a pattern is not empty");

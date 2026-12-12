@@ -874,8 +874,8 @@ fn inward(frame: Frame, peer: SocketAddr, ids: &Mutex<Ids>, next: &AtomicU64) ->
         return Inward::Refuse(frame);
     }
     let mapped = match frame {
-        Frame::Req { id, pattern, headers, data, .. } => Some(Frame::req(ids.open(peer, id, next), pattern, headers, data)),
-        Frame::Open { id, pattern, headers, .. } => Some(Frame::open(ids.open(peer, id, next), pattern, headers)),
+        Frame::Req { id, pattern, headers, data, .. } => ids.open(peer, id, next).map(|server| Frame::req(server, pattern, headers, data)),
+        Frame::Open { id, pattern, headers, .. } => ids.open(peer, id, next).map(|server| Frame::open(server, pattern, headers)),
         Frame::Evt { pattern, headers, data, .. } => Some(Frame::evt(pattern, headers, data)),
         Frame::In { id, data, .. } => ids.server(peer, id).map(|id| Frame::input(id, data)),
         Frame::InEnd { id, .. } => ids.server(peer, id).map(Frame::in_end),
@@ -927,14 +927,18 @@ impl Ids {
         self.state.held.send_replace(self.by_server.len());
     }
 
-    fn open(&mut self, peer: SocketAddr, caller: u64, next: &AtomicU64) -> u64 {
-        let server = next.fetch_add(1, Ordering::Relaxed);
-        if let Some(stale) = self.by_caller.insert((peer, caller), server) {
-            self.by_server.remove(&stale);
+    /// Opens the sender's call `caller` under a new id of the server's; `None` while the sender
+    /// has a call in flight under that id, so a request the network duplicated is dropped and the
+    /// first call keeps its mapping, its handler running once and its reply reaching the sender.
+    fn open(&mut self, peer: SocketAddr, caller: u64, next: &AtomicU64) -> Option<u64> {
+        if self.by_caller.contains_key(&(peer, caller)) {
+            return None;
         }
+        let server = next.fetch_add(1, Ordering::Relaxed);
+        self.by_caller.insert((peer, caller), server);
         self.by_server.insert(server, Caller::Live(peer, caller));
         self.counted();
-        server
+        Some(server)
     }
 
     fn server(&self, peer: SocketAddr, caller: u64) -> Option<u64> {
@@ -1273,7 +1277,7 @@ mod tests {
         for round in 0..100_000 {
             let (writes, mut queued) = ordered::channel(WRITE_QUEUE);
             let ids = Mutex::new(Ids::new(Arc::clone(&state)));
-            let server = lock(&ids).open(peer, 7, &state.next_id);
+            let server = lock(&ids).open(peer, 7, &state.next_id).expect("call 7 opens");
             let start = std::sync::Barrier::new(2);
             let taken = |queued: &mut ordered::Receiver<Datagram>| {
                 let mut frames = Vec::new();
@@ -1367,6 +1371,32 @@ mod tests {
             }
         }
         assert!(opened_first > 0 && refused > 0, "one order never ran: {opened_first} opened first, {refused} refused");
+    }
+
+    /// A request the network duplicated, arriving while the first is in flight, is dropped: the
+    /// first keeps its mapping, so the server runs its handler once and its reply reaches the
+    /// sender under the sender's id. Once that reply ends the call, the id opens a new call.
+    /// Planted break: `open` replacing the first mapping, which delivers the duplicate as a second
+    /// call and refuses the first call's reply.
+    #[test]
+    fn a_duplicated_request_is_dropped_while_the_first_is_in_flight() {
+        let state = Udp::new("127.0.0.1:0").state;
+        let peer: SocketAddr = (Ipv4Addr::LOCALHOST, 9).into();
+        let (writes, mut queued) = ordered::channel(WRITE_QUEUE);
+        let ids = Mutex::new(Ids::new(Arc::clone(&state)));
+        let first = match inward(request(7), peer, &ids, &state.next_id) {
+            Inward::Deliver(Frame::Req { id, .. }) => id,
+            other => panic!("the first request was {other:?}"),
+        };
+        let duplicate = inward(request(7), peer, &ids, &state.next_id);
+        assert!(matches!(duplicate, Inward::Discard), "the duplicate while the first is in flight was {duplicate:?}");
+        let reply = queue_reply(&writes, peer, Codec::Json, &ids, Frame::res(first, ulo_rpc::Data::new(Bytes::from_static(b"1"))));
+        assert!(reply.is_ok(), "the first call's reply was refused: {:?}", reply.err());
+        let sent = queued.recv().now_or_never().flatten().expect("the reply is queued");
+        let frame = Codec::Json.decode_frame(&sent.bytes).expect("the reply decodes");
+        assert!(matches!(frame, Frame::Res { id: 7, .. }), "the reply under the sender's id: {frame:?}");
+        let again = inward(request(7), peer, &ids, &state.next_id);
+        assert!(matches!(again, Inward::Deliver(Frame::Req { .. })), "the id once its call ended was {again:?}");
     }
 
     /// After the sweep a streamed request is refused as a request is, under the sender's id and

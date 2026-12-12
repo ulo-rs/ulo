@@ -64,8 +64,9 @@
 //! - A server routes by the exact topic. A handler pattern holding an MQTT wildcard, `+` or `#`,
 //!   subscribes to every topic it matches, and a request on any topic other than the pattern as
 //!   written is answered `Unavailable` with `reason: "pattern_unhandled"` unless a global error
-//!   handler claims it. A client call on a pattern holding `+` or `#` is refused by rumqttc before
-//!   it is published and fails `Unavailable`, the link "could not queue a publish".
+//!   handler claims it. A client call, event or stream on a pattern holding `+` or `#` is refused
+//!   before it is published, as `NameInvalid`, which `RpcClient` answers `BadRequest` with
+//!   `reason: "name_invalid"`.
 //!
 //! # Reconnects
 //!
@@ -77,7 +78,7 @@
 //!   no one.
 //! - A client fails every call waiting on the lost connection `Unavailable`. The next call opens a
 //!   new connection, under a new client id.
-//! - The first connection is not retried: a server's `bind` fails when the broker refuses or
+//! - The first connection is not retried: a server's `listen` fails when the broker refuses or
 //!   cannot be reached, and a client's call fails `Unavailable`. A connection that is accepted and
 //!   never answered is bounded by [`Mqtt::connect_within`], 30 s unset, and fails with
 //!   [`ConnectTimedOut`].
@@ -86,8 +87,8 @@
 //!
 //! - MQTT 5.
 //! - Shared subscriptions, for a server with any pattern reaching one instance. A CONNACK
-//!   announcing Shared Subscription Available as 0 fails such a server's `bind` before it
-//!   subscribes; one whose patterns are all events declared `every_instance` binds. The refusal
+//!   announcing Shared Subscription Available as 0 fails such a server's `listen` before it
+//!   subscribes; one whose patterns are all events declared `every_instance` listens. The refusal
 //!   has run against a scripted broker alone: Mosquitto 2.0.18 supports shared subscriptions.
 //! - A server's connection subscribes to `$share/<group>/<pattern>` or `<pattern>` per handler
 //!   and to `ulo/rpc/control`, and publishes to the callers' reply topics. A client's connection
@@ -107,7 +108,7 @@
 //! `mqtts://` selects TLS and trusts the platform's root certificates, read once per link on its
 //! runtime's blocking pool, a server's in `prepare` and a client's at its first connect, and kept
 //! for every connection after. A store that cannot be read or holds no root is a misconfiguration
-//! no retry mends: it fails a server's `bind`, and each client call `Internal` with
+//! no retry mends: it fails a server's `listen`, and each client call `Internal` with
 //! `reason: "misconfigured_link"`. The crypto provider is the one the process installed, or
 //! `aws-lc-rs` where none is.
 //!

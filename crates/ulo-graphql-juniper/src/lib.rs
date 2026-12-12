@@ -115,10 +115,14 @@ use std::sync::Arc;
 use futures::channel::mpsc;
 use futures::stream::{self, BoxStream as BorrowedStream};
 use futures::{SinkExt, StreamExt, future};
+use juniper::executor::get_operation;
 use juniper::http::{GraphQLRequest, GraphQLResponse};
+use juniper::parser::parse_document_source;
+use juniper::validation::rules::disable_introspection;
+use juniper::validation::{MultiVisitorNil, ValidatorContext, validate_input_values, visit, visit_all_rules};
 use juniper::{
-    DefaultScalarValue, ExecutionError, GraphQLError, GraphQLSubscriptionType, GraphQLTypeAsync, InputValue, RootNode,
-    Value as JuniperValue,
+    DefaultScalarValue, ExecutionError, GraphQLError, GraphQLSubscriptionType, GraphQLTypeAsync, InputValue, OperationType, RootNode,
+    RuleError, Value as JuniperValue,
 };
 use serde_json::{Map, Value};
 use ulo::scope::Auto;
@@ -138,16 +142,19 @@ type SchemaMarker<Q, M, Sub> = PhantomData<fn() -> (Q, M, Sub)>;
 /// read at each call, not checked when the application wires: a context that is not bound, or
 /// whose construction fails, fails each call with
 /// [`Outcome::Failed`](ulo_graphql::Outcome::Failed), a 500 over HTTP, and an `error` log line.
-/// The context is resolved before the variables are read and the document is parsed, so a
-/// request that would be a request error, one that does not parse among them, also answers
-/// `Failed` then.
+/// The request is read, parsed and validated, and its variables coerced, before the context is
+/// resolved, so a request that is a request error answers as one whatever the context; only a
+/// request that would have executed answers `Failed`. The document is parsed a second time when
+/// the request executes.
 ///
 /// A variable that does not coerce and a document that does not validate are both reported as
-/// [`RequestFault::Validation`], juniper reporting them alike. Variables that are not a GraphQL
-/// value at all are [`RequestFault::Coercion`]. The playground is juniper's GraphiQL page.
+/// [`RequestFault::Validation`], juniper reporting them alike, and so is a mutation or subscription
+/// beside `EmptyMutation` or `EmptySubscription`, which juniper's own validation passes. Variables
+/// that are not a GraphQL value at all are [`RequestFault::Coercion`]. The playground is juniper's
+/// GraphiQL page.
 ///
-/// A subscription answers one response per event of its root field; a query or mutation sent to
-/// `subscribe` answers one response.
+/// A subscription answers one response per event of its root field, and sent to `execute` it is
+/// [`RequestFault::Operation`]; a query or mutation sent to `subscribe` answers one response.
 pub struct Juniper<Q, M, Sub> {
     pub(crate) _schema: SchemaMarker<Q, M, Sub>,
     /// The `Arc<RootNode<'static, Q, M, Sub>>`, erased: a field naming `RootNode<'static, Q, M, Sub>`
@@ -193,12 +200,15 @@ where
         let module = self.module.clone();
         Box::pin(async move {
             let Some(root) = root else { return unbuilt() };
-            let context = match context::<Q::Context>(&module, &exec).await {
-                Ok(context) => context,
-                Err(response) => return *response,
-            };
             let request = match request_of(req) {
                 Ok(request) => request,
+                Err(response) => return *response,
+            };
+            if let Err(response) = precheck(&request, &root, Lane::Execute) {
+                return *response;
+            }
+            let context = match context::<Q::Context>(&module, &exec).await {
+                Ok(context) => context,
                 Err(response) => return *response,
             };
             execute(&request, &root, &context).await
@@ -303,15 +313,19 @@ async fn drive<Q, M, Sub>(
         let _ = sender.send(unbuilt()).await;
         return;
     };
-    let context = match context::<Q::Context>(&module, &exec).await {
-        Ok(context) => context,
+    let request = match request_of(req) {
+        Ok(request) => request,
         Err(response) => {
             let _ = sender.send(*response).await;
             return;
         }
     };
-    let request = match request_of(req) {
-        Ok(request) => request,
+    if let Err(response) = precheck(&request, &root, Lane::Subscribe) {
+        let _ = sender.send(*response).await;
+        return;
+    }
+    let context = match context::<Q::Context>(&module, &exec).await {
+        Ok(context) => context,
         Err(response) => {
             let _ = sender.send(*response).await;
             return;
@@ -378,6 +392,66 @@ fn request_of(req: GqlRequest) -> Result<GraphQLRequest<DefaultScalarValue>, Box
         None => None,
     };
     Ok(GraphQLRequest::new(req.query, req.operation_name, variables))
+}
+
+/// Which engine call a request arrived through, which decides what [`precheck`] refuses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// `Engine::execute`, which `juniper::execute` serves and which refuses a subscription.
+    Execute,
+    /// `Engine::subscribe`, which runs a query or a mutation through `Engine::execute`'s path.
+    Subscribe,
+}
+
+/// The checks `juniper::execute` and `juniper::resolve_into_stream` make before they touch the
+/// context, run first and alone: the document parses and validates against the schema, selects one
+/// operation, and the variables coerce. A request failing any of them is answered with its own
+/// request fault, so a context that cannot be built answers `Failed` only for a request that would
+/// have executed. The same document is parsed again when the request then executes.
+///
+/// Two refusals juniper makes only once it holds the context are made here too. On
+/// [`Lane::Execute`] a subscription is refused as `juniper::execute` refuses it, an `Operation`
+/// fault. And an operation whose root type the schema lacks, a mutation beside `EmptyMutation` or a
+/// subscription beside `EmptySubscription`, is refused as a `Validation` fault: juniper's
+/// validation lets it through and its executor then panics looking the root type up.
+fn precheck<Q, M, Sub>(request: &GraphQLRequest<DefaultScalarValue>, root: &Root<Q, M, Sub>, lane: Lane) -> Result<(), Box<GqlResponse>>
+where
+    Q: GraphQLTypeAsync<DefaultScalarValue> + Send + Sync + 'static,
+    Q::TypeInfo: Send + Sync,
+    Q::Context: Send + Sync + 'static,
+    M: GraphQLTypeAsync<DefaultScalarValue, Context = Q::Context> + Send + Sync + 'static,
+    M::TypeInfo: Send + Sync,
+    Sub: GraphQLSubscriptionType<DefaultScalarValue, Context = Q::Context> + Send + Sync + 'static,
+    Sub::TypeInfo: Send + Sync,
+{
+    let refuse = |error| Box::new(response_of(Err::<(JuniperValue<DefaultScalarValue>, Vec<ExecutionError<DefaultScalarValue>>), _>(error)));
+    let document = parse_document_source(&request.query, &root.schema).map_err(|error| refuse(GraphQLError::from(error)))?;
+    {
+        let mut rules = ValidatorContext::new(&root.schema, &document);
+        visit_all_rules(&mut rules, &document);
+        if root.introspection_disabled {
+            visit(&mut MultiVisitorNil.with(disable_introspection::factory()), &mut rules, &document);
+        }
+        let errors = rules.into_errors();
+        if !errors.is_empty() {
+            return Err(refuse(GraphQLError::ValidationError(errors)));
+        }
+    }
+    let operation = get_operation(&document, request.operation_name.as_deref()).map_err(refuse)?;
+    let kind = operation.item.operation_type;
+    if lane == Lane::Execute && kind == OperationType::Subscription {
+        return Err(refuse(GraphQLError::IsSubscription));
+    }
+    let unsupported = match kind {
+        OperationType::Query => None,
+        OperationType::Mutation => root.schema.concrete_mutation_type().is_none().then_some("Schema is not configured for mutations."),
+        OperationType::Subscription => root.schema.concrete_subscription_type().is_none().then_some("Schema is not configured for subscriptions."),
+    };
+    if let Some(message) = unsupported {
+        return Err(refuse(GraphQLError::ValidationError(vec![RuleError::new(message, &[operation.span.start])])));
+    }
+    let errors = validate_input_values(&request.variables(), operation, &root.schema);
+    if errors.is_empty() { Ok(()) } else { Err(refuse(GraphQLError::ValidationError(errors))) }
 }
 
 /// `request` executed through `juniper::execute`, whose `GraphQLError` names the fault that

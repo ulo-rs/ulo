@@ -68,10 +68,11 @@ pub async fn before_head<H: Host>(mode: Mode) {
 
 /// An HTTP/2 client resetting its stream with `CANCEL` while `GET /held` waits, the connection
 /// left open: on a host declaring `pending_reset` the call is dropped with the execution
-/// cancelled `Disconnected`.
+/// cancelled `Disconnected`. On a host serving no HTTP/2 without TLS it fails before any request,
+/// naming `reset_before_head` to declare not applicable.
 pub async fn reset_before_head<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
-    let send = h2_connect(&host).await;
+    let send = h2_connect(&host, "reset_before_head").await;
     let mut send = within(host.timer(), PATIENCE, send.ready())
         .await
         .expect("the connection is ready within the patience")

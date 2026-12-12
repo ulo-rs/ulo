@@ -212,8 +212,10 @@ impl fmt::Display for ZeroBytes {
 impl Error for ZeroBytes {}
 
 /// A link a client cannot use, refused before any call: its [`Link::usable`] failed, a tokio-based
-/// link built outside a runtime and given none, or a TCP link given a host name. [`RpcClient::new`]
-/// answers it, and `RpcClientModule`'s init hook fails the app's `connect` with it.
+/// link built outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not
+/// parse, or a TCP endpoint that is neither an IP address and port nor a host name and port.
+/// [`RpcClient::new`] answers it, and `RpcClientModule`'s init hook fails the app's `connect` with
+/// it.
 #[derive(Debug)]
 pub struct UnusableLink {
     site: &'static str,
@@ -430,8 +432,9 @@ impl RpcClient {
     ///
     /// A link that can never connect is refused here as [`UnusableLink`], where the mistake is
     /// made, rather than failing each call `Unavailable`: [`Link::usable`] decides, a tokio-based
-    /// link built outside a runtime and given none, or a TCP link given a host name, since it takes
-    /// IP addresses only. Nothing else about the link is checked before its first call.
+    /// link built outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not
+    /// parse, or a TCP endpoint that is neither an IP address and port nor a host name and port.
+    /// Nothing else about the link is checked before its first call.
     ///
     /// The client owns the link. Once its last clone and the last call it made are dropped, it
     /// releases its connection and spawns the link's `close` on `runtime`. A runtime that drops
@@ -813,8 +816,8 @@ impl Spec {
     /// Refuses a call whose caller set a header the client writes itself, `BadRequest` with the
     /// reason `"reserved_header"`:
     ///
-    /// - `deadline-ms`, readable or not: the client writes that header from the call's bound, so a
-    ///   caller's value either contradicts the bound or, where the call has none, sets one the
+    /// - `deadline-ms`, readable or not: the client writes that header from the call's bound, so
+    ///   a caller's value either contradicts the bound or, where the call has none, sets one the
     ///   client does not enforce. The first such value is quoted as the server's `bad_deadline`
     ///   quotes one; `instead` says what to write in its place.
     /// - `traceparent`, exactly on a call made `.within` an execution that carries a trace
@@ -825,10 +828,11 @@ impl Spec {
     ///   `Originated` context the caller's entries are merged instead, when the frame is written.
     ///
     /// A call with no `.within`, or within an execution carrying no context, a `TraceMode::Off`
-    /// app's among them, keeps both as ordinary headers. The trace headers' names are matched
-    /// without regard to case, as W3C Trace Context matches them.
+    /// app's among them, keeps both as ordinary headers. Every reserved name is matched without
+    /// regard to case, as W3C Trace Context matches the trace headers', and as the server reads
+    /// `deadline-ms`.
     fn reserved(&self, instead: &str) -> Result<(), RpcError> {
-        if let Some(value) = self.headers.get(DEADLINE_MS) {
+        if let Some(value) = self.headers.get_ignoring_case(DEADLINE_MS) {
             let message = format!(
                 "the call set `{DEADLINE_MS}` to {} with `.header`, and the client reserves that header, writing it from the call's bound; {instead}",
                 quote(value)
@@ -1734,7 +1738,7 @@ impl<Res> Stream for RpcStream<Res> {
 /// | Condition | Kind | Reason |
 /// | --- | --- | --- |
 /// | the call's timeout, deadline or idle timeout passed | `Timeout` | |
-/// | a lost connection, a broker refusal, a link that could not connect, a cancelled calling execution, a server draining | `Unavailable` | |
+/// | a lost connection, a broker refusal, a link that could not connect, a cancelled calling execution, a server draining, a server whose link stopped delivering | `Unavailable` | |
 /// | a server over its in-flight limit, with a `RetryAfter` detail | `Unavailable` | |
 /// | a link that did not connect within its `connect_within` | `Unavailable` | `connect_timed_out` |
 /// | the client's runtime shut down while timing the call, or refused the link's connect | `Unavailable` | `runtime_shut_down` |
@@ -1742,7 +1746,7 @@ impl<Res> Stream for RpcStream<Res> {
 /// | a pattern no server listens on, where the link reports it | `Unavailable` | `no_destination` |
 /// | a pattern the server has no handler for | `Unavailable` | `pattern_unhandled` |
 /// | more reply items or bytes held unread than `max_queued_items` or `max_queued_bytes`, or the same on the server for a streamed request | `Unavailable` | `overflow` |
-/// | a request frame over the link's limit, or one item over `max_queued_bytes` on its own, on either side | `BadRequest` | `payload_too_large` |
+/// | a request frame over the link's limit, or one item over `max_queued_bytes` on its own, on either side; a reply frame over the TCP client's `max_frame` | `BadRequest` | `payload_too_large` |
 /// | a pattern or header name over the link's length limit, a RabbitMQ event pattern over 241 bytes among them | `BadRequest` | `name_too_long` |
 /// | a pattern holding characters the link cannot carry, a Kafka pattern holding `/` among them | `BadRequest` | `name_invalid` |
 /// | a binary payload or reply type on a JSON link | `BadRequest` | `binary_unsupported` |
@@ -2654,8 +2658,9 @@ mod tests {
     /// A `deadline-ms` the caller sets with `.header` is refused when the call is awaited,
     /// before it connects, readable or not, on every call shape: a request on a client whose
     /// timeout the client stamps, one on a client with none, one with its own timeout, a streamed
-    /// request, a stream with and without a deadline, a duplex call and an event. The link has
-    /// made no connect and sent nothing an hour later.
+    /// request, a stream with and without a deadline, a duplex call and an event, and under any
+    /// case of the header's name. The link has made no connect and sent nothing an hour later.
+    /// Planted break: the exact-case lookup, which lets `Deadline-Ms` through.
     #[tokio::test(start_paused = true)]
     async fn a_caller_s_deadline_ms_is_refused_before_the_call_connects() {
         let runtime = || -> Arc<dyn Runtime> { Arc::new(ulo_runtime_tokio::Tokio::current()) };
@@ -2663,19 +2668,19 @@ mod tests {
         let stamping = RpcClient::of_module(Arc::new(link.clone()), Bound::Default, Bound::Default, runtime());
         let unbounded = RpcClient::of_module(Arc::new(link.clone()), Bound::Unbounded, Bound::Default, runtime());
         let items = || futures_util::stream::iter([1u32]);
-        for value in CALLER_DEADLINES {
+        for (name, value) in ["deadline-ms", "Deadline-Ms", "DEADLINE-MS"].into_iter().flat_map(|name| CALLER_DEADLINES.map(|value| (name, value))) {
             let calls: [(&str, BoxFuture<'static, Result<(), RpcError>>); 8] = [
-                ("a request on a client stamping its timeout", stamping.request::<_, u32>("refusing.request", &()).header("deadline-ms", value).into_future().map(|r| r.map(drop)).boxed()),
-                ("a request on a client with no timeout", unbounded.request::<_, u32>("refusing.request", &()).header("deadline-ms", value).into_future().map(|r| r.map(drop)).boxed()),
-                ("a request with its own timeout", stamping.request::<_, u32>("refusing.request", &()).header("deadline-ms", value).timeout(Duration::from_secs(1)).into_future().map(|r| r.map(drop)).boxed()),
-                ("a streamed request", stamping.send_stream::<_, u32>("refusing.request", items()).header("deadline-ms", value).into_future().map(|r| r.map(drop)).boxed()),
-                ("a stream with no deadline", stamping.stream::<_, u32>("refusing.stream", &()).header("deadline-ms", value).into_future().map(|r| r.map(drop)).boxed()),
-                ("a stream with a deadline", stamping.stream::<_, u32>("refusing.stream", &()).header("deadline-ms", value).deadline(Duration::from_secs(2)).into_future().map(|r| r.map(drop)).boxed()),
-                ("a duplex call", stamping.duplex::<_, u32>("refusing.stream", items()).header("deadline-ms", value).into_future().map(|r| r.map(drop)).boxed()),
-                ("an event", stamping.emit("refusing.event", &()).header("deadline-ms", value).into_future().boxed()),
+                ("a request on a client stamping its timeout", stamping.request::<_, u32>("refusing.request", &()).header(name, value).into_future().map(|r| r.map(drop)).boxed()),
+                ("a request on a client with no timeout", unbounded.request::<_, u32>("refusing.request", &()).header(name, value).into_future().map(|r| r.map(drop)).boxed()),
+                ("a request with its own timeout", stamping.request::<_, u32>("refusing.request", &()).header(name, value).timeout(Duration::from_secs(1)).into_future().map(|r| r.map(drop)).boxed()),
+                ("a streamed request", stamping.send_stream::<_, u32>("refusing.request", items()).header(name, value).into_future().map(|r| r.map(drop)).boxed()),
+                ("a stream with no deadline", stamping.stream::<_, u32>("refusing.stream", &()).header(name, value).into_future().map(|r| r.map(drop)).boxed()),
+                ("a stream with a deadline", stamping.stream::<_, u32>("refusing.stream", &()).header(name, value).deadline(Duration::from_secs(2)).into_future().map(|r| r.map(drop)).boxed()),
+                ("a duplex call", stamping.duplex::<_, u32>("refusing.stream", items()).header(name, value).into_future().map(|r| r.map(drop)).boxed()),
+                ("an event", stamping.emit("refusing.event", &()).header(name, value).into_future().boxed()),
             ];
             for (what, call) in calls {
-                reserved_refused(call.await, &format!("{what} carrying `deadline-ms: {value:?}`"));
+                reserved_refused(call.await, &format!("{what} carrying `{name}: {value:?}`"));
             }
         }
         tokio::time::sleep(HOUR).await;

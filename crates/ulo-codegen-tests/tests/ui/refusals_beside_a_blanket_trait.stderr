@@ -1,4 +1,4 @@
-error[E0277]: lifecycle hooks are only allowed on singletons
+error[E0277]: lifecycle hooks are only allowed on singleton and `Auto` types
   --> tests/ui/refusals_beside_a_blanket_trait.rs:63:6
    |
 63 | impl OnModuleDestroy for Scratch {
