@@ -49,7 +49,9 @@
 //! # Reconnecting
 //!
 //! A server's Pub/Sub connection that drops is reconnected, an attempt every 500 ms until one
-//! succeeds, and its channels subscribed again; what was published meanwhile is lost. Its
+//! succeeds, each attempt ending at [`connect_within`](Redis::connect_within) when Redis accepts
+//! the connection and does not answer, and its channels subscribed again; what was published
+//! meanwhile is lost. Its
 //! publisher connection is the redis crate's `ConnectionManager`, which reconnects after a lost
 //! connection. A client's reply channel is never subscribed again: when the client's Pub/Sub
 //! connection drops, every call waiting on it fails `Unavailable`, and the next call connects

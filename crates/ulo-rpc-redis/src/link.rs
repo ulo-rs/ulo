@@ -321,6 +321,7 @@ impl Link for Redis {
             writes,
             codec: self.codec,
             runtime: runtime.clone(),
+            connect_within: self.connect_within,
             patterns,
             sink: Mutex::new(Some(sink)),
             calls: Arc::new(Calls::new()),
@@ -461,6 +462,15 @@ async fn subscribe(client: &redis::Client, channels: &[String]) -> Result<(PubSu
     Ok((sink, stream))
 }
 
+/// [`subscribe`] under the link's `connect_within`: a Redis that accepts the connection and does
+/// not answer fails the attempt where the lane would otherwise wait on it for good.
+async fn subscribe_within(client: &redis::Client, channels: &[String], within: Duration) -> Result<(PubSubSink, PubSubStream), BoxError> {
+    match tokio::time::timeout(within, subscribe(client, channels)).await {
+        Ok(subscribed) => subscribed,
+        Err(_) => Err(format!("Redis did not answer within `connect_within`, {within:?}").into()),
+    }
+}
+
 /// Reads the server's Pub/Sub connection until the link closes, which aborts it. Redis Pub/Sub
 /// has no recovery of its own: when the connection drops the stream ends, and this reconnects
 /// and subscribes again, the patterns only while serving.
@@ -477,7 +487,7 @@ async fn server_lane(side: Arc<ServerSide>, mut stream: PubSubStream) {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let serving = *side.phase.borrow() == Phase::Serving;
-            match subscribe(&side.client, &server_channels(&side.patterns, serving)).await {
+            match subscribe_within(&side.client, &server_channels(&side.patterns, serving), side.connect_within).await {
                 Ok((sink, next)) => {
                     *lock(&side.sink) = Some(sink);
                     stream = next;
@@ -550,6 +560,8 @@ struct ServerSide {
     codec: Codec,
     /// The link's runtime, which the drain runs on.
     runtime: Tokio,
+    /// The link's `connect_within`, which bounds each attempt to reconnect the Pub/Sub connection.
+    connect_within: Duration,
     patterns: Vec<String>,
     sink: Mutex<Option<PubSubSink>>,
     calls: Arc<Calls>,
@@ -912,6 +924,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Redis that accepts the Pub/Sub connection and never answers fails the reconnect at
+    /// `connect_within`, on a paused clock, so the bound is the only thing that ends the wait.
+    /// Planted break: `subscribe_within` awaiting `subscribe` with no bound, which leaves the
+    /// attempt pending past twice the bound and fails the test there.
+    #[tokio::test(start_paused = true)]
+    async fn a_pub_sub_reconnect_to_a_redis_that_never_answers_ends_at_connect_within() {
+        let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a loopback port");
+        let port = silent.local_addr().expect("the listener's address").port();
+        let held = tokio::spawn(async move {
+            let mut accepted = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                accepted.push(stream);
+            }
+        });
+        let client = redis::Client::open(format!("redis://127.0.0.1:{port}")).expect("the url parses");
+        let within = Duration::from_secs(7);
+        let channels = ["a".to_owned()];
+        let attempt = tokio::time::timeout(within * 2, subscribe_within(&client, &channels, within));
+        let failed = attempt.await.expect("the attempt was still waiting on a silent Redis at twice `connect_within`").err().expect("a silent Redis subscribed");
+        assert!(failed.to_string().contains("connect_within"), "{failed}");
+        held.abort();
+    }
 
     /// The server's shed log names the link by it as answered.
     #[test]

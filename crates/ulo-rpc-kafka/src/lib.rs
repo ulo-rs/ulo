@@ -27,7 +27,7 @@
 //! use ulo_rpc::{RpcClientModule, Server};
 //! use ulo_rpc_kafka::Kafka;
 //!
-//! // Serving: every handler the app mounts, each pattern a topic the server creates at `bind`.
+//! // Serving: every handler the app mounts, each pattern a topic the server creates at `listen`.
 //! # fn serve(app: ulo::App<ulo::Connected>) {
 //! app.bind(Server::new(Kafka::brokers("kafka-1:9092,kafka-2:9092")));
 //! # }
@@ -49,8 +49,8 @@
 //!   patterns' topics as a member of a consumer group, the application's root module's full type
 //!   path unless [`Kafka::group`] names one. An event whose handler is declared `every_instance` is
 //!   read by a consumer of each instance's own, assigned every partition of its topic from the end
-//!   `bind` read and committing nothing, so the broker records no group for it. A partition added
-//!   to such a topic after `bind` is not read; the server logs a `warn` naming the topic once it
+//!   `listen` read and committing nothing, so the broker records no group for it. A partition added
+//!   to such a topic after `listen` is not read; the server logs a `warn` naming the topic once it
 //!   sees the count change, checked every five minutes.
 //! - A record is at most 1,000,000 bytes, the producer's `message.max.bytes`. The client refuses
 //!   a larger one before producing it, and a broker configured lower refuses it the same way, as
@@ -58,21 +58,20 @@
 //! - At [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, the server pauses its partitions until a request
 //!   settles, so the requests over the bound wait in their topics rather than being refused.
 //! - A request produced while no instance consumes its topic, or while a rebalance moves its
-//!   partition, waits for the next owner. A reply produced while the client is disconnected waits
-//!   on its reply topic until the client reads it.
+//!   partition, waits for the next owner. A reply produced while the client is disconnected stays
+//!   on its reply topic, which a later connection, reading from the topic's end, does not read.
 //!
 //! # When nothing handles a pattern
 //!
-//! - A server creates its handlers' topics at `bind`, so a topic outlives the server, and a request
+//! - A server creates its handlers' topics at `listen`, so a topic outlives the server, and a request
 //!   to a stopped server's pattern waits there; its caller sees its own `Timeout`.
 //! - A request to a pattern no server ever created is a request to a topic that does not exist.
 //!   A broker with `auto.create.topics.enable`, Kafka's default, creates the topic, and the caller
 //!   sees its own `Timeout`. On a broker that does not create topics, librdkafka holds the record
 //!   for up to its `topic.metadata.propagation.max.ms`, 30 s, then fails it as an unknown topic,
 //!   which the client answers `Unavailable` with `reason: "no_destination"`. The producer's
-//!   `message.timeout.ms` is also 30 s, so the record can fail as a delivery timeout instead,
-//!   `Unavailable` with no reason. A call whose timeout, five seconds unset, ends first sees its
-//!   own `Timeout`.
+//!   `message.timeout.ms` is 45 s, past that, so the unknown topic is what fails the record. A
+//!   call whose timeout, five seconds unset, ends first sees its own `Timeout`.
 //! - A pattern is a topic's name, so one Kafka names no topic, over 249 bytes or holding a
 //!   character other than an ASCII letter, a digit, `.`, `_` or `-`, or `.` or `..` alone, is
 //!   refused: by a server in `prepare`, as `StartupError::Configure` naming every such pattern,
@@ -86,9 +85,9 @@
 //! broker is lost: a failed read is logged at `warn` and retried every half second. A call waiting
 //! meanwhile is answered when its reply is read, or ends at its own timeout.
 //!
-//! A server's `bind` returns once its group consumer is subscribed and the consumers of its own,
+//! A server's `listen` returns once its group consumer is subscribed and the consumers of its own,
 //! the control topic's and the every-instance events', are assigned, so a record produced to
-//! either after `bind` returns is read. It fails with [`ConnectTimedOut`] when it has not returned
+//! either after `listen` returns is read. It fails with [`ConnectTimedOut`] when it has not returned
 //! within [`Kafka::connect_within`], 30 s unset, timed on the app's `Timer`. A client's connect,
 //! which creates its reply topic, is bounded by the call's own timeout rather than by
 //! `connect_within`.
@@ -96,34 +95,33 @@
 //! # What the cluster needs
 //!
 //! - Topic creation: a server creates each handler's topic and `ulo.rpc.control` (one partition)
-//!   at `bind`, and a client its reply topic at its connect, with [`Kafka::topic_partitions`] and
+//!   at `listen`, and a client its reply topic at its connect, with [`Kafka::topic_partitions`] and
 //!   [`Kafka::replication_factor`], 1 and 1 unset. A topic that already exists keeps its own
 //!   settings.
 //! - Consumer groups: the server's group; `<group>.control.<id>` and `<group>.every.<id>` per
-//!   instance, which commit nothing; and on the client one group per reply topic, named as the
-//!   topic.
+//!   instance, which commit nothing; and the client's reply consumer, which belongs to no group:
+//!   it reads the reply topic's partitions by assignment and commits nothing.
 //! - A broker `message.max.bytes` of at least 1,000,000 for every frame size the link allows.
 //! - A reply topic per client connection, `ulo.rpc.reply.<id>`, unless [`Kafka::reply_topic`]
-//!   names one. The link never deletes a topic or a group, so each connection of a client left at
-//!   the default leaves its topic and group on the cluster.
+//!   names one. The link never deletes a topic, so each connection of a client left at the default
+//!   leaves its topic on the cluster.
 //!
 //! A broker entry is `[scheme://]host:port` ([`Kafka::brokers`]) and carries no credentials;
 //! [`Kafka::sasl`] logs in with `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` ([`SaslMechanism`])
 //! on every client the link creates, `security.protocol` being `sasl_ssl` over `ssl://` brokers and
 //! `sasl_plaintext` over the rest. Under `sasl_plaintext` the password of `PLAIN` crosses the
-//! network in clear. A rejected login fails no call with its reason: a server's `bind` ends as
-//! [`ConnectTimedOut`] at `connect_within`, and a client's connect, which that bound does not
-//! cover, as the admin client's `OperationTimedOut` after a minute; a call waiting on that connect
-//! ends at its own timeout if that comes first. The reason reaches the
-//! application only as librdkafka's `SASL authentication error`, logged at `error` through the
-//! `log` crate. None of the three holds the user or the password.
+//! network in clear. A broker that rejects the login fails a server's `listen` and a client's
+//! connect with [`LoginRejected`], which holds neither the user nor the password nor librdkafka's
+//! text for the refusal; the call waiting on that connect ends at its own timeout if that comes
+//! first. A broker whose listener takes no SASL fails both with [`LoginRejected`] too, since
+//! librdkafka reports the handshake that listener refuses as a rejected login.
 //!
 //! ## A group's first commit
 //!
-//! A server commits its group's offsets at the topics' end at `bind` where the group has none, so a
+//! A server commits its group's offsets at the topics' end at `listen` where the group has none, so a
 //! request produced while no instance consumes waits for the next owner rather than being skipped.
 //! Kafka accepts that commit only while the group has no member, so it anchors a topic only when
-//! the group's first instance binds. A handler added in a deployment that rolls out while the group
+//! the group's first instance listens. A handler added in a deployment that rolls out while the group
 //! runs gets a topic with no committed offset: each assignment of its partitions starts at their
 //! end until a handler there settles a record and the next auto-commit records it. A request
 //! produced to that topic before its first assignment, or while a rebalance moves its partition, is
@@ -137,7 +135,7 @@
 //!
 //! A librdkafka consumer's drop leaves its group and polls until the broker confirms, so the link
 //! drops each consumer on a thread of its own rather than on a runtime worker, a client's reply
-//! consumer included when its client is dropped unclosed. `bind`'s blocking calls, the metadata
+//! consumer included when its client is dropped unclosed. `listen`'s blocking calls, the metadata
 //! and offset reads and the starting commit, run on threads of their own the same way, and the
 //! wait between retries of an unready coordinator runs on the app's `Timer`. The client's `close`
 //! waits for its reply consumer's drop, about a tenth of a second with the broker up, and then for
@@ -162,5 +160,5 @@
 
 mod link;
 
-pub use link::{Kafka, SaslMechanism};
+pub use link::{Kafka, LoginRejected, SaslMechanism};
 pub use ulo_rpc::ConnectTimedOut;

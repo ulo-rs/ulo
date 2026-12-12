@@ -35,9 +35,13 @@
 //!
 //! At least once while the broker runs. A server acknowledges a request or an event once its
 //! handler completes, so one whose server dies mid-handler is delivered again to an instance still
-//! consuming, and handlers must be idempotent. The queues are declared non-durable and the messages
-//! published non-persistent, so a broker restart loses both. One instance takes each request and
-//! each event left at its default ([`DeliveryMode::Competing`](ulo_rpc::DeliveryMode::Competing)); an event declared `every_instance`
+//! consuming, and handlers must be idempotent. The pattern queues and event exchanges are declared
+//! durable and requests and events published persistent, so a broker restart keeps them; a server's
+//! `listen` is refused, naming the queue or exchange and the fix, where the broker holds one of
+//! those names declared non-durable, and with the broker's own text where it holds one declared
+//! otherwise, a quorum queue or an argument the link does not send. An `every_instance` event's
+//! queue is the instance's own, exclusive and auto-deleted, and does not outlive its connection.
+//! One instance takes each request and each event left at its default ([`DeliveryMode::Competing`](ulo_rpc::DeliveryMode::Competing)); an event declared `every_instance`
 //! reaches each instance consuming when it is published. Ordered per queue with a single consumer.
 //! A request and its `cancel` travel separate queues, so the broker may deliver the `cancel` first.
 //!
@@ -51,9 +55,11 @@
 //! `Unavailable` and closes its connection once its writer has published those answers and every
 //! reply queued before them, from a task the close does not hold, so a close cut short by a spent
 //! shutdown cap still delivers them; the task lets go of the connection at the latest 2 s after
-//! the close began, on the app's `Timer`. Such a call's request is left unacknowledged, so the
-//! broker hands it to the next instance consuming its queue, which runs the handler again although
-//! its caller was told `Unavailable`.
+//! the close began, on the app's `Timer`. Such a call's request is acknowledged once its
+//! `Unavailable` is published, so the call runs at most once: it is not handed to the next
+//! instance, whose caller would otherwise see the handler run again after being told
+//! `Unavailable`. A request whose `Unavailable` could not be published stays unacknowledged and
+//! is redelivered.
 //!
 //! # Reconnecting
 //!
@@ -84,8 +90,11 @@
 //! `prepare`, a [`StartupError::Configure`](ulo::StartupError::Configure) naming each such pattern, its length and the limit,
 //! before any server binds. A client fails a frame carrying a longer name `BadRequest` with
 //! `reason: "name_too_long"` before publishing it, and the connection carries the frames after
-//! it. A header value an AMQP publisher writes as anything but text, a boolean or an integer does
-//! not reach a handler, and a header name repeated in a call keeps its last value. The link sets
+//! it. A header value an AMQP publisher writes as text, a boolean, a number, a timestamp or UTF-8
+//! bytes reaches a handler as text, and an array of them as the name repeated once per element;
+//! a table, a decimal or bytes that are not UTF-8 does not reach a handler. A header name repeated
+//! in a call is published as an array of its values. A request carrying a `reply_to` and no
+//! `correlation_id` is answered to its `reply_to`, each held apart from the others. The link sets
 //! no frame limit of its own; the broker's limit on a message's size applies.
 //!
 //! # The wire

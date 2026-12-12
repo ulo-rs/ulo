@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_nats::connection::State as Connection;
 use async_nats::rustls::{ClientConfig, RootCertStore};
 use async_nats::{Client, ConnectOptions, Event, HeaderMap, Message, ServerAddr, StatusCode, Subscriber};
+use percent_encoding::percent_decode_str;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
@@ -21,7 +22,7 @@ use rustls_native_certs::CertificateResult;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
-use ulo::{AppHandle, Bound, BoxError, BoxFuture, Permanent, Redacted, Refused, Runtime, RuntimeShutDown, Timer};
+use ulo::{AppHandle, Bound, BoxError, BoxFuture, Permanent, Redacted, Refused, Runtime, RuntimeShutDown, Secret, Timer};
 use ulo_runtime_tokio::Tokio;
 #[cfg(feature = "conformance-probe")]
 use ulo_rpc::link::ClientProbe;
@@ -76,7 +77,7 @@ const DOMAIN: &str = "ulo.rpc";
 /// runs there, and a publish, a subscription, a flush or a drain reaches that task through
 /// async-nats's command channel. A link built outside a runtime and given none is refused where a
 /// client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
-/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `bind`. A link dropped without
+/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `listen`. A link dropped without
 /// `close` aborts its lanes and reply routers, and the connections they held close with them.
 ///
 /// A panic in one of the link's tasks, a request lane, the control lane or a reply router, ends a
@@ -113,7 +114,7 @@ const DOMAIN: &str = "ulo.rpc";
 ///
 /// Over `tls://`, a store yielding no root, a file that cannot be written, a load outlasting
 /// `roots_timeout`, or a process that links more than one rustls crypto provider and installs
-/// none fails a server's `bind` and every client call `Internal` with
+/// none fails a server's `listen` and every client call `Internal` with
 /// `reason: "misconfigured_link"`. Over `nats://` the first two are logged at `warn` once and the
 /// link connects without the file, since a plain server needs none of it; a connection the server
 /// upgrades then fails as async-nats's own read of the store does. A `nats://` server whose load
@@ -134,6 +135,8 @@ pub struct Nats {
     pub(crate) roots: Roots,
     pub(crate) roots_timeout: Bound,
     pub(crate) connect_within: Duration,
+    /// What the link logs in with, in place of a login written in the url.
+    pub(crate) auth: Option<NatsAuth>,
     /// The app's clock, read by `prepare`; `listen` refuses without one.
     pub(crate) timer: Option<Arc<dyn Timer>>,
     /// The app's runtime, read by `prepare`, which redacts a server task's panic with the app's
@@ -148,6 +151,33 @@ pub struct Nats {
     /// The link's watched tasks whose futures live, read through [`Nats::live_tasks`].
     #[cfg(feature = "conformance-probe")]
     pub(crate) live_tasks: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// How a [`Nats`] link logs in, set with [`Nats::auth`]. The secrets print as `Secret([redacted])`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum NatsAuth {
+    /// A token the server's `authorization` block lists.
+    Token(Secret<String>),
+    /// A user and its password.
+    UserPassword {
+        /// The user's name.
+        user: String,
+        /// The user's password.
+        password: Secret<String>,
+    },
+    /// An NKey seed, the `SU...` string, with which the link signs the server's nonce.
+    Nkey(Secret<String>),
+    /// A `.creds` file holding a user JWT and its NKey seed, read at each connect.
+    CredentialsFile(PathBuf),
+}
+
+/// What one connection logs in with.
+enum Login {
+    Token(String),
+    Password(String, String),
+    Nkey(String),
+    File(PathBuf),
 }
 
 #[derive(Default)]
@@ -194,12 +224,16 @@ impl Nats {
     /// The link on `url`: `nats://host:4222`, or `tls://host:4222` to require TLS. A server written
     /// without a scheme is read as `nats://`, and one without a port as port 4222. Several servers
     /// are written comma-separated; async-nats tries them in a random order and reconnects to any
-    /// of them. The link sends no credentials, and a user or password in the url is not sent.
+    /// of them. A login written before a host, `nats://user:password@host` for a user and password
+    /// or `nats://token@host` for a token, is percent-decoded, so a `,`, `@`, `:` or `/` in it is
+    /// written `%2C`, `%40`, `%3A` or `%2F`, and the first server's that writes one is sent to every
+    /// server; [`auth`](Self::auth) sets one in code, and a link given both is refused where it is
+    /// taken.
     ///
     /// Nothing is parsed or connected here. A url that does not parse, or names no server, is
-    /// refused where the link is taken: by a server's `prepare`, failing `bind`, and by
+    /// refused where the link is taken: by a server's `prepare`, failing `listen`, and by
     /// `RpcClient::new` as `UnusableLink`, or `RpcClientModule` failing the app's `connect`. The
-    /// server side connects at `bind`, the client side on its first call.
+    /// server side connects at `listen`, the client side on its first call.
     ///
     /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
     /// it one with [`with_handle`](Self::with_handle).
@@ -219,6 +253,7 @@ impl Nats {
             roots: Roots::platform(),
             roots_timeout: Bound::Default,
             connect_within: CONNECT_WITHIN,
+            auth: None,
             timer: None,
             app_runtime: None,
             state: Mutex::new(State::default()),
@@ -229,6 +264,47 @@ impl Nats {
             #[cfg(feature = "conformance-probe")]
             live_tasks: Arc::default(),
         }
+    }
+
+    /// What the link logs in with, on every connection it makes: a token, a user and password, an
+    /// NKey seed, or a credentials file. The secrets print redacted. A link whose url also writes a
+    /// login is refused where it is taken, since the two would disagree on who logs in.
+    ///
+    /// ```
+    /// use ulo::Secret;
+    /// use ulo_rpc_nats::{Nats, NatsAuth};
+    ///
+    /// let link = Nats::url("tls://bus.internal:4222").auth(NatsAuth::Token(Secret::new("s3cr3t".to_owned())));
+    /// # drop(link);
+    /// ```
+    pub fn auth(mut self, auth: NatsAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// The login a connection to `servers` makes: the one set with [`auth`](Self::auth), else the
+    /// first url's.
+    fn login(&self, servers: &[ServerAddr]) -> Result<Option<Login>, BoxError> {
+        if let Some(auth) = &self.auth {
+            return Ok(Some(match auth {
+                NatsAuth::Token(token) => Login::Token(token.expose().clone()),
+                NatsAuth::UserPassword { user, password } => Login::Password(user.clone(), password.expose().clone()),
+                NatsAuth::Nkey(seed) => Login::Nkey(seed.expose().clone()),
+                NatsAuth::CredentialsFile(path) => Login::File(path.clone()),
+            }));
+        }
+        for server in servers {
+            if let Some(user) = server.username() {
+                let decode = |text: &str| {
+                    percent_decode_str(text).decode_utf8().map(|decoded| decoded.into_owned()).map_err(|_| BoxError::from("the NATS link's url holds a user, password or token that is not UTF-8 once percent-decoded"))
+                };
+                return Ok(Some(match server.password() {
+                    Some(password) => Login::Password(decode(user)?, decode(password)?),
+                    None => Login::Token(decode(user)?),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// The client side as the RPC conformance suite reads it. Built by the `conformance-probe`
@@ -298,7 +374,7 @@ impl Nats {
     /// `Bound::Unbounded`. A server's wait is timed on the app's `Timer`, which `prepare` reads,
     /// as its `connect_within` is, and a client's on the runtime its client was built on, the
     /// app's inside an app; the load runs on the link's runtime. On expiry a `tls://` link is refused: a
-    /// server's `bind` fails `StartupError::Configure`, and each client call `Internal` with
+    /// server's `listen` fails `StartupError::Configure`, and each client call `Internal` with
     /// `reason: "misconfigured_link"`. A `nats://` server connects without the file and logs it at
     /// `warn`; if its server upgrades the connection, async-nats reads the platform's store on the
     /// thread polling it, at that connect and at every reconnect. A `nats://` client never waits.
@@ -410,15 +486,23 @@ impl Link for Nats {
         if self.connect_within.is_zero() {
             failures.push(Failure::plain("the NATS link's `connect_within` is zero, so no connection to the server could be made within it"));
         }
-        if let Err(error) = servers(&self.url) {
-            failures.push_error(error);
+        match servers(&self.url) {
+            Err(error) => failures.push_error(error),
+            Ok(servers) => {
+                if self.auth.is_some() && servers.iter().any(|server| server.username().is_some()) {
+                    failures.push(Failure::plain("the NATS link sets a login with `auth` and its url writes one too; use one"));
+                }
+                if let Err(error) = self.login(&servers) {
+                    failures.push_error(error);
+                }
+            }
         }
         failures.into_result()
     }
 
     async fn prepare(&mut self, app: &AppHandle) -> Result<(), BoxError> {
-        // `listen` binds on the link's runtime: one that has shut down, or has no IO driver, is
-        // refused here, before the configuration and before any server binds. The shutdown is
+        // `listen` connects on the link's runtime: one that has shut down, or has no IO driver, is
+        // refused here, before the configuration and before any server listens. The shutdown is
         // asked first, since a runtime that has shut down answers nothing about its driver.
         let runtime = self.runtime()?;
         runtime.run(async {}).await.map_err(Permanent::new)?;
@@ -432,7 +516,7 @@ impl Link for Nats {
         self.timer = app.timer().cloned();
         self.app_runtime = app.runtime().cloned();
         // A server starts its roots' load here, so over `tls://` a store that yields none fails
-        // `bind` before `listen`; over `nats://` `listen` waits for it. With no `Timer` nothing
+        // `prepare` before `listen`; over `nats://` `listen` waits for it. With no `Timer` nothing
         // here waits: the load starts, and `listen` refuses before it would wait.
         match self.timer.clone() {
             Some(clock) => {
@@ -466,6 +550,7 @@ impl Link for Nats {
         // The server's one connection reconnects with the options it is made with for the app's
         // life, so it waits for the file rather than connect without it.
         let roots = self.roots(&servers, &runtime, &*timer, true).await.map_err(at_startup)?;
+        let login = self.login(&servers)?;
         let (ended, _) = watch::channel(0u64);
         let reported = ended.clone();
         let options = ConnectOptions::new().event_callback(move |event| {
@@ -476,7 +561,7 @@ impl Link for Nats {
         });
         let timed_out = ConnectTimedOut::new(self.connect_within, addresses(&servers), "NATS");
         let connecting = async {
-            let client = runtime.run(open(servers, options, roots.as_deref().and_then(Load::path))).await.map_err(Permanent::new)??;
+            let client = runtime.run(open(servers, options, roots.as_deref().and_then(Load::path), login)).await.map_err(Permanent::new)??;
             self.max_payload.store(client.server_info().max_payload as u64, Ordering::Relaxed);
 
             // Every subscription is made before any lane starts, so a failure leaves nothing
@@ -555,6 +640,7 @@ impl Link for Nats {
         // A client's next connection after a lost one is made here afresh, so on `nats://` it
         // waits for no load: a connection made before the load ends costs that connection alone.
         let roots = self.roots(&servers, &runtime, &**client_runtime, false).await?;
+        let login = self.login(&servers)?;
         let (lost, disconnected) = watch::channel(false);
         let options = ConnectOptions::new().event_callback(move |event| {
             if matches!(event, Event::Disconnected) {
@@ -564,7 +650,7 @@ impl Link for Nats {
         });
         let timed_out = ConnectTimedOut::new(self.connect_within, addresses(&servers), "NATS");
         let connecting = async {
-            let client = runtime.run(open(servers, options, roots.as_deref().and_then(Load::path))).await??;
+            let client = runtime.run(open(servers, options, roots.as_deref().and_then(Load::path), login)).await??;
             self.max_payload.store(client.server_info().max_payload as u64, Ordering::Relaxed);
             let prefix = client.new_inbox();
             let replies = client.subscribe(format!("{prefix}.*")).await?;
@@ -654,14 +740,20 @@ impl Link for Nats {
                     tracing::debug!(%error, "the NATS link could not queue the shutdown answer of a call it held at `close`");
                 }
             }
-            if let Err(error) = shut(&side.client).await {
+            if let Err(error) = shut(&side.client, &*side.timer).await {
                 failure = Some(error);
             }
         }
-        if let Some(client) = client
-            && let Err(error) = shut(&client).await
-        {
-            failure = Some(error);
+        if let Some(client) = client {
+            // A client side exists only on a link that has a runtime, which times the echo where
+            // `prepare` handed the link no `Timer`.
+            let timer: Arc<dyn Timer> = match &self.timer {
+                Some(timer) => Arc::clone(timer),
+                None => Arc::new(self.runtime()?),
+            };
+            if let Err(error) = shut(&client, &*timer).await {
+                failure = Some(error);
+            }
         }
         match failure {
             Some(error) => Err(format!("the NATS link did not close cleanly: {error}").into()),
@@ -678,13 +770,25 @@ impl Link for Nats {
 /// that way. NATS routes one connection's messages in order, so a message to the connection's own
 /// inbox coming back shows every earlier one was routed. Skipped while disconnected: async-nats
 /// writes nothing it queued until it reconnects, and the close drops the connection first.
-async fn shut(client: &Client) -> Result<(), BoxError> {
+///
+/// The echo is waited for at most [`CUT_GRACE`] on `timer`. An account that denies the connection
+/// a subscription to its inbox never echoes, and without the bound `close` would wait on it to
+/// the app's shutdown cap; past the bound the link logs at `warn` that it could not confirm the
+/// routing and goes on to drain.
+async fn shut(client: &Client, timer: &dyn Timer) -> Result<(), BoxError> {
     if client.connection_state() == Connection::Connected {
         let subject = client.new_inbox();
-        let mut echo = client.subscribe(subject.clone()).await?;
-        client.publish(subject, Bytes::new()).await?;
-        if echo.next().await.is_none() {
-            return Err("the connection closed before its last messages were routed".into());
+        let echoed = async {
+            let mut echo = client.subscribe(subject.clone()).await?;
+            client.publish(subject, Bytes::new()).await?;
+            if echo.next().await.is_none() {
+                return Err(BoxError::from("the connection closed before its last messages were routed"));
+            }
+            Ok(())
+        };
+        match ulo::timeout(timer, CUT_GRACE, echoed).await {
+            Ok(echoed) => echoed?,
+            Err(_) => tracing::warn!("the NATS link could not confirm the server routed its last messages within {CUT_GRACE:?}; the connection may deny it a subscription to its inbox"),
         }
     }
     client.drain().await?;
@@ -1479,7 +1583,17 @@ fn servers(url: &str) -> Result<Vec<ServerAddr>, BoxError> {
 /// link. Given `roots`, async-nats trusts the certificates in that file alone and skips its own
 /// read of the platform's store, which it makes on the thread polling every TLS connection and
 /// reconnect otherwise; the file it reads on tokio's blocking pool.
-async fn open(servers: Vec<ServerAddr>, options: ConnectOptions, roots: Option<PathBuf>) -> Result<Client, BoxError> {
+async fn open(servers: Vec<ServerAddr>, options: ConnectOptions, roots: Option<PathBuf>, login: Option<Login>) -> Result<Client, BoxError> {
+    let options = match login {
+        None => options,
+        Some(Login::Token(token)) => options.token(token),
+        Some(Login::Password(user, password)) => options.user_and_password(user, password),
+        Some(Login::Nkey(seed)) => options.nkey(seed),
+        Some(Login::File(path)) => options
+            .credentials_file(&path)
+            .await
+            .map_err(|error| format!("the NATS link could not read the credentials file `{}`: {error}", path.display()))?,
+    };
     let options = match roots {
         Some(path) => options.add_root_certificates(path),
         None => options,
@@ -1980,6 +2094,27 @@ mod tests {
         assert_eq!(endpoint, "nats://[unreadable],nats://h:4222");
         let endpoint = Link::endpoint(&Nats::url("nats://a:4222,nats://u:p@b:4222")).expect("an endpoint");
         assert_eq!(endpoint, "nats://[unreadable],nats://b:4222");
+    }
+
+    /// A login in the url and one set with `auth` are refused together where the link is taken,
+    /// and neither the refusal nor `NatsAuth`'s `Debug` quotes a secret. Planted break: the check
+    /// in `usable` removed.
+    #[tokio::test]
+    async fn a_link_with_a_login_in_the_url_and_a_typed_one_is_refused_quoting_neither() {
+        let link = Nats::url("nats://u:pw-sentinel@127.0.0.1:4222").auth(NatsAuth::Token(Secret::new("tok-sentinel".to_owned())));
+        let refused = Link::usable(&link).expect_err("a link with two logins was usable");
+        let text = format!("{refused} {refused:?}");
+        assert!(text.contains("auth"), "{text}");
+        assert!(!text.contains("pw-sentinel") && !text.contains("tok-sentinel"), "{text}");
+        let logins = [
+            NatsAuth::Token(Secret::new("tok-sentinel".to_owned())),
+            NatsAuth::UserPassword { user: "u".to_owned(), password: Secret::new("pw-sentinel".to_owned()) },
+            NatsAuth::Nkey(Secret::new("SU-sentinel".to_owned())),
+        ];
+        for login in logins {
+            let shown = format!("{login:?}");
+            assert!(!shown.contains("sentinel"), "a secret reached `Debug`: {shown}");
+        }
     }
 
     /// A connect bound's message names an IPv6 server as `[host]:port`, as the url wrote it.
