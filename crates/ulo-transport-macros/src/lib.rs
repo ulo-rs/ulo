@@ -66,15 +66,18 @@ pub fn derive_classify(input: TokenStream) -> TokenStream {
 ///
 /// - `length(min = .., max = ..)`: on text, anything `AsRef<str>`, counted in characters; on a
 ///   collection whose borrowing iterator knows its length, counted in items. Bounds are `usize`.
-///   On an `Option<String>` it counts the option's items, zero or one, not the characters, so
-///   `min = 1` refuses `None` and a `min` above 1 refuses every value.
-/// - `email`: on anything `AsRef<str>`, which an `Option<String>` is not, so the rule on one does
-///   not compile. A shape check: one `@`, a local part of 1 to 64 bytes with no whitespace or
-///   control character, a domain of two or more dot-separated labels of letters, digits and `-`,
-///   none starting or ending with `-`, 254 bytes in all. Letters are Unicode letters, so
-///   `user@exämple.com` passes. Not the full RFC 5322 grammar.
+/// - `email`: on anything `AsRef<str>`. A shape check: one `@`, a local part of 1 to 64 bytes with
+///   no whitespace or control character, a domain of two or more dot-separated labels of letters,
+///   digits and `-`, none starting or ending with `-`, 254 bytes in all. Letters and digits are
+///   Unicode's alphabetic and numeric characters, so an internationalized domain such as
+///   `user@exämple.com` passes as written, and so does a label holding `½`. Not the full RFC 5322
+///   grammar.
 /// - `range(min = .., max = ..)`: on a value compared with `>=` and `<=` against bounds of its own
 ///   type. A value no bound orders, a float's NaN, fails.
+///
+/// `length` and `email` check an `Option`'s value, and an `Option<Option<_>>`'s, the form a field
+/// takes when absent and `null` are told apart; `None` at either layer passes, since a rule checks
+/// a value and presence is the field's type. `range` reads the field as it is.
 ///
 /// Bounds are inclusive and either may be left out, not both. A bound is any expression,
 /// evaluated once per check and written into the violation's description through `Display`.
