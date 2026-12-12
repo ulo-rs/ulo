@@ -7,7 +7,8 @@
 //! that no scenario reaches on its own, for the flow-control window it announces, for how long
 //! its connection outlives `close` and for what it writes around its DISCONNECT. Three more
 //! drop the link without `close` and count, through a relay, the connections Mosquitto still
-//! holds: each side's link, and a server's link holding a call nobody answers.
+//! holds: each side's link, and a server's link holding a call nobody answers. One more has
+//! `RpcClient` refuse a call and an event on a wildcard pattern before they are published.
 
 #![cfg(feature = "integration")]
 
@@ -1024,4 +1025,21 @@ async fn a_panicking_client_task_fails_the_waiting_call_holding_the_redacted_pan
 async fn start_stop_cycles_leave_no_task_running() {
     let broker = Mosquitto::start().await;
     tasks::cycles_leave_no_task_running(|handle| broker.link().with_handle(handle), Mqtt::live_tasks, tasks::Counted::LinkAndRuntime).await;
+}
+
+/// A client call or event on a pattern holding an MQTT wildcard is refused before it is
+/// published, and `RpcClient` answers it `BadRequest` with `reason: "name_invalid"`, each frame
+/// alone, the connection carrying the next. Planted break: `topic_name` accepting every pattern,
+/// which leaves rumqttc's refusal answered `Unavailable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_frame_on_a_wildcard_pattern_is_refused_bad_request() {
+    let broker = Mosquitto::start().await;
+    let client = ulo_rpc::RpcClient::new(broker.client_link(&[]), client_runtime()).expect("the link is usable");
+    for pattern in ["orders/+", "orders/#", "orders/+/created"] {
+        let refused = client.request::<_, ()>(pattern, &()).timeout(Duration::from_secs(10)).await.expect_err(pattern);
+        assert_eq!((refused.kind(), refused.reason()), (ErrorKind::BadRequest, Some("name_invalid")), "{pattern}: {refused:?}");
+    }
+    let refused = client.emit("orders/#", &()).await.expect_err("an event on `orders/#`");
+    assert_eq!((refused.kind(), refused.reason()), (ErrorKind::BadRequest, Some("name_invalid")), "{refused:?}");
+    client.emit("orders/created", &()).await.expect("an event on a topic name is published on the same connection");
 }

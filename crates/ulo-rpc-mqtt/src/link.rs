@@ -18,6 +18,7 @@ use rustls_native_certs::CertificateResult;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, OnceCell, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
+use percent_encoding::percent_decode_str;
 use ulo::{AppHandle, BoxError, BoxFuture, Cut, Permanent, Redacted, Refused, Runtime, RuntimeShutDown, Timer};
 use ulo_runtime_tokio::Tokio;
 #[cfg(feature = "conformance-probe")]
@@ -25,7 +26,7 @@ use ulo_rpc::link::ClientProbe;
 use ulo_rpc::link::{HoldUntil, Inbound, TaskPanics, panic_redacted};
 use ulo_rpc::{
     Ack, CallHeaders, Capabilities, Codec, ConnectTimedOut, Data, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, Link, Misconfigured,
-    NoTimer, Instances, Ordering as Order, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
+    NameInvalid, NoTimer, Instances, Ordering as Order, Outbound, Pattern, ReplyPath, ReplyTo, Subscription,
 };
 use ulo_transport::{CUT_GRACE, Detail, Details, ErrorKind, SHUTDOWN_MESSAGE, Turns};
 
@@ -103,7 +104,7 @@ fn library_bound(within: Duration) -> u64 {
 /// publish, an unsubscribe or a disconnect reaches it through rumqttc's request channel. A link
 /// built outside a runtime and given none is refused where a client takes it
 /// ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers [`UnusableLink`](ulo_rpc::UnusableLink)),
-/// and fails a server's `bind`.
+/// and fails a server's `listen`.
 ///
 /// A link dropped without `close`, as a server's is when its app drops before the close step,
 /// aborts its event loops, so its connections close, without the DISCONNECT `close` writes.
@@ -237,16 +238,15 @@ impl Mqtt {
     /// The link on `url`: `mqtt://host:1883`, or `mqtts://host:8883` for TLS. `tcp://` reads as
     /// `mqtt://` and `ssl://` as `mqtts://`; a url without a port takes 1883 or 8883 by its scheme,
     /// and an IPv6 host is written in brackets. A user and password written before the host,
-    /// `mqtt://user:password@host`, are sent in the CONNECT as they are written, without
-    /// percent-decoding, so `%2F` reaches the broker as those three characters. The host part ends
-    /// at the first `/`, `?` or `#`, so a user or password holding one of them cannot be written
-    /// here: the url is read with no credentials and the text before that character as the host,
-    /// which usually fails to parse. A user cannot hold `:`; a password can hold `:` and `@`.
-    /// A path, query or fragment is ignored.
+    /// `mqtt://user:password@host`, are sent in the CONNECT percent-decoded, so a password holding
+    /// `/`, `?`, `#`, `:` or `@` is written `%2F`, `%3F`, `%23`, `%3A` or `%40`, and one holding
+    /// `%` is written `%25`. The credentials end at the last `@` of the host part, which ends at the
+    /// first `/`, `?` or `#`, and the user ends at the first `:` before it. A path, query or
+    /// fragment is ignored.
     ///
     /// Nothing is parsed or connected here. A url that does not parse is refused where the link is
-    /// taken: by a server's `prepare`, failing `bind`, and by `RpcClient::new` as `UnusableLink`,
-    /// or `RpcClientModule` failing the app's `connect`. The server side connects at `bind`, the
+    /// taken: by a server's `prepare`, failing `listen`, and by `RpcClient::new` as `UnusableLink`,
+    /// or `RpcClientModule` failing the app's `connect`. The server side connects at `listen`, the
     /// client side on its first call.
     ///
     /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
@@ -458,8 +458,8 @@ impl Link for Mqtt {
     }
 
     async fn prepare(&mut self, app: &AppHandle) -> Result<(), BoxError> {
-        // `listen` binds on the link's runtime: one that has shut down, or has no IO driver, is
-        // refused here, before the configuration and before any server binds. The shutdown is
+        // `listen` connects on the link's runtime: one that has shut down, or has no IO driver, is
+        // refused here, before the configuration and before any server listens. The shutdown is
         // asked first, since a runtime that has shut down answers nothing about its driver.
         let runtime = self.runtime()?;
         runtime.run(async {}).await.map_err(Permanent::new)?;
@@ -472,7 +472,7 @@ impl Link for Mqtt {
         }
         self.timer = app.timer().cloned();
         self.app_runtime = app.runtime().cloned();
-        // A server loads its roots here, so a store that yields none fails `bind` before `listen`.
+        // A server loads its roots here, so a store that yields none fails `prepare` before `listen`.
         if let Err(error) = self.tls(&target, &runtime).await {
             // Raised again here, so the app reports it as this server's panic in `prepare`,
             // redacted with the app's secrets: an error from `prepare` reaches the startup report
@@ -541,8 +541,8 @@ impl Link for Mqtt {
         // Until the broker answers, a `listen` dropped mid-handshake, or cut at `connect_within`,
         // takes the event loop with it.
         let pending = Pending::new(handshake, event_loop.task.abort_handle());
-        // `bind`'s outcome waits for the first CONNACK and the SUBACK of every subscription, so a
-        // broker without shared subscriptions, or one refusing a filter, fails `bind`.
+        // `listen`'s outcome waits for the first CONNACK and the SUBACK of every subscription, so a
+        // broker without shared subscriptions, or one refusing a filter, fails `listen`.
         let answered = async { bound.await.unwrap_or_else(|_| Err("the MQTT link's event loop ended before the broker answered".into())) };
         let outcome = match ulo::timeout(&*clock, timed_out.within(), answered).await {
             Ok(outcome) => outcome,
@@ -814,6 +814,16 @@ enum Phase {
     Closed,
 }
 
+/// A client frame's pattern as a topic to publish to: a topic name holds no wildcard, and one that
+/// does is refused here, as `NameInvalid` which `RpcClient` answers `BadRequest`, before rumqttc
+/// refuses it as a failed queueing. A server may subscribe to a pattern holding one.
+fn topic_name(what: &'static str, pattern: &Pattern) -> Result<(), BoxError> {
+    if pattern.as_str().contains(['+', '#']) {
+        return Err(Box::new(NameInvalid::new(what, pattern.as_str(), "an MQTT topic name, which holds neither `+` nor `#`")));
+    }
+    Ok(())
+}
+
 /// Where the link connects, parsed from its url.
 struct Target {
     host: String,
@@ -835,7 +845,10 @@ impl Target {
         let (credentials, address) = match authority.rsplit_once('@') {
             Some((credentials, address)) => {
                 let (user, password) = credentials.split_once(':').unwrap_or((credentials, ""));
-                (Some((user.to_owned(), password.to_owned())), address)
+                let decode = |text: &str| {
+                    percent_decode_str(text).decode_utf8().map(|decoded| decoded.into_owned()).map_err(|_| invalid("the user or the password is not UTF-8 once percent-decoded"))
+                };
+                (Some((decode(user)?, decode(password)?)), address)
             }
             None => (None, authority),
         };
@@ -1641,6 +1654,7 @@ impl ClientSide {
     async fn send(self: &Arc<Self>, pattern: Pattern, frame: Frame) -> Result<(), BoxError> {
         match frame {
             Frame::Req { id, headers, data, .. } => {
+                topic_name("request pattern", &pattern)?;
                 self.fits(pattern.as_str(), data.len())?;
                 lock(&self.calls).insert(id, ClientCall::Unary { pattern: pattern.clone() });
                 let properties = self.request_properties(id, &headers, None);
@@ -1651,11 +1665,13 @@ impl ClientSide {
                 sent
             }
             Frame::Evt { headers, data, .. } => {
+                topic_name("event pattern", &pattern)?;
                 self.fits(pattern.as_str(), data.len())?;
                 let properties = PublishProperties { user_properties: user_properties(&headers, None), ..Default::default() };
                 self.publish(pattern.to_string(), properties, data.into_bytes(), None).await
             }
             Frame::Open { id, headers, .. } => {
+                topic_name("stream pattern", &pattern)?;
                 let (gate, opened) = oneshot::channel();
                 let (queue, queued) = mpsc::unbounded_channel();
                 lock(&self.calls).insert(id, ClientCall::Streaming { pattern: pattern.clone(), gate: Some(gate), queue, until: HoldUntil::at_open(&headers) });
@@ -2089,6 +2105,34 @@ mod tests {
 
     use super::*;
 
+    /// The user and password are percent-decoded after the credentials are split off at the last
+    /// `@` and the user at the first `:`, so an encoded `@`, `:`, `/`, `?`, `#` or `%` in either
+    /// reaches the broker as the character. Planted break: `Target::parse` taking the two as
+    /// written.
+    #[test]
+    fn a_url_s_user_and_password_are_percent_decoded() {
+        let target = Target::parse("mqtt://us%40er:p%3Aa%2Fs%3Fs%23w%25d%40@broker:1884/path?x=1").expect("the url parses");
+        assert_eq!(target.credentials, Some(("us@er".to_owned(), "p:a/s?s#w%d@".to_owned())));
+        assert_eq!((target.host.as_str(), target.port), ("broker", 1884));
+        let bare = Target::parse("mqtt://user@broker").expect("the url parses");
+        assert_eq!(bare.credentials, Some(("user".to_owned(), String::new())));
+        let refused = Target::parse("mqtt://u:%FF%FEsecret-sentinel@broker").err().expect("bytes that are not UTF-8 are refused").to_string();
+        assert!(refused.contains("not UTF-8") && !refused.contains("sentinel"), "{refused}");
+    }
+
+    /// A client frame whose pattern holds a wildcard is refused as `NameInvalid`, which
+    /// `RpcClient` answers `BadRequest`, for each of the three frames that carry a pattern.
+    /// Planted break: `topic_name` accepting every pattern.
+    #[test]
+    fn a_wildcard_in_a_client_frame_s_pattern_is_refused_as_name_invalid() {
+        for pattern in ["orders/+", "orders/#", "+", "a/+/b"] {
+            let refused = topic_name("request pattern", &Pattern::from(pattern)).expect_err("a wildcard topic was accepted");
+            let invalid = refused.downcast_ref::<NameInvalid>().unwrap_or_else(|| panic!("refused other than as `NameInvalid`: {refused}"));
+            assert_eq!((invalid.what, invalid.name.as_str()), ("request pattern", pattern));
+        }
+        assert!(topic_name("request pattern", &Pattern::from("orders/create")).is_ok());
+    }
+
     /// The server's shed log names the link by it as answered.
     #[test]
     fn the_endpoint_is_the_url_without_its_credentials() {
@@ -2232,7 +2276,7 @@ mod tests {
         }
     }
 
-    /// A store that cannot be read refuses a server's bind in `prepare`, naming the store and
+    /// A store that cannot be read refuses a server's `prepare`, naming the store and
     /// the cause, rather than panicking in `listen`, and the store is read once.
     #[tokio::test]
     async fn a_store_that_cannot_be_read_refuses_the_server_s_bind() {

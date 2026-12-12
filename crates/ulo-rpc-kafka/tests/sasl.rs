@@ -20,7 +20,7 @@ use ulo::{App, Module, ModuleDef, ModuleIdentity, Secret, Signal};
 use ulo_rpc::{CallHeaders, Data, Frame, Instances, Link, Pattern, ReplyTo, Subscription};
 use ulo_rpc_conformance::relay::{Relay, reachable, unshadowed};
 use ulo_rpc_conformance::{report, startup_failed};
-use ulo_rpc_kafka::{ConnectTimedOut, Kafka, SaslMechanism};
+use ulo_rpc_kafka::{ConnectTimedOut, Kafka, LoginRejected, SaslMechanism};
 
 const USER: &str = "alice-sentinel";
 const PASSWORD: &str = "hunter2-sentinel";
@@ -305,9 +305,10 @@ async fn a_link_without_a_login_does_not_reach_the_broker() {
     let _ = app.close(Signal::new("sasl")).await;
 }
 
-/// A wrong password fails the server's `listen` as `ConnectTimedOut` at `connect_within`, the
-/// link reporting nothing of the refusal, and that error holds neither the user nor a password.
-/// Planted break: the link's settings quoted in the error.
+/// A wrong password fails the server's `listen` as `LoginRejected`, well inside `connect_within`,
+/// and that error holds neither the user nor a password. Planted breaks: the link's settings quoted
+/// in the error; `create_topics` creating its admin client with the default context, which leaves
+/// `listen` to end as `ConnectTimedOut` at the bound.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_password_fails_listen_and_leaks_neither_it_nor_the_user() {
     let broker = SaslBroker::start().await;
@@ -315,7 +316,7 @@ async fn a_wrong_password_fails_listen_and_leaks_neither_it_nor_the_user() {
     let mut server = broker.link().sasl(SaslMechanism::Plain, USER, Secret::new("wrong-pw-sentinel".to_owned())).connect_within(Duration::from_secs(8));
     server.prepare(&app.handle()).await.expect("the server's link prepares");
     let error = server.listen(&[Pattern::from(PATTERN).into()]).await.err().expect("a wrong password listened");
-    assert!(error.is::<ConnectTimedOut>(), "{error}");
+    assert!(error.is::<LoginRejected>(), "{error}");
     for text in [format!("{error}"), format!("{error:?}")] {
         for secret in [USER, PASSWORD, "wrong-pw-sentinel"] {
             assert!(!text.contains(secret), "`{secret}` reached: {text}");
@@ -324,9 +325,8 @@ async fn a_wrong_password_fails_listen_and_leaks_neither_it_nor_the_user() {
     let _ = app.close(Signal::new("sasl")).await;
 }
 
-/// A client's `connect` with a wrong password ends at the admin client's own bound, a minute, as
-/// its `OperationTimedOut`, which `connect_within` does not shorten, and the error holds neither
-/// the user nor a password.
+/// A client's `connect` with a wrong password fails as `LoginRejected`, not at the admin client's
+/// own bound of a minute, and the error holds neither the user nor a password.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_password_fails_a_client_s_connect_and_leaks_neither_it_nor_the_user() {
     let broker = SaslBroker::start().await;
@@ -334,13 +334,13 @@ async fn a_wrong_password_fails_a_client_s_connect_and_leaks_neither_it_nor_the_
     let client = broker.link().sasl(SaslMechanism::Plain, USER, Secret::new("wrong-pw-sentinel".to_owned()));
     let handle = app.handle();
     let connecting = client.connect(handle.runtime().expect("the app has a runtime"));
-    let error = tokio::time::timeout(Duration::from_secs(120), connecting)
+    let error = tokio::time::timeout(Duration::from_secs(30), connecting)
         .await
-        .expect("the client's connect was still pending after two minutes")
+        .expect("the client's connect was still pending after 30 s, the admin client's own bound being a minute")
         .err()
         .expect("a wrong password connected");
     let shown = format!("{error} {error:?}");
-    assert!(shown.contains("OperationTimedOut"), "{shown}");
+    assert!(error.is::<LoginRejected>(), "{shown}");
     for secret in [USER, PASSWORD, "wrong-pw-sentinel"] {
         assert!(!shown.contains(secret), "`{secret}` reached: {shown}");
     }

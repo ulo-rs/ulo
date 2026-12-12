@@ -17,6 +17,7 @@ use lapin::options::{
 };
 use lapin::types::{AMQPValue, FieldTable, ShortString};
 use lapin::uri::AMQPUri;
+use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, Consumer, ExchangeKind, PublisherConfirm};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -945,12 +946,13 @@ fn address(uri: &AMQPUri) -> String {
 /// reaches none. Its name is chosen by [`declared`] rather than by the broker, for the topology
 /// replay.
 async fn subscribe(connection: &Connection, declared: Vec<Declared>, prefetch: u16) -> Result<(Channel, Vec<Consumer>, Consumer), BoxError> {
+    refuse_non_durable(connection, &declared).await?;
     let channel = connection.create_channel().await?;
     channel.basic_qos(prefetch, BasicQosOptions { global: true }).await?;
     let mut consumers = Vec::with_capacity(declared.len());
     for Declared { exchange, queue, own } in declared {
-        channel.exchange_declare(exchange.clone(), ExchangeKind::Fanout, ExchangeDeclareOptions::default(), FieldTable::default()).await?;
-        let options = if own { QueueDeclareOptions { exclusive: true, auto_delete: true, ..Default::default() } } else { QueueDeclareOptions::default() };
+        channel.exchange_declare(exchange.clone(), ExchangeKind::Fanout, event_exchange_options(), FieldTable::default()).await?;
+        let options = if own { QueueDeclareOptions { exclusive: true, auto_delete: true, ..Default::default() } } else { pattern_queue_options() };
         channel.queue_declare(queue.clone(), options, FieldTable::default()).await?;
         channel.queue_bind(queue.clone(), exchange, "".into(), QueueBindOptions::default(), FieldTable::default()).await?;
         // An empty tag has the broker assign one; a fixed tag would repeat across the patterns
@@ -972,6 +974,74 @@ async fn subscribe(connection: &Connection, declared: Vec<Declared>, prefetch: u
         .basic_consume(queue, "".into(), BasicConsumeOptions { no_ack: true, ..Default::default() }, FieldTable::default())
         .await?;
     Ok((channel, consumers, control_consumer))
+}
+
+/// A pattern's queue: durable, so a broker restart keeps the requests queued on it.
+fn pattern_queue_options() -> QueueDeclareOptions {
+    QueueDeclareOptions { durable: true, ..Default::default() }
+}
+
+/// A pattern's event exchange: durable, so it outlives a broker restart with the queues bound to it.
+fn event_exchange_options() -> ExchangeDeclareOptions {
+    ExchangeDeclareOptions { durable: true, ..Default::default() }
+}
+
+/// `delivery_mode` 2: the broker writes the message to disk, so a durable queue keeps it across a
+/// restart.
+const PERSISTENT: u8 = 2;
+
+/// A declaration's refusal. The broker answers a declaration that disagrees with the queue or
+/// exchange it holds with `PRECONDITION_FAILED`, naming the argument that differs: `durable`, for
+/// one declared non-durable, is refused naming the fix, and any other, a queue type, an exchange
+/// type or an argument the link does not send, as the broker words it. Either is permanent: the
+/// broker keeps the queue or exchange as it is until it is deleted.
+fn declare_refused(what: &str, name: &str, error: lapin::Error) -> BoxError {
+    let inequivalent = match error.kind() {
+        lapin::ErrorKind::ProtocolError(refused) if matches!(refused.kind(), AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED)) => {
+            Some(refused.get_message().as_str().contains("inequivalent arg 'durable'"))
+        }
+        _ => None,
+    };
+    match inequivalent {
+        Some(true) => non_durable(what, name),
+        Some(false) => Permanent::new(error).into(),
+        None => error.into(),
+    }
+}
+
+/// The refusal for a queue or exchange a broker holds non-durable, which a durable declaration
+/// cannot replace.
+fn non_durable(what: &str, name: &str) -> BoxError {
+    let delete = if what == "queue" { format!("`rabbitmqctl delete_queue {name}`") } else { format!("`rabbitmqadmin delete exchange name={name}`") };
+    Permanent::new(format!(
+        "the broker holds the {what} `{name}` non-durable, and this link declares it durable, which the broker refuses to redeclare; \
+         let the requests on it drain, delete it with {delete} or the management UI, and start the server again"
+    ))
+    .into()
+}
+
+/// Declares every durable queue and exchange `declared` names on a channel of its own, before
+/// the serving channel does: a broker holding one declared non-durable closes the declaring
+/// channel with `PRECONDITION_FAILED`, which on the serving channel would fail the start with the
+/// broker's text. The refusal names the queue or exchange and the fix ([`declare_refused`]).
+/// AMQP's passive declaration answers only whether a queue exists, not whether it is durable, so
+/// the durable declaration itself is the probe; what it creates the serving channel declares
+/// next in any case.
+async fn refuse_non_durable(connection: &Connection, declared: &[Declared]) -> Result<(), BoxError> {
+    let probe = connection.create_channel().await?;
+    for Declared { exchange, queue, own } in declared {
+        if let Err(error) = probe.exchange_declare(exchange.clone(), ExchangeKind::Fanout, event_exchange_options(), FieldTable::default()).await {
+            return Err(declare_refused("exchange", exchange.as_str(), error));
+        }
+        if *own {
+            continue;
+        }
+        if let Err(error) = probe.queue_declare(queue.clone(), pattern_queue_options(), FieldTable::default()).await {
+            return Err(declare_refused("queue", queue.as_str(), error));
+        }
+    }
+    let _ = probe.close(200, "checked".into()).await;
+    Ok(())
 }
 
 /// The server side of a bound link: the channel its pattern consumers and replies share, the
@@ -1018,12 +1088,20 @@ impl ServerSide {
     /// connection is let go at once.
     fn close_after_writes(self: Arc<Self>, tasks: Vec<AbortHandle>) -> oneshot::Receiver<Result<(), BoxError>> {
         let (flush, flushed) = oneshot::channel();
+        // Each answered call's delivery, acknowledged once its `Unavailable` is published and
+        // before the connection closes.
+        let mut answered_calls = Vec::new();
         {
             let mut table = self.calls.close();
             for (_, call) in table.held.drain() {
                 let error = ErrorBody::new(ErrorKind::Unavailable, SHUTDOWN_MESSAGE, Details::new());
                 match self.codec.encode_frame(&Frame::err(call.id, error)) {
-                    Ok(bytes) => drop(write(&self.writes, call.reply, call.correlation, None, bytes)),
+                    Ok(bytes) => {
+                        let published = write(&self.writes, call.reply, call.correlation, None, bytes);
+                        if let Some(settlement) = call.settlement {
+                            answered_calls.push((published, settlement));
+                        }
+                    }
                     Err(error) => tracing::debug!(%error, "the RabbitMQ link could not encode the shutdown answer of a call it held at `close`"),
                 }
             }
@@ -1037,6 +1115,15 @@ impl ServerSide {
             let outcome = {
                 let closing = async {
                     let _ = flushed.await;
+                    // An answer that did not publish leaves its request unacknowledged, for the
+                    // broker to hand to the next instance: its caller was told nothing.
+                    for (published, settlement) in answered_calls {
+                        if published.await.is_ok()
+                            && let Err(error) = settlement.settle(true).await
+                        {
+                            tracing::warn!(%error, "the RabbitMQ link could not settle a delivery it answered at `close`");
+                        }
+                    }
                     self.connection.close(200, "close".into()).await.map_err(BoxError::from)
                 };
                 match select(pin!(closing), grace).await {
@@ -1068,35 +1155,33 @@ impl ServerSide {
         let call_headers = call_headers(headers);
         let reply_to = delivery.properties.reply_to().as_ref().map(|reply| reply.as_str().to_owned());
         let correlation = delivery.properties.correlation_id().as_ref().map(|id| id.as_str().to_owned());
-        let acker = delivery.acker;
+        let settlement = Arc::new(Settlement(Mutex::new(Some(delivery.acker))));
         let runtime = self.runtime.handle().clone();
         // Settled once the handler completes, so the queue redelivers a call whose server died
-        // mid-handler: at-least-once.
-        let ack = Ack::new(move |accepted| {
-            runtime.spawn(async move {
-                let settled = if accepted {
-                    acker.ack(BasicAckOptions::default()).await
-                } else {
-                    acker.reject(BasicRejectOptions { requeue: false }).await
-                };
-                if let Err(error) = settled {
-                    tracing::warn!(%error, "the RabbitMQ link could not settle a delivery");
-                }
-            });
-        });
+        // mid-handler: at-least-once. A call `close` answers `Unavailable` is settled there.
+        let ack = {
+            let settlement = Arc::clone(&settlement);
+            Ack::new(move |accepted| {
+                runtime.spawn(async move {
+                    if let Err(error) = settlement.settle(accepted).await {
+                        tracing::warn!(%error, "the RabbitMQ link could not settle a delivery");
+                    }
+                });
+            })
+        };
         let data = Data::new(delivery.data);
         match (reply_to, kind.as_deref()) {
             (None, None) => self.deliver(Delivery { frame: Frame::evt(pattern, call_headers, data), reply: None, ack }),
             (Some(reply), None) => {
-                let key = correlation.clone().unwrap_or_else(|| reply.clone());
+                let key = held_key(correlation.as_deref(), &self.calls);
                 // A request delivered once `close` has closed the table is left unsettled, and
                 // the broker hands it on once the connection closes.
-                let Some((id, path)) = self.hold(key, reply, correlation) else { return };
+                let Some((id, path)) = self.hold(key, reply, correlation, Some(settlement)) else { return };
                 self.deliver(Delivery { frame: Frame::req(id, pattern, call_headers, data), reply: Some(path), ack });
             }
             (Some(reply), Some(OPEN)) => {
-                let key = correlation.clone().unwrap_or_else(|| reply.clone());
-                let Some((id, path)) = self.hold(key, reply.clone(), correlation.clone()) else { return };
+                let key = held_key(correlation.as_deref(), &self.calls);
+                let Some((id, path)) = self.hold(key, reply.clone(), correlation.clone(), Some(settlement)) else { return };
                 // The caller holds the request's items until this arrives, so they reach the
                 // control exchange after the call is held here.
                 if let Err(error) = write(&self.writes, reply, correlation, Some(OPENED), Bytes::new()).await {
@@ -1125,8 +1210,9 @@ impl ServerSide {
     }
 
     /// Holds a call under `key`, its `correlation_id`, the key its control messages carry; `None`
-    /// once `close` has closed the table.
-    fn hold(&self, key: String, reply: String, correlation: Option<String>) -> Option<(u64, ReplyPath)> {
+    /// once `close` has closed the table. `settlement` is the call's delivery, which `close`
+    /// acknowledges when it answers the call.
+    fn hold(&self, key: String, reply: String, correlation: Option<String>, settlement: Option<Arc<Settlement>>) -> Option<(u64, ReplyPath)> {
         let writes = self.writes.clone();
         let codec = self.codec;
         let calls = Arc::clone(&self.calls);
@@ -1146,7 +1232,7 @@ impl ServerSide {
             drop(table);
             Box::pin(async move { written?.await })
         });
-        let id = self.calls.hold(key, Held { id: 0, path: path.clone(), reply, correlation })?;
+        let id = self.calls.hold(key, Held { id: 0, path: path.clone(), reply, correlation, settlement })?;
         Some((id, path))
     }
 }
@@ -1258,6 +1344,31 @@ struct Held {
     path: ReplyPath,
     reply: String,
     correlation: Option<String>,
+    /// The request's delivery, which `close` acknowledges once the call is answered
+    /// `Unavailable`: the caller has its answer, so the call is done and a redelivery would run
+    /// it a second time.
+    settlement: Option<Arc<Settlement>>,
+}
+
+/// A request's broker delivery, settled once: whichever of the handler's completion and `close`
+/// gets there first settles it, and the other finds it gone.
+struct Settlement(Mutex<Option<lapin::Acker>>);
+
+impl Settlement {
+    async fn settle(&self, accepted: bool) -> lapin::Result<()> {
+        let Some(acker) = lock(&self.0).take() else { return Ok(()) };
+        let settled = if accepted { acker.ack(BasicAckOptions::default()).await } else { acker.reject(BasicRejectOptions { requeue: false }).await };
+        settled.map(drop)
+    }
+}
+
+/// The key a call is held under: the `correlation_id` its control messages carry, or, for a
+/// request a non-ulo publisher sent without one, a number `calls` draws, unique for the side's
+/// life. Keying by `reply_to` would let two such requests from one publisher overwrite each other,
+/// and a delivery tag repeats on the channel lapin's recovery opens, while a call delivered on
+/// the lost one may still be held.
+fn held_key(correlation: Option<&str>, calls: &Calls) -> String {
+    correlation.map_or_else(|| format!("uncorrelated:{}", calls.next.fetch_add(1, Ordering::Relaxed)), str::to_owned)
 }
 
 impl Calls {
@@ -1389,7 +1500,7 @@ impl ClientSide {
                 if let Err(refused) = header_names(&headers) {
                     return drop(answer.send(Err(refused)));
                 }
-                let mut properties = BasicProperties::default();
+                let mut properties = BasicProperties::default().with_delivery_mode(PERSISTENT);
                 if let Some(table) = amqp_headers(&headers, None) {
                     properties = properties.with_headers(table);
                 }
@@ -1458,7 +1569,7 @@ impl ClientSide {
         if lock(&self.exchanges).contains(exchange.as_str()) {
             return Ok(());
         }
-        self.channel.exchange_declare(exchange.clone(), ExchangeKind::Fanout, ExchangeDeclareOptions::default(), FieldTable::default()).await?;
+        self.channel.exchange_declare(exchange.clone(), ExchangeKind::Fanout, event_exchange_options(), FieldTable::default()).await?;
         lock(&self.exchanges).insert(exchange.as_str().to_owned());
         Ok(())
     }
@@ -1590,7 +1701,7 @@ impl ClientSide {
     /// A `mandatory` publish through the default exchange: a queue named after the pattern takes
     /// it, and with none the broker returns it, which is the miss signal.
     async fn publish_request(&self, pattern: ShortString, call: u64, headers: &CallHeaders, kind: Option<&str>, body: &[u8]) -> lapin::Result<PublisherConfirm> {
-        let mut properties = BasicProperties::default().with_reply_to(REPLY_TO.into()).with_correlation_id(self.correlation(call).into());
+        let mut properties = BasicProperties::default().with_reply_to(REPLY_TO.into()).with_correlation_id(self.correlation(call).into()).with_delivery_mode(PERSISTENT);
         if let Some(table) = amqp_headers(headers, kind) {
             properties = properties.with_headers(table);
         }
@@ -1646,15 +1757,27 @@ async fn route_replies(side: Arc<ClientSide>, mut replies: Consumer, frames: mps
     }
 }
 
-/// AMQP headers from a call's headers. A field table is a map, so a name repeated in the call
-/// keeps its last value.
+/// AMQP headers from a call's headers. A field table is a map, so a name repeated in the call is
+/// written as an array of its values, in order, which [`call_headers`] reads back as the repeats.
 fn amqp_headers(headers: &CallHeaders, kind: Option<&str>) -> Option<FieldTable> {
     if headers.is_empty() && kind.is_none() {
         return None;
     }
     let mut table = FieldTable::default();
     for (name, value) in headers.iter() {
-        table.insert(name.into(), AMQPValue::LongString(value.into()));
+        let value = AMQPValue::LongString(value.into());
+        match table.inner().get(name) {
+            None => drop(table.insert(name.into(), value)),
+            Some(AMQPValue::FieldArray(values)) => {
+                let mut values = values.clone();
+                values.push(value);
+                table.insert(name.into(), AMQPValue::FieldArray(values));
+            }
+            Some(first) => {
+                let values = vec![first.clone(), value];
+                table.insert(name.into(), AMQPValue::FieldArray(values.into()));
+            }
+        }
     }
     if let Some(kind) = kind {
         table.insert(KIND.into(), AMQPValue::LongString(kind.into()));
@@ -1674,6 +1797,10 @@ fn header_text(value: &AMQPValue) -> Option<String> {
         AMQPValue::LongInt(value) => Some(value.to_string()),
         AMQPValue::LongUInt(value) => Some(value.to_string()),
         AMQPValue::LongLongInt(value) => Some(value.to_string()),
+        AMQPValue::Float(value) => Some(value.to_string()),
+        AMQPValue::Double(value) => Some(value.to_string()),
+        AMQPValue::Timestamp(value) => Some(value.to_string()),
+        AMQPValue::ByteArray(bytes) => std::str::from_utf8(bytes.as_slice()).ok().map(str::to_owned),
         _ => None,
     }
 }
@@ -1682,8 +1809,10 @@ fn kind_of(headers: Option<&FieldTable>) -> Option<String> {
     headers?.inner().iter().find(|(name, _)| name.as_str() == KIND).and_then(|(_, value)| header_text(value))
 }
 
-/// The call's headers from the AMQP headers: text and scalar values as text; tables, arrays and
-/// byte arrays, which a header string cannot carry, are left out.
+/// The call's headers from the AMQP headers: text, numbers, booleans, timestamps and UTF-8 byte
+/// arrays as text, and an array of them as the name repeated once per element; tables, decimals,
+/// void values and byte arrays that are not UTF-8, which a header string cannot carry, are left
+/// out.
 fn call_headers(headers: Option<&FieldTable>) -> CallHeaders {
     let mut out = CallHeaders::new();
     if let Some(headers) = headers {
@@ -1691,8 +1820,17 @@ fn call_headers(headers: Option<&FieldTable>) -> CallHeaders {
             if name.as_str() == KIND {
                 continue;
             }
-            if let Some(text) = header_text(value) {
-                out.insert(name.as_str(), text);
+            match value {
+                AMQPValue::FieldArray(values) => {
+                    for text in values.as_slice().iter().filter_map(header_text) {
+                        out.insert(name.as_str(), text);
+                    }
+                }
+                value => {
+                    if let Some(text) = header_text(value) {
+                        out.insert(name.as_str(), text);
+                    }
+                }
             }
         }
     }
@@ -1733,6 +1871,53 @@ mod tests {
     /// marker's own `Display` is its label.
     fn wrapped_text(refused: &BoxError) -> String {
         refused.downcast_ref::<Permanent>().and_then(std::error::Error::source).map_or_else(|| refused.to_string(), ToString::to_string)
+    }
+
+    /// A name repeated in a call reaches the broker as an array of its values and a reader returns
+    /// the repeats in order, so no value is lost between two ulo peers. Planted break:
+    /// `amqp_headers` inserting each pair into the table, the last of a repeated name winning.
+    #[test]
+    fn a_repeated_header_name_survives_the_field_table() {
+        let mut sent = CallHeaders::new();
+        sent.insert("x-tag", "a");
+        sent.insert("x-other", "z");
+        sent.insert("x-tag", "b");
+        sent.insert("x-tag", "c");
+        let table = amqp_headers(&sent, None).expect("a table");
+        let read = call_headers(Some(&table));
+        assert_eq!(read.iter().filter(|(name, _)| *name == "x-tag").map(|(_, value)| value).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(read.get("x-other"), Some("z"));
+    }
+
+    /// A header an AMQP publisher writes as a float, a timestamp, UTF-8 bytes or an array reaches
+    /// the handler as text, and one that has no text form does not. Planted break: `header_text`
+    /// without the `Float`, `Double`, `Timestamp` and `ByteArray` arms.
+    #[test]
+    fn headers_written_as_other_scalar_types_reach_the_handler_as_text() {
+        let mut table = FieldTable::default();
+        table.insert("float".into(), AMQPValue::Float(1.5));
+        table.insert("double".into(), AMQPValue::Double(2.25));
+        table.insert("stamp".into(), AMQPValue::Timestamp(1_700_000_000));
+        table.insert("bytes".into(), AMQPValue::ByteArray(b"raw".to_vec().into()));
+        table.insert("binary".into(), AMQPValue::ByteArray(vec![0xff, 0xfe].into()));
+        table.insert("table".into(), AMQPValue::FieldTable(FieldTable::default()));
+        table.insert("many".into(), AMQPValue::FieldArray(vec![AMQPValue::LongInt(1), AMQPValue::Boolean(true)].into()));
+        let read = call_headers(Some(&table));
+        assert_eq!(read.get("float"), Some("1.5"));
+        assert_eq!(read.get("double"), Some("2.25"));
+        assert_eq!(read.get("stamp"), Some("1700000000"));
+        assert_eq!(read.get("bytes"), Some("raw"));
+        assert_eq!(read.iter().filter(|(name, _)| *name == "many").map(|(_, value)| value).collect::<Vec<_>>(), ["1", "true"]);
+        assert!(read.get("binary").is_none() && read.get("table").is_none(), "a value with no text form reached the handler: {read:?}");
+    }
+
+    /// Two requests from one publisher with a `reply_to` and no `correlation_id` are held apart.
+    /// Planted break: `held_key` answering the `reply_to`.
+    #[test]
+    fn requests_without_a_correlation_id_are_held_apart() {
+        let calls = Calls::new();
+        assert_ne!(held_key(None, &calls), held_key(None, &calls));
+        assert_eq!(held_key(Some("client.7"), &calls), "client.7");
     }
 
     /// One URL, redacted whole: a comma inside the password does not split it.
@@ -1783,7 +1968,7 @@ mod tests {
     fn a_call_is_not_held_once_close_has_closed_the_table() {
         let calls = Calls::new();
         let path = ReplyPath::new(|_| -> BoxFuture<'static, Result<(), BoxError>> { Box::pin(std::future::ready(Ok(()))) });
-        let held = || Held { id: 0, path: path.clone(), reply: "reply".to_owned(), correlation: None };
+        let held = || Held { id: 0, path: path.clone(), reply: "reply".to_owned(), correlation: None, settlement: None };
         assert!(calls.hold("before".to_owned(), held()).is_some(), "an open table refused a call");
         drop(calls.close());
         assert_eq!(calls.hold("after".to_owned(), held()), None, "a closed table held a call");
@@ -2187,7 +2372,7 @@ mod tests {
                 tags: Vec::new(),
                 deliveries: Mutex::new(None),
             });
-            let (_id, path) = side.hold("call".to_owned(), reply.to_owned(), Some("call".to_owned())).expect("the table is open");
+            let (_id, path) = side.hold("call".to_owned(), reply.to_owned(), Some("call".to_owned()), None).expect("the table is open");
             let link = RabbitMq::url("amqp://127.0.0.1:1");
             lock(&link.state).server = Some((side, vec![consumer]));
             let (stopped, release) = gate::stop(reply);

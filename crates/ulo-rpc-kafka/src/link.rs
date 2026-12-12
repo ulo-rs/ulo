@@ -10,12 +10,12 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
-use rdkafka::client::DefaultClientContext;
+use rdkafka::client::{ClientContext, DefaultClientContext};
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, StreamConsumer};
 use rdkafka::error::KafkaError;
 use rdkafka::message::{Header, Headers, Message, OwnedHeaders, OwnedMessage};
-use rdkafka::producer::{FutureProducer, FutureRecord};
+use rdkafka::producer::{DeliveryResult, FutureProducer, FutureRecord, ProducerContext, ThreadedProducer};
 use rdkafka::types::RDKafkaErrorCode;
 use rdkafka::util::Timeout;
 use rdkafka::{Offset, TopicPartitionList};
@@ -59,7 +59,13 @@ const CONTROL: &str = "ulo.rpc.control";
 const MAX_MESSAGE: u64 = 1_000_000;
 
 /// How long librdkafka keeps trying to deliver one record, in place of its five-minute default.
-const DELIVERY_TIMEOUT: &str = "30000";
+/// Longer than [`PROPAGATION`], so a record to a topic the broker does not have fails as an
+/// unknown topic, the miss signal, rather than racing the delivery timeout.
+const DELIVERY_TIMEOUT: &str = "45000";
+
+/// How long librdkafka holds a record for a topic whose metadata has not arrived before it fails
+/// it as an unknown topic: its default, set so [`DELIVERY_TIMEOUT`] is measured against it.
+const PROPAGATION: &str = "30000";
 
 /// How long a record waits for room in librdkafka's queue before its produce fails.
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -106,10 +112,10 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may be
 /// polled on any executor or on a plain thread. A link built outside a runtime and given none is
 /// refused where a client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
-/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `bind`.
+/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `listen`.
 ///
 /// A server's `listen` returns once every consumer of its own is assigned, so a control record or
-/// an event declared `every_instance` produced after `bind` returns is read, and fails as `Bind`,
+/// an event declared `every_instance` produced after `listen` returns is read, and fails as `Bind`,
 /// with [`ConnectTimedOut`], when it has not returned within
 /// [`connect_within`](Self::connect_within).
 ///
@@ -203,7 +209,7 @@ impl Kafka {
     /// Any other entry is refused where a client takes the link and by a server's `prepare`, and
     /// so is one holding `@`: a broker carries no credentials, which [`sasl`](Self::sasl) takes.
     /// `ssl://` entries mixed with plaintext ones are refused there too. Nothing connects here: the
-    /// server side connects at `bind`, the client side on its first call.
+    /// server side connects at `listen`, the client side on its first call.
     ///
     /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
     /// it one with [`with_handle`](Self::with_handle).
@@ -293,11 +299,10 @@ impl Kafka {
 
     /// The topic the client reads its replies on, one per logical client and reused across its
     /// restarts. Unset, each connection of the client creates `ulo.rpc.reply.<id>` under a fresh id,
-    /// and the link deletes none of them. The client reads it as a consumer group named as the
-    /// topic, so two clients running at once must not share one: Kafka splits the topic's
-    /// partitions between them, and a reply read by the client that did not send the call is
-    /// dropped. At the default of one partition, the client holding it reads every reply and each
-    /// call of the other ends at its own `Timeout`. A server ignores it.
+    /// and the link deletes none of them. Each connection reads every partition of the topic from
+    /// its end at the connect, outside any consumer group and committing no offset, and drops a
+    /// reply to a call that is not its own, so clients running at once may share a topic, each
+    /// reading the others' replies and discarding them. A server ignores it.
     ///
     /// A name Kafka names no topic, by the rule patterns follow, or one colliding with the link's
     /// control topic `ulo.rpc.control` once `.` and `_` are read as one character, is refused
@@ -317,7 +322,7 @@ impl Kafka {
         self
     }
 
-    /// Partitions for each topic the link creates, a handler's topic at `bind` and the client's
+    /// Partitions for each topic the link creates, a handler's topic at `listen` and the client's
     /// reply topic; 1 unset. The control topic is created with one. A topic that already exists
     /// keeps its own. A value below 1 is refused where the link is taken: by a server's `prepare`,
     /// and by `RpcClient::new` as `UnusableLink`.
@@ -549,7 +554,7 @@ impl Link for Kafka {
     async fn prepare(&mut self, app: &AppHandle) -> Result<(), BoxError> {
         self.usable()?;
         if self.connect_within.is_zero() {
-            return Err("the Kafka link's `connect_within` is zero, so no server could bind within it".into());
+            return Err("the Kafka link's `connect_within` is zero, so no server could listen within it".into());
         }
         match &self.group {
             Some(group) if group.is_empty() => return Err("the Kafka link's group is empty".into()),
@@ -559,7 +564,7 @@ impl Link for Kafka {
         self.timer = app.timer().cloned();
         self.app_runtime = app.runtime().cloned();
         // `listen` connects on the link's runtime: one that has shut down is refused here, beside
-        // the configuration, before any server binds.
+        // the configuration, before any server listens.
         self.runtime()?.run(async {}).await.map_err(Permanent::new)?;
         Ok(())
     }
@@ -586,9 +591,9 @@ impl Link for Kafka {
     /// `group.id`, `<group>.every.<uuid>`, is this instance's and commits nothing, so the broker
     /// keeps no group or offset for it. Each partition's end is read before the assignment and
     /// the consumer assigned that offset (`own_consumer`), and `listen` returns once both
-    /// consumers are assigned, its last step, so a record produced after `bind` returns is read.
+    /// consumers are assigned, its last step, so a record produced after `listen` returns is read.
     ///
-    /// A partition added to such a topic after `bind` is not read: an event produced there reaches
+    /// A partition added to such a topic after `listen` is not read: an event produced there reaches
     /// none of the instances already listening, and one started later reads it from its end. Each
     /// instance reads the partition count of the topics it reads every partition of every five
     /// minutes, librdkafka's metadata refresh interval, and logs a `warn` naming the topic and both
@@ -705,20 +710,19 @@ impl Link for Kafka {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let reply_topic = self.reply_topic.clone().unwrap_or_else(|| format!("ulo.rpc.reply.{id}"));
         let (partitions, replication, client_producer) = (self.partitions, self.replication, self.client_producer);
+        let group = format!("{reply_topic}.{id}");
         let (replies, producer) = {
             let reply_topic = reply_topic.clone();
             runtime
                 .run(async move {
                     create_topics(&base, std::slice::from_ref(&reply_topic), partitions, replication).await?;
 
-                    // One group per reply topic reads every partition of it; `earliest` keeps a
-                    // reply that lands before the group's first assignment.
-                    let mut config = base.clone();
-                    config.set("group.id", &reply_topic).set("enable.auto.commit", "true").set("auto.offset.reset", "earliest");
-                    // Detached from its creation, so a step after it that fails drops it on a
-                    // thread of its own rather than on the worker polling this.
-                    let replies: Detached<StreamConsumer> = Detached::new(config.create()?);
-                    replies.subscribe(&[reply_topic.as_str()])?;
+                    // The connection's own consumer, assigned every partition of the reply topic
+                    // at its end outside any group, so a second client naming the same topic
+                    // reads every reply too and drops the ones that are not its own. A call's
+                    // request goes out only after `connect` returns, so an offset read here
+                    // precedes every reply to it.
+                    let (replies, _) = own_consumer(&base, group, vec![reply_topic.clone()]).await?.assign()?;
                     Ok::<_, BoxError>((replies, client_producer(&base)?))
                 })
                 .await??
@@ -1014,14 +1018,74 @@ fn is_host_port(address: &str) -> bool {
     }
 }
 
+/// The broker refused the link's SASL login: the user or the password is wrong, the mechanism
+/// is not one the broker enables for the user, or the broker's listener takes no SASL. Fails a
+/// server's `listen` and a client's connect in place of the [`ConnectTimedOut`] or the admin
+/// client's own timeout the refusal otherwise ends in. librdkafka's own text for the refusal is not carried, since nothing bounds what it
+/// quotes, and the error names neither the user nor the password.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct LoginRejected {
+    _private: (),
+}
+
+impl std::fmt::Display for LoginRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Kafka broker rejected the link's SASL login: check the user, the password, the mechanism and that the broker's listener takes SASL")
+    }
+}
+
+impl std::error::Error for LoginRejected {}
+
+/// A client context that records librdkafka's report of a rejected login, which reaches an
+/// application no other way, and passes every other report on as the default context does.
+struct LoginWatch {
+    rejected: watch::Sender<bool>,
+}
+
+impl LoginWatch {
+    fn new() -> (LoginWatch, watch::Receiver<bool>) {
+        let (rejected, watching) = watch::channel(false);
+        (LoginWatch { rejected }, watching)
+    }
+}
+
+impl ProducerContext for LoginWatch {
+    type DeliveryOpaque = ();
+
+    fn delivery(&self, _: &DeliveryResult<'_>, (): ()) {}
+}
+
+impl ClientContext for LoginWatch {
+    fn error(&self, error: KafkaError, reason: &str) {
+        if matches!(error, KafkaError::Global(RDKafkaErrorCode::Authentication)) {
+            tracing::warn!("a Kafka broker rejected the link's SASL login");
+            self.rejected.send_replace(true);
+        } else {
+            DefaultClientContext.error(error, reason);
+        }
+    }
+}
+
 /// Creates `topics`, an existing one being no failure. The admin client is [`Detached`]: its drop
 /// joins its polling thread, which polls with a 100 ms timeout, and on a runtime worker that drop
 /// stalls every task scheduled there for as long.
 async fn create_topics(base: &ClientConfig, topics: &[String], partitions: i32, replication: i32) -> Result<(), BoxError> {
+    let (watch, mut rejected) = LoginWatch::new();
+    // A client that polls the main queue, where librdkafka puts its report of a rejected login: the
+    // admin client polls its results' queue alone. Made only where the link logs in.
+    let _login: Option<Detached<ThreadedProducer<LoginWatch>>> =
+        if base.get("sasl.mechanism").is_some() { Some(Detached::new(base.create_with_context(watch)?)) } else { None };
     let admin: Detached<AdminClient<DefaultClientContext>> = Detached::new(base.create()?);
     let new: Vec<NewTopic<'_>> =
         topics.iter().map(|topic| NewTopic::new(topic, partitions, TopicReplication::Fixed(replication))).collect();
-    for result in admin.create_topics(&new, &AdminOptions::new()).await? {
+    // The admin client is the first one the link creates on either side, so it meets a broker
+    // refusing the login first, and the request it waits on then never answers.
+    let results = tokio::select! {
+        results = admin.create_topics(&new, &AdminOptions::new()) => results?,
+        Ok(_) = rejected.wait_for(|rejected| *rejected) => return Err(LoginRejected { _private: () }.into()),
+    };
+    for result in results {
         if let Err((topic, code)) = result
             && code != RDKafkaErrorCode::TopicAlreadyExists
         {
@@ -1041,7 +1105,7 @@ async fn create_topics(base: &ClientConfig, topics: &[String], partitions: i32, 
 /// Reading the committed offsets asks the group's coordinator, which a broker that has just
 /// started, or is moving the coordinator, may not have ready: those three errors are retried
 /// within the call's own timeout (`coordinator_retried`), waiting on the app's `timer` between
-/// attempts, until the timer refuses a wait, which fails `bind` as a permanent `RuntimeShutDown`; any other fails `bind` at once. Each broker call blocks its thread and runs on one
+/// attempts, until the timer refuses a wait, which fails `listen` as a permanent `RuntimeShutDown`; any other fails `listen` at once. Each broker call blocks its thread and runs on one
 /// of its own ([`blocking`]).
 async fn anchor(base: &ClientConfig, group: &str, topics: &[String], timer: &Arc<dyn Timer>) -> Result<(), BoxError> {
     let mut config = base.clone();
@@ -1165,19 +1229,22 @@ async fn blocking<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) 
 
 fn producer(base: &ClientConfig) -> Result<FutureProducer, BoxError> {
     let mut config = base.clone();
-    config.set("message.max.bytes", MAX_MESSAGE.to_string()).set("message.timeout.ms", DELIVERY_TIMEOUT);
+    config
+        .set("message.max.bytes", MAX_MESSAGE.to_string())
+        .set("message.timeout.ms", DELIVERY_TIMEOUT)
+        .set("topic.metadata.propagation.max.ms", PROPAGATION);
     Ok(config.create()?)
 }
 
 /// A consumer of `topics` to be assigned every partition of each at its end, outside any group's
-/// rebalancing, so it reads from `bind` on rather than from a first assignment seconds later: the
+/// rebalancing, so it reads from `listen` on rather than from a first assignment seconds later: the
 /// control topic's, and the one reading the events every instance receives. Its `group.id` is
 /// this instance's own and it commits nothing.
 ///
 /// Each partition's end, its high watermark, is read here and assigned as an offset by
 /// [`Unassigned::assign`]. librdkafka resolves a logical `Offset::End` only after `assign` has
 /// returned, when its fetcher first asks the partition's leader, so a record produced between
-/// `bind` returning and that answer would be skipped; an offset read first puts every record
+/// `listen` returning and that answer would be skipped; an offset read first puts every record
 /// produced after the read at or past it.
 async fn own_consumer(base: &ClientConfig, group: String, topics: Vec<String>) -> Result<Unassigned, BoxError> {
     let mut config = base.clone();
@@ -1296,7 +1363,7 @@ fn compare_counts(topics: &mut [(String, usize)], counts: Vec<Result<usize, BoxE
 /// `watched`, each a consumer of the server's own beside the topics it was assigned every
 /// partition of and the count it was assigned, and logs a `warn` naming the topic and both counts
 /// when the count read differs from the last one known, a topic deleted since counting as 0
-/// partitions. Such a consumer reads the partitions it was assigned at `bind` and no other, so a
+/// partitions. Such a consumer reads the partitions it was assigned at `listen` and no other, so a
 /// record produced to a partition added since reaches none of the instances already listening.
 /// Each topic is read on its own: a read that fails is logged at `debug` naming its topic and read
 /// again at the next refresh, and the other topics' counts are compared as read. Ends once the
@@ -1324,7 +1391,7 @@ async fn watch_partitions(mut phase: watch::Receiver<Phase>, mut watched: Vec<As
                             before,
                             after,
                             "a topic the Kafka link reads every partition of has {after} partitions where it had {before}; this instance reads the \
-                             partitions it was assigned at `bind` and no other, so a record produced to another reaches no instance already listening"
+                             partitions it was assigned at `listen` and no other, so a record produced to another reaches no instance already listening"
                         ),
                         Seen::Unread { topic, error } => {
                             tracing::debug!(topic = topic.as_str(), %error, "the Kafka link could not read the partition count of a topic it reads every partition of");
@@ -2003,7 +2070,7 @@ impl ClientSide {
 /// own.
 async fn route_replies(
     side: Arc<ClientSide>,
-    replies: Detached<StreamConsumer>,
+    replies: Arc<Detached<StreamConsumer>>,
     frames: mpsc::UnboundedSender<Frame>,
     mut closing: oneshot::Receiver<()>,
     writes: ordered::Sender<Job>,
@@ -2048,7 +2115,10 @@ async fn route_replies(
             break;
         }
     }
-    let _ = drop_detached(replies.into_inner()).await;
+    // The router holds the only reference; were another to exist, the last drop detaches it.
+    if let Ok(replies) = Arc::try_unwrap(replies) {
+        let _ = drop_detached(replies.into_inner()).await;
+    }
 }
 
 /// A record's delivery report, once librdkafka has queued the record.
@@ -2995,7 +3065,7 @@ mod tests {
 
     /// A server's consumers of its own, against a broker in a container of its own per test:
     /// `listen` returns once each is assigned, within `connect_within`, and the partition watcher
-    /// logs a topic whose partition count changed after `bind`. The connect bound and the
+    /// logs a topic whose partition count changed after `listen`. The connect bound and the
     /// watcher's refresh run on a scripted clock, so neither elapses in real time.
     #[cfg(feature = "integration")]
     mod own_consumers {
@@ -3181,7 +3251,7 @@ mod tests {
         /// assigned. Held before its `assign`, `listen` has not returned while events are
         /// produced, and once released it returns and every event reaches it: those produced
         /// while the assignment was held, after the partition's end was read, and the twenty
-        /// produced after `bind`. Planted break: the partitions assigned at librdkafka's logical
+        /// produced after `listen`. Planted break: the partitions assigned at librdkafka's logical
         /// end rather than at the end read before `assign`.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn bind_returns_once_its_own_consumer_is_assigned() {
@@ -3259,7 +3329,7 @@ mod tests {
         }
 
         /// A topic read in full by a consumer of the server's own whose partition count changes
-        /// after `bind` is logged at `warn` once, at the next refresh, naming the topic and both
+        /// after `listen` is logged at `warn` once, at the next refresh, naming the topic and both
         /// counts; a refresh finding no change logs nothing. Planted break: the watcher not
         /// spawned.
         #[test]
