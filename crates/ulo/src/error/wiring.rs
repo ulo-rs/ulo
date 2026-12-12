@@ -491,7 +491,11 @@ pub enum WiringError {
         /// segment, with the module exporting it.
         near: Option<(KeyName, ModuleName)>,
     },
-    /// An injection point whose key the module sees from several sources.
+    /// An injection point whose key the module sees from several sources. A module's own binding
+    /// does not shadow an export it sees: a module that binds a key and imports another module
+    /// exporting it, or sees a global module exporting it, sees two sources, and a read of the
+    /// key is refused here. Resolve it by dropping one of the two, or by qualifying one of the
+    /// bindings (`.qualified::<Q>()`).
     #[non_exhaustive]
     Ambiguous {
         /// The key read.

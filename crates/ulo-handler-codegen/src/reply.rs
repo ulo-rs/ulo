@@ -18,17 +18,22 @@ use crate::paths::Paths;
 /// (&&&<transport>::__private::IntoReplyProbe::<Marker, _>::new(out)).__ulo_into_reply(&cx)
 /// ```
 ///
-/// with `ViaCallError`, `ViaBoxError` and `ViaValue` imported anonymously. The transport is the
+/// with `ViaCallError`, `ViaBoxError`, `ViaRefused` and `ViaValue` imported anonymously. The transport is the
 /// probe type's parameter, since method lookup checks an impl's where-clauses and never a
 /// method's, and `V: IntoReply<T>` is one of them.
 ///
-/// The probe has three arms, implemented on `&&IntoReplyProbe`, `&IntoReplyProbe` and
-/// `IntoReplyProbe`. Method lookup on `&&&IntoReplyProbe` tries the most-referenced receiver
-/// first, so the first arm that applies wins:
+/// The probe has four arms, implemented on `&&IntoReplyProbe`, `&&&IntoReplyProbe`,
+/// `&IntoReplyProbe` and `IntoReplyProbe`. Method lookup on `&&&IntoReplyProbe` tries the receiver
+/// as written, which reaches the impl on `&&IntoReplyProbe`, then its autoref, which reaches the
+/// one on `&&&IntoReplyProbe`, then each dereference in turn, so the arms are tried in this order
+/// and the first that applies wins:
 ///
 /// 1. `Result<V, E: Into<CallError>>`: `Err` becomes `BoxError::from(CallError::from(e))`.
 /// 2. `Result<V, E: Into<BoxError>>`: `Err` is boxed unchanged.
-/// 3. any `V: IntoReply<T>`: the value becomes the reply.
+/// 3. any other `Result<V, E>`: refused at compile time, naming `E`. Without this arm a `Result`
+///    whose `E` is neither would reach the value arm wherever the transport answers a bare
+///    `Serialize` value, and an `Err` would be answered as data.
+/// 4. any `V: IntoReply<T>`: the value becomes the reply.
 ///
 /// The compiler resolves a type alias before method lookup, so an alias of `Result` takes the arm
 /// the `Result` takes.
@@ -38,7 +43,7 @@ pub fn reply_call(out: &Ident, cx: &Ident, paths: &Paths) -> TokenStream {
     quote! {
         {
             #[allow(unused_imports)]
-            use #transport::__private::{ViaBoxError as _, ViaCallError as _, ViaValue as _};
+            use #transport::__private::{ViaBoxError as _, ViaCallError as _, ViaRefused as _, ViaValue as _};
             (&&&#transport::__private::IntoReplyProbe::<#marker, _>::new(#out)).__ulo_into_reply(&#cx)
         }
     }

@@ -121,7 +121,7 @@ pub fn mount_hand_written<G: Gateway>(m: &mut Mount<'_>) {
 pub mod reply {
     /// The names `ulo-handler-codegen` reaches under `<transport>::__private`.
     pub mod __private {
-        pub use crate::__private::{IntoReplyProbe, ViaBoxError, ViaCallError, ViaValue};
+        pub use crate::__private::{IntoReplyProbe, ViaBoxError, ViaCallError, ViaRefused, ViaValue};
         pub use ulo_transport::__private::{Param, ViaCall, ViaContainer, controller};
     }
 }
@@ -192,10 +192,10 @@ fn encode_failure(err: BoxError) -> CallError {
 }
 
 /// The WebSocket reply probe, the shape of `ulo-transport`'s with [`Answer`] on the value side:
-/// `(&&&IntoReplyProbe::<Ws, _>::new(out)).__ulo_into_reply(&cx)`. Autoref tries three arms, the
-/// first at the deepest reference: `Result<V, E: Into<CallError>>`, then
-/// `Result<V, E: Into<BoxError>>`, then any `V`. Each arm's trait carries the value marker `M`,
-/// inferred from `V: Answer<M>`.
+/// `(&&&IntoReplyProbe::<Ws, _>::new(out)).__ulo_into_reply(&cx)`. Method lookup tries four arms
+/// in the order `ulo-transport`'s probe documents: `Result<V, E: Into<CallError>>`, then
+/// `Result<V, E: Into<BoxError>>`, then any other `Result<V, E>`, which is refused, then any `V`.
+/// Each arm's trait carries the value marker `M`, inferred from `V: Answer<M>`.
 pub struct IntoReplyProbe<T, V> {
     value: Cell<Option<V>>,
     _t: PhantomData<fn() -> T>,
@@ -240,12 +240,30 @@ impl<V: Answer<M>, E: Into<CallError>, M> ViaCallError<M> for &&IntoReplyProbe<W
     }
 }
 
-impl<V: Answer<M>, E: Into<BoxError>, M> ViaBoxError<M> for &IntoReplyProbe<Ws, Result<V, E>> {
+impl<V: Answer<M>, E: Into<BoxError>, M> ViaBoxError<M> for &&&IntoReplyProbe<Ws, Result<V, E>> {
     fn __ulo_into_reply(&self, cx: &WsCx) -> Result<Reply, BoxError> {
         match self.take()? {
             Ok(value) => value.answer(cx),
             Err(err) => Err(err.into()),
         }
+    }
+}
+
+/// The reply probe's refusal arm: `Result<V, E>` whose `E` meets neither error arm. It ranks
+/// below both and above [`ViaValue`], which a `Serialize` `Result` would otherwise reach and
+/// answer as data. Calling it fails on `E: ErrSide`, which nothing satisfies.
+pub trait ViaRefused<M, E> {
+    fn __ulo_into_reply(&self, cx: &<Ws as Transport>::Cx) -> Result<Reply, BoxError>
+    where
+        E: ulo_transport::__private::ErrSide;
+}
+
+impl<V: Answer<M>, E, M> ViaRefused<M, E> for &IntoReplyProbe<Ws, Result<V, E>> {
+    fn __ulo_into_reply(&self, _cx: &WsCx) -> Result<Reply, BoxError>
+    where
+        E: ulo_transport::__private::ErrSide,
+    {
+        unreachable!("`E: ErrSide` is satisfied by no type")
     }
 }
 

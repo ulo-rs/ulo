@@ -6,7 +6,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use ulo::testing::{ScriptedTimer, TestApp, TestServer};
-use ulo::{BoundAddr, BoxError, DrainToken, Mounted, Server, Transport, module};
+use ulo::{BoundAddr, BoxError, DrainToken, Module, ModuleDef, ModuleIdentity, Mounted, Server, Transport, module};
 use ulo_runtime_smol::testing::start;
 use ulo_runtime_smol::{Executor, Smol};
 
@@ -96,4 +96,28 @@ fn start_on_keeps_a_clock_set_after_the_runtime() {
 fn start_outside_block_on_panics() {
     let outside = async { start(TestApp::of(AppModule), Beacon).await.map(drop) };
     let _ = async_io::block_on(outside);
+}
+
+struct Greeting(&'static str);
+
+struct Greeted;
+
+impl Module for Greeted {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.value(Greeting("production"));
+    }
+}
+
+#[test]
+fn start_takes_an_app_whose_last_call_is_an_override() {
+    smol().block_on(async {
+        let app = TestApp::of(Greeted).override_value::<Greeting>(Arc::new(Greeting("test")));
+        let served = start(app, Beacon).await.expect("starts");
+        assert_eq!(served.handle().get::<Greeting>().await.expect("bound").0, "test");
+        served.close().await.expect("close is clean");
+    });
 }

@@ -7,7 +7,7 @@
 //! `connect` with `ConnectError::Hook` and the `FailureReason` that says how.
 //!
 //! Trait hooks come from a hand-written `Construct` impl (`hooked!`); closure hooks from a binding
-//! handle or the module. Only a trait can register `OnApplicationBootstrap`. Shutdown-side failures
+//! handle or the module, `on_bootstrap` among them. Shutdown-side failures
 //! (a hook that panics, times out or is skipped) are in `shutdown.rs`.
 //!
 //! Timeouts run on `Frozen`, whose every sleep ends at once, so an item that is still pending when
@@ -269,6 +269,47 @@ async fn a_failing_bootstrap_hook_fails_connect_after_every_init_hook_ran() {
         "init hooks all ran; bootstrap stopped at the failing one, so the next bootstrap hook did not, and every \
          initialized binding's destroy hook ran in reverse (`startup_teardown.rs`)"
     );
+}
+
+#[tokio::test]
+async fn closure_bootstrap_hooks_of_a_binding_and_a_module_run_after_every_init_hook() {
+    let log = Log::new();
+    let l = log.clone();
+    let app = connects(Mod::<A>::new(move |m| {
+        m.singleton(|| async { S1 }).on_bootstrap(log_init!(l, "s1 bootstrap")).on_init(log_init!(l, "s1 init"));
+        m.on_bootstrap(log_init!(l, "module bootstrap"));
+        m.on_init(log_init!(l, "module init"));
+        m.singleton(|| async { S2 }).on_init(log_init!(l, "s2 init"));
+    }))
+    .await;
+    assert_eq!(
+        log.events(),
+        ["s1 init", "s2 init", "module init", "s1 bootstrap", "module bootstrap"],
+        "every init hook, the module's included, runs before the first bootstrap hook"
+    );
+    close(app).await;
+}
+
+#[tokio::test]
+async fn a_failing_closure_bootstrap_hook_fails_connect_as_a_bootstrap_failure() {
+    let log = Log::new();
+    let l = log.clone();
+    let error = connect_err(Mod::<A>::new(move |m| {
+        m.singleton(|| async { S1 }).on_init(log_init!(l, "s1 init")).on_destroy(log_destroy!(l, "s1 destroy"));
+        m.singleton(|| async { S2 }).on_bootstrap(|| async { Err::<(), _>(Boom::new("bootstrap refused")) });
+    }))
+    .await;
+
+    let StartupError::Connect { error: connect_error, .. } = error else {
+        panic!("expected a hook failure, got: {error}");
+    };
+    let ConnectError::Hook { hook, key, reason, .. } = *connect_error else {
+        panic!("expected a hook failure, got: {connect_error}");
+    };
+    assert_eq!(hook, HookKind::OnApplicationBootstrap);
+    assert_eq!(key.key(), Key::of::<S2, ()>());
+    assert!(matches!(reason, FailureReason::Errored(_)), "got: {reason}");
+    assert_eq!(log.events(), ["s1 init", "s1 destroy"], "what initialized is destroyed");
 }
 
 #[tokio::test]

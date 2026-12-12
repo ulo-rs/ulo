@@ -425,6 +425,27 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
         self.push_hook(HookKind::OnModuleInit, erase_init_hook::<Args, F, E>(hook), dependencies, location)
     }
 
+    /// Adds a bootstrap hook: a closure whose parameters are injection points, returning a future
+    /// of `Result<(), E>`. `connect` runs it after every init hook has run, in the order the
+    /// singletons were built, as it runs a type's
+    /// [`OnApplicationBootstrap`](crate::OnApplicationBootstrap). An `Err`, a failed read of a
+    /// parameter, or a timeout fails `connect` as
+    /// [`ConnectError::Hook`](crate::ConnectError::Hook) naming
+    /// [`HookKind::OnApplicationBootstrap`], and every binding that initialized is destroyed.
+    ///
+    /// Bounded as [`on_init`](Self::on_init) is.
+    #[track_caller]
+    pub fn on_bootstrap<Args, F, E>(self, hook: F) -> Handle<'m, T, HookItem<Open>, C>
+    where
+        F: Factory<Args, Output = Result<(), E>>,
+        E: Into<BoxError> + Send + 'static,
+    {
+        let location = Location::caller();
+        let mut dependencies = Dependencies::default();
+        <F as Factory<Args>>::dependencies(&mut dependencies);
+        self.push_hook(HookKind::OnApplicationBootstrap, erase_init_hook::<Args, F, E>(hook), dependencies, location)
+    }
+
     /// Adds a destroy hook, a closure of injection points returning a future of `()`. It runs at
     /// shutdown after in-flight executions have drained, in the reverse of the order the
     /// singletons were built, and on a `connect` that fails once the binding has initialized.

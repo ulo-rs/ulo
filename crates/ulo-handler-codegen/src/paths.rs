@@ -14,7 +14,7 @@ pub struct Paths {
     pub core: TokenStream,
     /// The path whose `__private` module supplies what the generated call names: `Param` and
     /// `controller`, which extract each parameter and resolve the controller, the reply probe
-    /// `IntoReplyProbe` with its arms `ViaCallError`, `ViaBoxError` and `ViaValue`, and, for a
+    /// `IntoReplyProbe` with its arms `ViaCallError`, `ViaBoxError`, `ViaRefused` and `ViaValue`, and, for a
     /// transport calling [`emit::notes`](crate::emit::notes), `ParamNotes`.
     ///
     /// [`Paths::new`] points it at `ulo-transport` as the transport crate re-exports it,

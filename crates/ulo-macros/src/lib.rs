@@ -481,11 +481,13 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// container by its type, as its transport's attribute documents.
 ///
 /// A method is taken for a handler when it carries an attribute other than `doc`, `allow`,
-/// `warn`, `deny`, `expect`, `cfg`, `inline`, `must_use`, `deprecated`, `track_caller`,
-/// `#[construct]` and the markers below, read through `cfg_attr`. A method carrying none stays a
-/// plain method. A helper carrying any other attribute, `#[tracing::instrument]` or
-/// `#[rustfmt::skip]` among them, fails to compile with an error that no transport attribute read
-/// it; it goes in a separate impl block.
+/// `warn`, `deny`, `forbid`, `expect`, `cfg`, `inline`, `must_use`, `deprecated`, `track_caller`,
+/// `cold`, `target_feature`, `no_mangle`, `export_name`, `link_section`, an unsafe attribute
+/// (`#[unsafe(no_mangle)]`), `instrument`, a tool attribute (`rustfmt::skip`, `clippy::..`),
+/// `#[construct]` and the markers below, read through `cfg_attr`. A method
+/// carrying none stays a plain method. A helper carrying any other attribute, one of a crate this
+/// macro does not know, is taken for a transport's and fails to compile with an error that no
+/// transport attribute read it; it goes in a separate impl block.
 ///
 /// # Enhancers and metadata
 ///

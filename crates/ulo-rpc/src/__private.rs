@@ -199,11 +199,12 @@ impl<R> BinaryStreamNot for ReplyShapeProbe<R> {
 
 /// The reply probe the generated call names:
 /// `(&&&IntoReplyProbe::<Rpc, _>::new(out)).__ulo_into_reply(&cx)`, with `ViaCallError`,
-/// `ViaBoxError` and `ViaValue` imported anonymously.
+/// `ViaBoxError`, `ViaRefused` and `ViaValue` imported anonymously.
 ///
-/// The three arms rank the error side by autoref as `ulo-transport`'s do: `Result<V, E>` with
+/// The four arms rank the error side by autoref as `ulo-transport`'s do: `Result<V, E>` with
 /// `E: Into<CallError>` on `&&IntoReplyProbe`, `Result<V, E>` with `E: Into<BoxError>` on
-/// `&IntoReplyProbe`, any answer on `IntoReplyProbe`. The value side is an [`Answer`], whose
+/// `&&&IntoReplyProbe`, any other `Result<V, E>`, refused, on `&IntoReplyProbe`, any answer on
+/// `IntoReplyProbe`. The value side is an [`Answer`], whose
 /// marker `M` the call infers from the one impl that applies, as `Param<T, M>` does for a
 /// parameter: a reply already built or a user's own `IntoReply<Rpc>`, a stream of `Result` items,
 /// or any `Serialize` value.
@@ -253,12 +254,30 @@ impl<V: Answer<M>, E: Into<CallError>, M> ViaCallError<M> for &&IntoReplyProbe<R
     }
 }
 
-impl<V: Answer<M>, E: Into<BoxError>, M> ViaBoxError<M> for &IntoReplyProbe<Rpc, Result<V, E>> {
+impl<V: Answer<M>, E: Into<BoxError>, M> ViaBoxError<M> for &&&IntoReplyProbe<Rpc, Result<V, E>> {
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError> {
         match self.take()? {
             Ok(value) => value.answer(cx),
             Err(err) => Err(err.into()),
         }
+    }
+}
+
+/// The refusal arm of the reply probe: `Result<V, E>` whose `E` meets neither error arm. It
+/// ranks below both and above [`ViaValue`], which a `Serialize` `Result` would otherwise reach
+/// and answer as data. Calling it fails on `E: ErrSide`, which nothing satisfies.
+pub trait ViaRefused<M, E> {
+    fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>
+    where
+        E: ulo_transport::__private::ErrSide;
+}
+
+impl<V: Answer<M>, E, M> ViaRefused<M, E> for &IntoReplyProbe<Rpc, Result<V, E>> {
+    fn __ulo_into_reply(&self, _cx: &RpcCx) -> Result<Reply, BoxError>
+    where
+        E: ulo_transport::__private::ErrSide,
+    {
+        unreachable!("`E: ErrSide` is satisfied by no type")
     }
 }
 
