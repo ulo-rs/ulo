@@ -1,8 +1,9 @@
 //! What a `#[ulo_grpc::method]` handler may answer past the one form per call shape `grpc.rs`
 //! covers: well-known types on both sides, a proto with no `package`, `Response<S>` around a
-//! stream, the stream arms under a `Result`, a `tonic::Status` returned as the error by a handler
-//! or by an error handler, an error handler answering a domain error with a message or a stream of
-//! its own, `GrpcMetadata` as a parameter, and a return type spelled through aliases.
+//! stream, a stream of bare messages of a type the crate made an `IntoGrpcItem`, the stream arms
+//! under a `Result`, a `tonic::Status` returned as the error by a handler or by an error handler,
+//! an error handler answering a domain error with a message or a stream of its own,
+//! `GrpcMetadata` as a parameter, and a return type spelled through aliases.
 
 mod support;
 
@@ -197,6 +198,44 @@ impl ShapesService {
     }
 }
 
+/// A message this crate defines, as `ulo-build` would write one into it, with `Tick`'s wire form,
+/// made a reply-stream item by its own `IntoGrpcItem` impl.
+#[derive(Clone, PartialEq, prost::Message)]
+struct Beat {
+    #[prost(uint32, tag = "1")]
+    n: u32,
+}
+
+impl ulo_grpc::IntoGrpcItem for Beat {
+    type Message = Beat;
+
+    fn into_grpc_item(self) -> Result<Beat, CallError> {
+        Ok(self)
+    }
+}
+
+/// `Clock/Burst`, replying a stream of [`Beat`] where the generated marker replies `Tick`.
+struct BurstOfBeats;
+
+impl Method for BurstOfBeats {
+    const PATH: &'static str = "/codegen.probe.v1.Clock/Burst";
+    const SHAPE: ulo_grpc::Shape = ulo_grpc::Shape::ServerStreaming;
+    type Request = Ticks;
+    type Response = Beat;
+}
+
+#[controller]
+struct BeatsService;
+
+#[handlers]
+impl BeatsService {
+    /// A stream of bare messages, `1` to `count`.
+    #[ulo_grpc::method(BurstOfBeats)]
+    fn burst(&self, req: Message<Ticks>) -> impl Stream<Item = Beat> + use<> {
+        stream::iter((1..=req.0.count).map(|n| Beat { n }))
+    }
+}
+
 struct Root {
     offered: Offered,
 }
@@ -212,6 +251,7 @@ impl Module for Root {
         m.controller::<KnownTypes>();
         m.controller::<BareService>();
         m.controller::<ShapesService>();
+        m.controller::<BeatsService>();
     }
 }
 
@@ -281,6 +321,18 @@ async fn response_around_a_stream_carries_its_metadata_then_the_items() {
     let mut client = ShapesClient::new(app.channel().await);
     let reply = client.watch(request(3, false)).await.unwrap_or_else(|status| panic!("Watch failed: {status:?}"));
     assert_eq!(reply.metadata().get("x-shape").and_then(|value| value.to_str().ok()), Some("response"));
+    assert_eq!(collect(reply.into_inner()).await, vec![1, 2, 3]);
+    app.stop().await;
+}
+
+/// The orphan rule admits an `IntoGrpcItem` impl in the crate defining the message, which makes a
+/// stream of bare messages a handler's reply. Planted break: the impl for `Beat` removed, which
+/// fails the handler's compile.
+#[tokio::test]
+async fn a_stream_of_a_message_implementing_into_grpc_item_is_a_reply_stream() {
+    let (app, _) = start().await;
+    let mut client = ulo_codegen_tests::probe::clock_client::ClockClient::new(app.channel().await);
+    let reply = client.burst(request(3, false)).await.unwrap_or_else(|status| panic!("Burst failed: {status:?}"));
     assert_eq!(collect(reply.into_inner()).await, vec![1, 2, 3]);
     app.stop().await;
 }

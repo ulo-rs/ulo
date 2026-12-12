@@ -328,8 +328,9 @@ fn rendered(err: BoxError, sent: impl FnOnce(CallError) -> CallError, scrubbed: 
 /// code and the metadata as they stand. A detail of a `google.rpc` detail type or a
 /// `google.protobuf` type `to_status` writes is read by its schema, any other by its wire format
 /// ([`redact_bytes`]), and details that are no `google.rpc.Status` the same way. A status nothing
-/// in it changes is returned as it came.
-fn redacted_status(status: Status, app: &AppHandle) -> Status {
+/// in it changes is returned as it came. `GrpcCx::reply_status` runs it too, so a status answered
+/// as a reply is sent as the same status returned as an error would be.
+pub(crate) fn redacted_status(status: Status, app: &AppHandle) -> Status {
     let redact = |text: &mut String| match app.redact_text(text) {
         Cow::Owned(replaced) => {
             *text = replaced;

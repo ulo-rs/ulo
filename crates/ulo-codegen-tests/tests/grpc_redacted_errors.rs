@@ -1,9 +1,11 @@
 //! A `CallError`'s message and details reach a gRPC caller through the app's redaction: a
 //! registered secret's value is sent as `[redacted]` in the status message and in
 //! `grpc-status-details-bin`, from a handler's error, from an error `from_status` built, and from a
-//! reply stream's failing item, and from a `tonic::Status` a handler returns bare, whose message and
-//! text-bearing details are redacted and whose metadata is sent as written. A secret under four
-//! characters is not matched, and a message holding no secret is sent byte for byte.
+//! reply stream's failing item, from a `tonic::Status` a handler returns bare, from one an error
+//! handler or an interceptor answers through `GrpcCx::reply_status`, and from one either builds
+//! into a reply by hand, a passed deadline's included, each status's message and text-bearing
+//! details redacted and its metadata sent as written. A secret under four characters
+//! is not matched, and a message holding no secret is sent byte for byte.
 
 mod support;
 
@@ -12,11 +14,12 @@ use std::collections::{BTreeMap, HashMap};
 use futures_util::{Stream, StreamExt, stream};
 use tonic::Code;
 use tonic_types::StatusExt;
-use ulo::{Module, ModuleDef, ModuleIdentity, Secret, controller, handlers};
+use ulo::{BoxError, ErrorHandler, Interceptor, Module, ModuleDef, ModuleIdentity, Next, Secret, controller, handlers};
+use ulo_codegen_tests::probe::clock_client::ClockClient;
 use ulo_codegen_tests::probe::known_client::KnownClient;
 use ulo_codegen_tests::probe::shapes_client::ShapesClient;
 use ulo_codegen_tests::probe::{self, Tick, Ticks};
-use ulo_grpc::{CallError, Detail, Details, ErrorKind, Message};
+use ulo_grpc::{CallError, Detail, Details, ErrorKind, Grpc, GrpcCx, Message, Reply};
 
 use support::{Running, within};
 
@@ -107,6 +110,97 @@ fn contact() -> prost::bytes::Bytes {
     prost::Message::encode_to_vec(&packed).into()
 }
 
+/// A status with the secret in its message, in an `ErrorInfo` and in its metadata.
+fn leaking(code: Code) -> tonic::Status {
+    let details = tonic_types::ErrorDetails::with_error_info("refused", "d", HashMap::from([("key".to_owned(), SECRET.to_owned())]));
+    let mut status = tonic::Status::with_error_details(code, format!("key {SECRET} refused"), details);
+    status.metadata_mut().insert("x-key", SECRET.parse().expect("an ascii value"));
+    status
+}
+
+/// Claims every error with [`leaking`] through the context.
+struct Claim;
+
+impl ErrorHandler<Grpc> for Claim {
+    async fn handle(&self, _err: BoxError, cx: &GrpcCx) -> Result<Reply, BoxError> {
+        Ok(cx.reply_status(leaking(Code::Aborted)))
+    }
+}
+
+/// Answers in the handler's place with [`leaking`] through the context.
+struct Refuse;
+
+impl Interceptor<Grpc> for Refuse {
+    async fn intercept(&self, cx: &GrpcCx, _next: Next<'_, Grpc>) -> Result<Reply, BoxError> {
+        Ok(cx.reply_status(leaking(Code::PermissionDenied)))
+    }
+}
+
+#[controller]
+struct Answered;
+
+#[handlers]
+#[error_handlers(grpc(value = Claim))]
+impl Answered {
+    #[ulo_grpc::method(probe::shapes::Rescue)]
+    fn rescue(&self, _req: Message<Ticks>) -> Result<Tick, CallError> {
+        Err(CallError::new(ErrorKind::NotFound, "no tick"))
+    }
+
+    #[ulo_grpc::method(probe::known::Ping)]
+    #[interceptors(value = Refuse)]
+    async fn ping(&self) {}
+}
+
+/// Claims every error with [`leaking`] built into a reply by hand.
+struct ClaimByHand;
+
+impl ErrorHandler<Grpc> for ClaimByHand {
+    async fn handle(&self, _err: BoxError, _cx: &GrpcCx) -> Result<Reply, BoxError> {
+        Ok(leaking(Code::Aborted).into_http())
+    }
+}
+
+/// Answers in the handler's place with [`leaking`] built into a reply by hand.
+struct RefuseByHand;
+
+impl Interceptor<Grpc> for RefuseByHand {
+    async fn intercept(&self, _cx: &GrpcCx, _next: Next<'_, Grpc>) -> Result<Reply, BoxError> {
+        Ok(leaking(Code::PermissionDenied).into_http())
+    }
+}
+
+#[controller]
+struct ByHand;
+
+#[handlers]
+#[error_handlers(grpc(value = ClaimByHand))]
+impl ByHand {
+    #[ulo_grpc::method(probe::shapes::Whoami)]
+    fn whoami(&self) -> Result<String, CallError> {
+        Err(CallError::new(ErrorKind::NotFound, "nobody"))
+    }
+
+    #[ulo_grpc::method(probe::known::Since)]
+    #[interceptors(value = RefuseByHand)]
+    fn since(&self, _at: Message<prost_types::Timestamp>) -> prost_types::Duration {
+        prost_types::Duration::default()
+    }
+}
+
+#[controller]
+struct Stalls;
+
+#[handlers]
+#[error_handlers(grpc(value = ClaimByHand))]
+impl Stalls {
+    /// Never answers, so the caller's deadline passes and the error handler claims the `Timeout`.
+    #[ulo_grpc::method(probe::clock::StallAnswered)]
+    async fn stall_answered(&self, _req: Message<Ticks>) -> Tick {
+        std::future::pending().await
+    }
+}
+
 struct Root;
 
 impl Module for Root {
@@ -120,6 +214,9 @@ impl Module for Root {
         m.controller::<Leaks>();
         m.controller::<Streams>();
         m.controller::<Bare>();
+        m.controller::<Answered>();
+        m.controller::<ByHand>();
+        m.controller::<Stalls>();
     }
 }
 
@@ -203,5 +300,64 @@ async fn a_registered_secret_in_a_bare_status_is_sent_redacted_and_its_metadata_
             assert_eq!(info.reason, "key [redacted]");
         }
     }
+    app.stop().await;
+}
+
+/// The status an error handler claims with and the one an interceptor answers in the handler's
+/// place, both through `reply_status`, arrive as the same status returned as an error does.
+/// Planted break: `GrpcCx::reply_status` sending its status as built.
+#[tokio::test]
+async fn a_registered_secret_in_a_status_answered_through_reply_status_is_sent_redacted() {
+    let app = Running::start(Root, ulo_grpc::Server::new("127.0.0.1:0").reflection(false)).await;
+    let channel = app.channel().await;
+    let claimed = within("the Rescue call", ShapesClient::new(channel.clone()).rescue(Ticks { count: 1, fail: false }))
+        .await
+        .expect_err("the error handler answers a status");
+    let refused = within("the Ping call", KnownClient::new(channel).ping(())).await.expect_err("the interceptor answers a status");
+    for (status, code) in [(claimed, Code::Aborted), (refused, Code::PermissionDenied)] {
+        assert_eq!((status.code(), status.message()), (code, "key [redacted] refused"));
+        let info = status.get_error_details().error_info().cloned().unwrap_or_else(|| panic!("no ErrorInfo in {status:?}"));
+        assert_eq!(info.metadata, HashMap::from([("key".to_owned(), "[redacted]".to_owned())]), "{code:?}");
+        assert!(!String::from_utf8_lossy(status.details()).contains(SECRET), "the secret is in grpc-status-details-bin, {code:?}");
+        assert_eq!(status.metadata().get("x-key").map(|value| value.as_bytes()), Some(SECRET.as_bytes()), "metadata, {code:?}");
+    }
+    app.stop().await;
+}
+
+/// A status an error handler or an interceptor builds into a reply by hand, through
+/// `tonic::Status::into_http`, arrives as the same status returned as an error does.
+#[tokio::test]
+async fn a_registered_secret_in_a_status_built_into_a_reply_by_hand_is_sent_redacted() {
+    let app = Running::start(Root, ulo_grpc::Server::new("127.0.0.1:0").reflection(false)).await;
+    let channel = app.channel().await;
+    let claimed = within("the Whoami call", ShapesClient::new(channel.clone()).whoami(()))
+        .await
+        .expect_err("the error handler answers a status");
+    let refused = within("the Since call", KnownClient::new(channel).since(prost_types::Timestamp::default()))
+        .await
+        .expect_err("the interceptor answers a status");
+    for (status, code) in [(claimed, Code::Aborted), (refused, Code::PermissionDenied)] {
+        assert_eq!((status.code(), status.message()), (code, "key [redacted] refused"));
+        let info = status.get_error_details().error_info().cloned().unwrap_or_else(|| panic!("no ErrorInfo in {status:?}"));
+        assert_eq!(info.metadata, HashMap::from([("key".to_owned(), "[redacted]".to_owned())]), "{code:?}");
+        assert!(!String::from_utf8_lossy(status.details()).contains(SECRET), "the secret is in grpc-status-details-bin, {code:?}");
+        assert_eq!(status.metadata().get("x-key").map(|value| value.as_bytes()), Some(SECRET.as_bytes()), "metadata, {code:?}");
+    }
+    app.stop().await;
+}
+
+/// The error handlers' reply to a passed deadline, built by hand, arrives redacted as well.
+#[tokio::test]
+async fn a_registered_secret_in_a_status_built_by_hand_for_a_passed_deadline_is_sent_redacted() {
+    let app = Running::start(Root, ulo_grpc::Server::new("127.0.0.1:0").reflection(false)).await;
+    let mut request = tonic::Request::new(Ticks { count: 1, fail: false });
+    request.set_timeout(std::time::Duration::from_millis(100));
+    // A client with no clock of its own, so the server's answer to the deadline is what arrives.
+    let (http2, origin) = app.plain_http2();
+    let status = within("the StallAnswered call", ClockClient::with_origin(http2, origin).stall_answered(request))
+        .await
+        .expect_err("the error handler answers a status");
+    assert_eq!((status.code(), status.message()), (Code::Aborted, "key [redacted] refused"));
+    assert!(!String::from_utf8_lossy(status.details()).contains(SECRET), "the secret is in grpc-status-details-bin");
     app.stop().await;
 }

@@ -34,15 +34,6 @@ use crate::extract::{Message, Request, Streaming};
 use crate::method::Method;
 use crate::transport::{Grpc, GrpcCx, IntoGrpcReply, IntoGrpcStream, Reply};
 
-/// A compile-time check of a handler's message and reply types against its marker: the bounds
-/// fail where they differ. No generator in the workspace calls it; `#[ulo_grpc::method]` checks
-/// through [`ParamProbe`] and [`ReplyProbe`].
-pub fn check_types<M, Req, Res>()
-where
-    M: Method<Request = Req, Response = Res>,
-{
-}
-
 /// Whether a method of shape `shape` streams its request: the const argument of every
 /// [`ParamProbe`] check.
 pub const fn streams_request(shape: Shape) -> bool {

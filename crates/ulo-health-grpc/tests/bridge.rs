@@ -1,7 +1,7 @@
 //! `HealthGrpc` over a served `grpc.health.v1`: `""` follows readiness, one `Watch` message per
 //! change and none for an unchanged evaluation, `Bound::Unbounded` leaving `""` to lifecycle
-//! transitions, `NOT_SERVING` written at `Stopping` before the drain, and a zero interval refused
-//! at `wire()`.
+//! transitions, `NOT_SERVING` written at `Stopping` before the drain, and a zero interval or a
+//! second bridge with another interval refused at `wire()`.
 
 use std::error::Error;
 use std::fmt;
@@ -246,7 +246,7 @@ async fn a_spent_shutdown_cap_and_no_interval_still_turn_the_overall_status_not_
     // The shutdown closes the connections before a client could read the status (a spent cap
     // allows no wait), so it is read from the reporter's stored copy, `Check`'s source.
     let closed = within("close", app.handle.close(Signal::new("test"))).await;
-    assert_eq!(health.status("").await, Some(ServingStatus::NotServing), "the drain's write for the delegated overall status");
+    assert_eq!(health.status("").await, Some(ServingStatus::NotServing), "the drain's write for the overall status");
     // The expired cap polls the server's `close` once; that poll still aborts the connection a
     // `Watch` holds open, which graceful shutdown alone would wait on.
     let rest = within("the watch's end", async {
@@ -294,4 +294,50 @@ async fn a_zero_interval_is_refused_at_wiring_naming_zero_interval() {
         })
         .collect();
     assert_eq!(refusals.len(), 1, "one ZeroInterval among {errors}");
+}
+
+/// The root's bridge beside a second import of `extra`.
+struct Twice {
+    root: Root,
+    extra: HealthGrpc,
+}
+
+impl Module for Twice {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        self.root.register(m);
+        m.import(self.extra.clone());
+    }
+}
+
+fn wire_twice(interval: Bound, extra: HealthGrpc) -> Result<(), StartupError> {
+    let root = Root { flag: Arc::new(Flag { up: AtomicBool::new(true), runs: AtomicUsize::new(0) }), interval, health: Arc::default() };
+    App::builder(Twice { root, extra }).runtime(ulo_runtime_tokio::Tokio::current()).wire().map(drop)
+}
+
+/// Two bridges would both write `""`. Planted break: the identity read by value, which wires two
+/// bridges and reports nothing.
+#[tokio::test]
+async fn a_second_bridge_with_another_interval_is_refused_at_wiring() {
+    let Err(StartupError::Wiring(errors)) = wire_twice(Bound::Default, HealthGrpc::new().interval(Bound::After(Duration::from_secs(1)))) else {
+        panic!("two bridges with different intervals wired");
+    };
+    let differing: Vec<_> = errors
+        .iter()
+        .filter_map(|error| match error {
+            WiringError::DifferingSettings { settings, .. } => Some(settings.iter().map(|setting| (setting.name, setting.first.clone(), setting.second.clone())).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(differing, [vec![("interval", Some("Some(5s)".to_owned()), Some("Some(1s)".to_owned()))]], "{errors}");
+}
+
+/// `Bound::Default` and five seconds written out are one interval, and one bridge.
+#[tokio::test]
+async fn a_second_import_of_the_same_interval_is_the_same_bridge() {
+    let wired = wire_twice(Bound::Default, HealthGrpc::new().interval(Bound::After(Duration::from_secs(5))));
+    assert!(wired.is_ok(), "{:?}", wired.err().map(|error| error.to_string()));
 }

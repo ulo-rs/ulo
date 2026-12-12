@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::server::conn::http2;
-use tonic_health::ServingStatus;
 use ulo::{Bound, BoundAddr, BoxError, DrainToken, ModuleName, Mounted, Shape, Transport, TypeName, Unreached};
 use tonic::server::NamedService;
 use tonic_health::pb::health_server::HealthServer;
@@ -571,7 +570,7 @@ impl ulo::Server for Server {
         }
         self.bound = addrs.into_iter().map(|addr| BoundAddr::new(<Grpc as Transport>::KEY, addr).tls(secure)).collect();
         for service in &services {
-            health.set_by_server(service, ServingStatus::Serving).await;
+            health.serve_unwritten(service).await;
         }
         self.running = Some(Running { serve, dispatcher, connections: Arc::new(connections), health, services });
         Ok(())
@@ -587,8 +586,8 @@ impl ulo::Server for Server {
     }
 
     /// GOAWAY through `ulo-server-hyper`'s drain; health switches to NOT_SERVING first, the overall
-    /// status `""` included whether or not `GrpcHealth::delegate_overall` handed it to another
-    /// writer, so a client polling health stops sending before the GOAWAY arrives.
+    /// status `""` included whoever else writes it, so a client polling health stops sending
+    /// before the GOAWAY arrives.
     async fn drain(&self, token: DrainToken) {
         let _ = token;
         let Some(running) = &self.running else { return };

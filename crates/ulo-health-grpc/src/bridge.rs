@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ulo::{Bound, Dep, Module, ModuleDef, ModuleIdentity, Runtime, Signal, TaskEnd, TaskHandle};
+use ulo::{Bound, Dep, Module, ModuleDef, ModuleIdentity, ModuleSettings, Runtime, Signal, TaskEnd, TaskHandle};
 use ulo_grpc::{GrpcHealth, ServingStatus};
 use ulo_health::Readiness;
 
@@ -10,14 +10,18 @@ use crate::interval;
 /// The module writing the overall `grpc.health.v1` status `""` from [`Readiness`]:
 /// `NOT_SERVING` at `Stopping` and whenever a readiness check is down, `SERVING` otherwise.
 ///
-/// Its init hook calls [`GrpcHealth::delegate_overall`], then starts a task on the app's runtime
-/// that evaluates readiness at once and every [`interval`](Self::interval) after, writing `""`
-/// through `Dep<GrpcHealth>`. Until that first evaluation answers, `""` reads `SERVING`.
+/// Its init hook starts a task on the app's runtime that evaluates readiness at once and every
+/// [`interval`](Self::interval) after, writing `""` through `Dep<GrpcHealth>`. Until that first
+/// evaluation answers, `""` reads `SERVING`. The gRPC server writes `""` only at the drain, so
+/// nothing it does at `bind` overwrites the bridge's writes.
 ///
 /// It imports [`GrpcHealth::module`] itself, so the gRPC server and the bridge share one reporter
 /// whether or not the application imports it too; two imports are one module. `Readiness` comes
 /// from [`ulo_health::HealthModule`], which the application imports; without it `wire()` fails on
 /// the missing `Readiness`.
+///
+/// An app runs one bridge: `HealthGrpc` imported from several modules is one module, and two
+/// imports whose intervals differ fail `wire()` (see [`interval`](Self::interval)).
 ///
 /// `""` turns `NOT_SERVING` in the bridge's before-shutdown hook, which runs at `Stopping`, before
 /// the drain's GOAWAY, so a client polling health stops sending first. Without the bridge `""`
@@ -51,7 +55,9 @@ impl HealthGrpc {
     /// one evaluation, and `Bound::Unbounded` evaluates once at startup, leaving `""` to the
     /// before-shutdown hook's `NOT_SERVING` after it.
     /// `Bound::After(Duration::ZERO)` fails `wire()` with [`ZeroInterval`](crate::ZeroInterval).
-    /// Each distinct interval is a distinct module identity.
+    /// Two imports of the bridge whose intervals differ fail `wire()` with
+    /// [`WiringError::DifferingSettings`](ulo::WiringError::DifferingSettings) naming both import
+    /// sites; `Bound::Default` and `Bound::After(Duration::from_secs(5))` are one interval.
     pub fn interval(mut self, interval: Bound) -> Self {
         self.interval = interval;
         self
@@ -64,9 +70,15 @@ impl Default for HealthGrpc {
     }
 }
 
+/// One bridge per app: `""` has one writer, so two imports are one module and a second interval
+/// is a setting `wire()` compares rather than a second bridge.
 impl Module for HealthGrpc {
     fn identity(&self) -> ModuleIdentity {
-        ModuleIdentity::of_value(self)
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn settings(&self) -> ModuleSettings {
+        ModuleSettings::new().with("interval", interval::period(self.interval))
     }
 
     fn register(&self, m: &mut ModuleDef<'_>) {
@@ -107,7 +119,7 @@ pub(crate) struct Bridge {
 }
 
 impl Bridge {
-    /// Hands `""` to the bridge and starts the re-evaluation task, which makes the first write.
+    /// Starts the re-evaluation task, which makes the first write.
     ///
     /// The server never writes `""` at `bind`, so the task's writes, begun in the init hook, are
     /// not overwritten when the app listens. The first evaluation runs on the task rather than in
@@ -115,7 +127,6 @@ impl Bridge {
     /// and until the task writes, `""` holds `SERVING`, the reporter's start and what the server
     /// reports without the bridge.
     fn start(&self) {
-        self.health.delegate_overall();
         let reevaluation = interval::reevaluate(
             Arc::clone(&self.runtime),
             self.readiness.clone(),

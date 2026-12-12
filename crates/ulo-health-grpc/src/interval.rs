@@ -37,8 +37,9 @@ pub(crate) fn validate(interval: Bound) -> Result<(), ZeroInterval> {
     if interval == Bound::After(Duration::ZERO) { Err(ZeroInterval) } else { Ok(()) }
 }
 
-/// The wait between two evaluations; `None` for `Unbounded`, which evaluates once.
-fn period(interval: Bound) -> Option<Duration> {
+/// The wait between two evaluations; `None` for `Unbounded`, which evaluates once. Two imports of
+/// the bridge compare this rather than the `Bound`, so `Default` and `After(5 s)` agree.
+pub(crate) fn period(interval: Bound) -> Option<Duration> {
     match interval {
         Bound::Default => Some(DEFAULT_INTERVAL),
         Bound::After(every) => Some(every),

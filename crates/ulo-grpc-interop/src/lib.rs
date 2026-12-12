@@ -37,6 +37,7 @@ use ulo_http::HttpBody;
 /// The `grpc.testing` package compiled from `proto/grpc/testing/test.proto`: its messages, a
 /// [`ulo_grpc::Method`] marker per method under `test_service`, and tonic's clients, which the
 /// interop client binary dials with.
+#[allow(missing_docs, reason = "generated from test.proto, whose items carry no comments to document them with")]
 pub mod pb {
     ulo_grpc::include_proto!("grpc.testing");
 }

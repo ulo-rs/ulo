@@ -1,9 +1,8 @@
 //! The services the gRPC server answers beside the handlers, each called through its own tonic
-//! client: `grpc.health.v1`, SERVING for every service a handler's path names after `bind`,
-//! settable through `GrpcHealth::module`, NOT_SERVING from the drain on, which an open `Watch`
-//! reads under a spent shutdown cap too; and
-//! `grpc.reflection.v1` and `v1alpha` over the descriptor set `ulo-build` wrote, absent under
-//! `reflection(false)`.
+//! client: `grpc.health.v1`, SERVING after `bind` for every service a handler's path names and
+//! the application did not set first, settable through `GrpcHealth::module`, NOT_SERVING from the
+//! drain on, which an open `Watch` reads under a spent shutdown cap too; and `grpc.reflection.v1`
+//! and `v1alpha` over the descriptor set `ulo-build` wrote, absent under `reflection(false)`.
 
 mod support;
 
@@ -13,7 +12,7 @@ use tonic::Code;
 use tonic_health::pb::health_check_response::ServingStatus as Wire;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse};
-use ulo::{Module, ModuleDef, ModuleIdentity, controller, handlers};
+use ulo::{Dep, Module, ModuleDef, ModuleIdentity, controller, handlers};
 use ulo_codegen_tests::probe::{self, Tick, Ticks};
 use ulo_grpc::{GrpcHealth, Message, ServingStatus};
 
@@ -44,9 +43,11 @@ impl Vault {
     }
 }
 
-/// The app, with `GrpcHealth::module` imported when `health_module` is set.
+/// The app, with `GrpcHealth::module` imported when `health_module` is set, and an init hook
+/// writing `Vault` NOT_SERVING when `vault_down_at_init` is.
 struct Root {
     health_module: bool,
+    vault_down_at_init: bool,
 }
 
 impl Module for Root {
@@ -58,6 +59,12 @@ impl Module for Root {
         if self.health_module {
             m.import(GrpcHealth::module());
         }
+        if self.vault_down_at_init {
+            m.on_init(|health: Dep<GrpcHealth>| async move {
+                health.set_named(VAULT, ServingStatus::NotServing).await;
+                Ok::<(), std::convert::Infallible>(())
+            });
+        }
         m.controller::<Known>();
         m.controller::<Vault>();
     }
@@ -65,7 +72,7 @@ impl Module for Root {
 
 async fn start(health_module: bool, reflection: bool) -> Running {
     let server = ulo_grpc::Server::new("127.0.0.1:0").file_descriptor_set(probe::FILE_DESCRIPTOR_SET).reflection(reflection);
-    Running::start(Root { health_module }, server).await
+    Running::start(Root { health_module, vault_down_at_init: false }, server).await
 }
 
 async fn check(client: &mut HealthClient<tonic::transport::Channel>, service: &str) -> Result<Wire, tonic::Status> {
@@ -90,6 +97,19 @@ async fn a_status_set_through_the_health_module_is_what_health_answers() {
     let app = start(true, true).await;
     let health = app.handle.get::<GrpcHealth>().await.unwrap_or_else(|error| panic!("GrpcHealth did not resolve: {error}"));
     health.set_named(VAULT, ServingStatus::NotServing).await;
+    let mut client = HealthClient::new(app.channel().await);
+    assert_eq!(check(&mut client, VAULT).await.map_err(|status| status.code()), Ok(Wire::NotServing));
+    assert_eq!(check(&mut client, KNOWN).await.map_err(|status| status.code()), Ok(Wire::Serving));
+    app.stop().await;
+}
+
+/// A service the application set NOT_SERVING before `listen()` keeps it through `bind`, and
+/// one it did not set is written SERVING there. Planted break: `bind` writing SERVING to every
+/// service whatever was written before.
+#[tokio::test]
+async fn a_status_set_before_listen_is_not_overwritten_at_bind() {
+    let server = ulo_grpc::Server::new("127.0.0.1:0").reflection(false);
+    let app = Running::start(Root { health_module: true, vault_down_at_init: true }, server).await;
     let mut client = HealthClient::new(app.channel().await);
     assert_eq!(check(&mut client, VAULT).await.map_err(|status| status.code()), Ok(Wire::NotServing));
     assert_eq!(check(&mut client, KNOWN).await.map_err(|status| status.code()), Ok(Wire::Serving));
@@ -191,7 +211,7 @@ async fn reflection_off_is_unimplemented_and_health_still_answers() {
 #[tokio::test]
 async fn an_open_watch_reads_not_serving_under_a_spent_shutdown_cap() {
     let server = ulo_grpc::Server::new("127.0.0.1:0").reflection(false);
-    let app = ulo::App::builder(Root { health_module: false })
+    let app = ulo::App::builder(Root { health_module: false, vault_down_at_init: false })
         .runtime(ulo_runtime_tokio::Tokio::current())
         .shutdown_timeout(std::time::Duration::ZERO)
         .wire()

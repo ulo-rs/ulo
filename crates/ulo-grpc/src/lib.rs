@@ -117,12 +117,14 @@
 //! `ulo_grpc::tonic::Status`, `ulo_grpc::tonic::transport::Channel`.
 //!
 //! A status's message and the text in its details are passed through the app's redaction as they
-//! are sent, whether a `CallError` or a bare `tonic::Status` carries them: a registered `Secret`
+//! are sent, whether a `CallError` or a bare `tonic::Status` carries them and whether it is
+//! returned as an error or answered `Ok` through [`GrpcCx::reply_status`]: a registered `Secret`
 //! reaches the caller as `[redacted]`, and [`from_status`] is no exception. A value that must reach
 //! the caller verbatim goes in the status's metadata, which is sent as written, never in a message.
-//! A status written into a reply rather than returned as an error is sent as built, unredacted:
-//! one an error handler or an interceptor answers `Ok` with through [`GrpcCx::reply_status`], and
-//! a response a component builds by hand.
+//! A trailers-only response an interceptor, an error handler or a pre-dispatch entry builds by
+//! hand, through `tonic::Status::into_http` or header by header, has its `grpc-message` and
+//! `grpc-status-details-bin` redacted the same way. A status in the trailers of a body built by
+//! hand is sent as built.
 //!
 //! Message compression is gzip ([`Encoding`]): the server decompresses a gzip request unless
 //! [`Server::accept_encodings`] says otherwise, and compresses a reply in gzip only when
@@ -185,9 +187,9 @@ pub use compression::Encoding;
 pub use extract::{Message, Request, Streaming};
 pub use handler::GrpcHandler;
 pub use health::GrpcHealth;
-/// The status [`GrpcHealth::set`] and [`GrpcHealth::set_named`] write and [`GrpcHealth::status`]
-/// reads, tonic-health's own type, re-exported so an application setting one needs no
-/// `tonic-health` dependency of its own.
+/// The status [`GrpcHealth::set_named`] writes and [`GrpcHealth::status`] reads, tonic-health's
+/// own type, re-exported so an application setting one needs no `tonic-health` dependency of its
+/// own.
 #[doc(no_inline)]
 pub use tonic_health::ServingStatus;
 pub use metadata::{MetadataEntry, MetadataError};

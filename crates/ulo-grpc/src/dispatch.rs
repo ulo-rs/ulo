@@ -213,13 +213,13 @@ impl Dispatcher {
         let pipeline = until_drained(pipeline, handle.clone());
         let mut abandoned = CancelOnDrop(Some(handle.clone()));
         let (response, deadline) = match timeout {
-            None => (screened(pipeline.await, Writer::PreDispatch), None),
+            None => (screened(pipeline.await, Writer::PreDispatch, &self.app), None),
             Some(after) => match race(pipeline, self.timer.sleep(after), &handle).await {
-                Raced::Done(response, deadline) => (screened(response, Writer::PreDispatch), deadline),
+                Raced::Done(response, deadline) => (screened(response, Writer::PreDispatch, &self.app), deadline),
                 Raced::Expired => {
                     let handler = matched.get().cloned();
                     let expired = self.expired(&handle, path, metadata, caller, handler).instrument(call_span.clone()).await;
-                    (expired, None)
+                    (redacted_by_hand(expired, &self.app), None)
                 }
             },
         };
@@ -371,7 +371,7 @@ impl Dispatcher {
             );
             let call = Arc::clone(&route.call);
             let reply = match ulo::dispatch(&route.handler, &exec, &cx, move |cx| (*call)(cx)).await {
-                Ok(reply) => screened(reply, Writer::Interceptor),
+                Ok(reply) => screened(reply, Writer::Interceptor, cx.app()),
                 Err(err) => status_reply(status::render(err, &exec, cx.app())),
             };
             reply.map(HttpBody::new)
@@ -546,10 +546,10 @@ fn is_protocol(name: &HeaderName) -> bool {
 /// it changed or removed is written back, so neither an interceptor nor a pre-dispatch entry sets
 /// what gRPC over HTTP/2 reserves or forges a status. A reply carrying no [`Written`], one an
 /// interceptor, an error handler or an entry built by hand rather than through the context,
-/// passes as it is.
-fn screened<B>(mut reply: http::Response<B>, by: Writer) -> http::Response<B> {
+/// keeps its `grpc-` headers, its status's text redacted ([`redacted_by_hand`]).
+fn screened<B>(mut reply: http::Response<B>, by: Writer, app: &AppHandle) -> http::Response<B> {
     let Some(Written(protocol)) = reply.extensions().get::<Written>().cloned() else {
-        return reply;
+        return redacted_by_hand(reply, app);
     };
     let mut names: Vec<HeaderName> = reply.headers().keys().filter(|name| is_protocol(name)).cloned().collect();
     names.extend(protocol.iter().map(|(name, _)| name.clone()));
@@ -577,6 +577,84 @@ fn screened<B>(mut reply: http::Response<B>, by: Writer) -> http::Response<B> {
         by.warn_restored(name);
     }
     reply
+}
+
+/// `reply` with the `grpc-message` and `grpc-status-details-bin` in its headers passed through the
+/// app's redaction as a status returned as an error is ([`status::redacted_status`]), when it
+/// carries no [`Written`]: a reply an interceptor, an error handler or a pre-dispatch entry built
+/// by hand, `tonic::Status::into_http` among them. A header is rewritten only when the redaction
+/// changes it. A `grpc-status-details-bin` that is not base64 and holds a registered secret as
+/// text is dropped. A status in the trailers of a body built by hand is not read.
+fn redacted_by_hand<B>(mut reply: http::Response<B>, app: &AppHandle) -> http::Response<B> {
+    if reply.extensions().get::<Written>().is_some() {
+        return reply;
+    }
+    let headers = reply.headers();
+    if !headers.contains_key(Status::GRPC_MESSAGE) && !headers.contains_key(Status::GRPC_STATUS_DETAILS) {
+        return reply;
+    }
+    let message = headers.get(Status::GRPC_MESSAGE).map(|value| String::from_utf8_lossy(&percent_decoded(value.as_bytes())).into_owned());
+    let details = headers.get(Status::GRPC_STATUS_DETAILS).map(|value| {
+        let mut one = HeaderMap::new();
+        one.insert(Status::GRPC_STATUS_DETAILS, value.clone());
+        MetadataMap::from_headers(one).get_bin(Status::GRPC_STATUS_DETAILS.as_str()).map(|value| value.to_bytes())
+    });
+    let decoded = match &details {
+        Some(Some(Ok(bytes))) => bytes.clone(),
+        _ => Bytes::new(),
+    };
+    let status = Status::with_details(Code::Unknown, message.clone().unwrap_or_default(), decoded.clone());
+    let redacted = status::redacted_status(status, app);
+    let mut encoded = HeaderMap::new();
+    if redacted.add_header(&mut encoded).is_err() {
+        // A redacted message always encodes; nothing is rewritten if it did not.
+        return reply;
+    }
+    let headers = reply.headers_mut();
+    if message.as_deref().is_some_and(|message| message != redacted.message()) {
+        headers.remove(Status::GRPC_MESSAGE);
+        if let Some(value) = encoded.remove(Status::GRPC_MESSAGE) {
+            headers.insert(Status::GRPC_MESSAGE, value);
+        }
+    }
+    match details {
+        Some(Some(Ok(_))) if redacted.details() != &decoded[..] => {
+            headers.remove(Status::GRPC_STATUS_DETAILS);
+            if let Some(value) = encoded.remove(Status::GRPC_STATUS_DETAILS) {
+                headers.insert(Status::GRPC_STATUS_DETAILS, value);
+            }
+        }
+        Some(Some(Ok(_))) => {}
+        Some(_) => {
+            let text = headers.get(Status::GRPC_STATUS_DETAILS).map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+            if text.is_some_and(|text| matches!(app.redact_text(&text), std::borrow::Cow::Owned(_))) {
+                tracing::warn!("a reply built by hand carries a registered secret in a `grpc-status-details-bin` that is not base64; it is not sent");
+                headers.remove(Status::GRPC_STATUS_DETAILS);
+            }
+        }
+        None => {}
+    }
+    reply
+}
+
+/// `value` with each `%` and two hex digits read as the byte they name, as a gRPC client reads
+/// `grpc-message`; any other byte, a `%` not followed by two hex digits included, as it stands.
+fn percent_decoded(value: &[u8]) -> Vec<u8> {
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut at = 0;
+    while at < value.len() {
+        if value[at] == b'%'
+            && let (Some(high), Some(low)) = (value.get(at + 1).copied().and_then(hex), value.get(at + 2).copied().and_then(hex))
+        {
+            decoded.push(high << 4 | low);
+            at += 3;
+            continue;
+        }
+        decoded.push(value[at]);
+        at += 1;
+    }
+    decoded
 }
 
 /// What wrote onto a reply [`screened`] screens: the interceptors, screened once `ulo::dispatch`
@@ -1365,6 +1443,60 @@ mod tests {
             "the replies written to their trailers are not abandoned; the one short of its trailers is"
         );
         drop((written, short, trailers_only, panicked, app));
+    }
+
+    const SECRET: &str = "s3cr3t-token-xyz";
+
+    struct Secrets;
+
+    impl ulo::Module for Secrets {
+        fn identity(&self) -> ulo::ModuleIdentity {
+            ulo::ModuleIdentity::of_type::<Self>()
+        }
+
+        fn register(&self, m: &mut ulo::ModuleDef<'_>) {
+            m.secret(&ulo::Secret::new(SECRET));
+        }
+    }
+
+    fn by_hand(headers: &[(&'static str, &str)]) -> Reply {
+        let mut reply = Reply::new(tonic::body::Body::empty());
+        for (name, value) in headers {
+            reply.headers_mut().insert(HeaderName::from_static(name), HeaderValue::from_str(value).expect("a header value"));
+        }
+        reply
+    }
+
+    /// A reply built by hand has its percent-encoded `grpc-message` redacted and a
+    /// `grpc-status-details-bin` that is not base64 and holds a secret dropped; one holding no
+    /// secret, a malformed escape and undecodable details included, keeps every header byte for
+    /// byte; and a reply the framework wrote is left to its own record.
+    #[tokio::test]
+    async fn a_status_built_by_hand_is_redacted_and_one_without_a_secret_is_left_as_built() {
+        let app = ulo::App::builder(Secrets)
+            .runtime(ulo_runtime_tokio::Tokio::current())
+            .wire()
+            .expect("wires")
+            .connect()
+            .await
+            .expect("connects");
+        let handle = app.handle();
+        let leaking = format!("key%20{SECRET}%20refused");
+        let redacted = redacted_by_hand(by_hand(&[("grpc-status", "13"), ("grpc-message", &leaking), ("grpc-status-details-bin", SECRET)]), &handle);
+        let message = redacted.headers().get(Status::GRPC_MESSAGE).map(|value| String::from_utf8_lossy(&percent_decoded(value.as_bytes())).into_owned());
+        assert_eq!(message.as_deref(), Some("key [redacted] refused"));
+        assert!(!redacted.headers().contains_key(Status::GRPC_STATUS_DETAILS), "details that are no base64 and hold the secret are dropped");
+
+        let clean = [("grpc-status", "13"), ("grpc-message", "50%25%ZZ off"), ("grpc-status-details-bin", "AAEC!")];
+        let kept = redacted_by_hand(by_hand(&clean), &handle);
+        for (name, value) in clean {
+            assert_eq!(kept.headers().get(name).map(HeaderValue::as_bytes), Some(value.as_bytes()), "{name}");
+        }
+
+        let framework = written(by_hand(&[("grpc-status", "13"), ("grpc-message", &leaking)]));
+        let passed = redacted_by_hand(framework, &handle);
+        assert_eq!(passed.headers().get(Status::GRPC_MESSAGE).map(HeaderValue::as_bytes), Some(leaking.as_bytes()), "a reply with a record is the screen's");
+        drop(app);
     }
 
     /// The pushback is whole milliseconds, a part millisecond rounded up so a hint is never shorter
