@@ -67,7 +67,7 @@ pub(crate) fn expand_struct(args: ModuleArgs, item: ItemStruct, original: &Token
     let settings = (args.identity_type && !item.fields.is_empty()).then(|| {
         quote! {
             fn settings(&self) -> #ulo::ModuleSettings {
-                #ulo::ModuleSettings::new().__unshared()
+                #ulo::__private::unshared_settings()
             }
         }
     });

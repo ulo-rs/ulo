@@ -115,7 +115,7 @@ pub fn serve_limited(probe: &Probe, max_frame: Option<u64>) -> Server {
     let runtime: Arc<dyn Runtime> = Arc::new(probe.runtime());
     let inbound = core
         .listen(runtime, move |listener: BoundListener, _tls| {
-            Ok(GatedListener { tcp: TcpListener::try_from(listener.into_std())?, gate: accepting, meter })
+            Ok(GatedListener { tcp: TcpListener::try_from(listener.into_std().0)?, gate: accepting, meter })
         })
         .expect("the link listens");
     let addr = core.bound().first().map(|bound| bound.addr).expect("the link's address");

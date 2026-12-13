@@ -22,7 +22,7 @@ use ulo::App;
 use ulo_http_conformance::{Harness, OnSmol, OnTokio};
 use ulo_http_hyper::ServerOn;
 use ulo_listener_smol::SmolListener;
-use ulo_net::Endpoint;
+use ulo_net::{BoundListener, Endpoint};
 
 /// How long any one step may take.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -195,7 +195,9 @@ fn an_inherited_socket_is_served_on_the_smol_listener() {
 }
 
 /// The child: the suite's app on the listener `ULO_LISTENER_CHILD` names, its endpoint the
-/// inherited socket named `web`, serving until its stdin closes.
+/// inherited socket named `web`, serving until its stdin closes. While it serves, the listener
+/// holds the socket and a second bind is refused; once the app has closed, the socket is back in
+/// the activation table and binds again.
 #[test]
 #[ignore = "the child process of the socket-activation tests; does nothing unless they start it"]
 fn child_serves_an_inherited_socket() {
@@ -220,6 +222,10 @@ fn child_serves_an_inherited_socket() {
                 return;
             }
         };
+        if BoundListener::bind(&Endpoint::inherited(NAME)).is_ok() {
+            println!("ulo-listeners: failed: a second listener took the inherited socket the server holds");
+            return;
+        }
         println!("ulo-listeners: ready");
         let _ = app
             .serve(async move {
@@ -227,6 +233,10 @@ fn child_serves_an_inherited_socket() {
                 Signal::new("stdin closed")
             })
             .await;
+        // A failure here fails the child, whose exit status `stop_child` reads.
+        if let Err(error) = BoundListener::bind(&Endpoint::inherited(NAME)) {
+            panic!("the closed server on the {listener} listener kept the inherited socket: {error}");
+        }
     };
     match std::env::var(CHILD).as_deref() {
         Ok("tokio") => OnTokio::block_on(async { serve(ulo_http_conformance::app(OnTokio::runtime()).await).await }),

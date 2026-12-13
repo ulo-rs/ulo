@@ -13,6 +13,8 @@ categories = ["network-programming"]
 ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true, features = ["std"] }
+# The platform's trust store, which `ClientTls::system_roots` loads.
+rustls-native-certs = { workspace = true }
 # `FD_CLOEXEC` on an inherited socket and the socket's type check, which std does not expose.
 socket2 = { workspace = true, features = ["all"] }
 tracing = { workspace = true }

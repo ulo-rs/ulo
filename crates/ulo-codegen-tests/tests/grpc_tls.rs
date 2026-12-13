@@ -1,18 +1,22 @@
 //! A gRPC server with `.tls(..)`: a client trusting its certificate calls it, one speaking
 //! plaintext does not reach a handler, the bound address is marked secure, and a certificate that
-//! does not load fails `listen()` as one `Configure` entry naming the gRPC transport.
+//! does not load fails `listen()` as one `Configure` entry naming the gRPC transport. A
+//! `GrpcClientModule` client on an `https` endpoint offers `h2` and verifies the server under its
+//! `ClientTls`, against the host the URI names.
 
 mod support;
 mod wire;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
-use ulo::{App, Signal, StartupError, TypeName};
+use ulo::{App, Module, ModuleDef, ModuleIdentity, Signal, StartupError, TypeName};
 use ulo_codegen_tests::pb::counter_client::CounterClient;
 use ulo_codegen_tests::pb::{AddRequest, Sum};
-use ulo_grpc::Grpc;
+use ulo_grpc::{ClientTls, Grpc, GrpcClientModule, GrpcEndpoint};
+use ulo_net::rustls::{self, ClientConfig};
 use ulo_net::{CertificateCause, KeyCause, Tls, TlsError};
 use ulo_test_certs::{Certified, localhost};
 
@@ -250,4 +254,115 @@ async fn a_failure_that_is_not_tls_does_not_downcast_to_tls_error() {
     let entry = configure_entry(both.tls(Tls::from_pem("not a certificate", ours.key_pem()))).await;
     assert!(source(&entry).downcast_ref::<TlsError>().is_none(), "two problems are the report's list: {entry}");
     assert!(source(&entry).downcast_ref::<ulo::PrepareError>().is_some(), "the list is a `PrepareError`: {entry}");
+}
+
+type CounterGrpc = CounterClient<Channel>;
+
+/// A client app importing `GrpcClientModule::<CounterGrpc>` for its endpoint.
+struct ClientRoot(GrpcEndpoint);
+
+impl Module for ClientRoot {
+    fn identity(&self) -> ModuleIdentity {
+        ModuleIdentity::of_type::<Self>()
+    }
+
+    fn register(&self, m: &mut ModuleDef<'_>) {
+        m.import(GrpcClientModule::<CounterGrpc>::for_root(self.0.clone()));
+    }
+}
+
+/// `Add(2, 3)` through the module's client on `endpoint`, the client app closed after.
+async fn add_through(endpoint: GrpcEndpoint) -> Result<Sum, tonic::Status> {
+    let app = App::builder(ClientRoot(endpoint))
+        .timer(ulo_runtime_tokio::Timer::current())
+        .wire()
+        .unwrap_or_else(|error| panic!("the client app did not wire: {error}"))
+        .connect()
+        .await
+        .unwrap_or_else(|error| panic!("the client app did not connect: {error}"));
+    let mut client = (*app.get::<CounterGrpc>().await.unwrap_or_else(|error| panic!("the client did not resolve: {error}"))).clone();
+    let reply = within("the Add call", client.add(AddRequest { a: 2, b: 3 })).await.map(tonic::Response::into_inner);
+    let _ = app.close(Signal::new("test")).await;
+    reply
+}
+
+/// A rustls configuration trusting `cert`, naming no ALPN protocol.
+fn trusting(cert: &Certified) -> ClientTls {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("the default versions")
+        .with_root_certificates(cert.roots())
+        .with_no_client_auth();
+    ClientTls::from_config(Arc::new(config))
+}
+
+/// A client module on an `https` endpoint verifies the server against the roots its `ClientTls`
+/// names, from CA PEM or from a rustls configuration, which is given `h2` at load; roots that do
+/// not trust the server's certificate fail the call `Unavailable` before a handler runs.
+#[tokio::test]
+async fn a_client_module_calls_a_tls_server_under_its_client_tls() {
+    let hold = Hold::new();
+    let app = Running::start(Root(hold.clone()), serving(localhost())).await;
+    let uri = format!("https://{}", app.addr);
+    for (mode, tls) in [("ca_pem", ClientTls::ca_pem(localhost().cert_pem())), ("from_config", trusting(localhost()))] {
+        let sum = add_through(GrpcEndpoint::new(uri.clone()).tls(tls)).await.unwrap_or_else(|status| panic!("{mode}: Add failed: {status:?}"));
+        assert_eq!(sum, Sum { sum: 5 }, "{mode}");
+    }
+    let entered = hold.entered.snapshot().len();
+    let stranger = Certified::self_signed(&["127.0.0.1"]);
+    let refused = add_through(GrpcEndpoint::new(uri).tls(ClientTls::ca_pem(stranger.cert_pem()))).await.expect_err("a call to an untrusted server was answered");
+    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused:?}");
+    assert_eq!(hold.entered.snapshot().len(), entered, "a handler ran for a call whose handshake failed");
+    app.stop().await;
+}
+
+/// `tls` on an `http` URI fails `wire()`: the scheme decides whether the client speaks TLS.
+#[tokio::test]
+async fn tls_on_an_http_endpoint_fails_wiring() {
+    let wired = App::builder(ClientRoot(GrpcEndpoint::new("http://127.0.0.1:50051").tls(ClientTls::system_roots()))).timer(ulo_runtime_tokio::Timer::current()).wire();
+    let error = match wired {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("`tls` on an `http` endpoint wired"),
+    };
+    assert!(error.contains("sets `tls` on a URI that is not `https`"), "{error}");
+}
+
+/// The server's certificate is checked against the host the URI names, as an IP address or as a
+/// host name: a certificate the roots trust that names only the other one fails the call
+/// `Unavailable`.
+#[tokio::test]
+async fn a_client_module_checks_the_certificate_against_the_host_the_uri_names() {
+    for (names, host) in [("localhost", "127.0.0.1"), ("127.0.0.1", "localhost")] {
+        let hold = Hold::new();
+        let cert = Certified::self_signed(&[names]);
+        let app = Running::start(Root(hold.clone()), serving(&cert)).await;
+        let uri = format!("https://{host}:{}", app.addr.port());
+        let refused = add_through(GrpcEndpoint::new(uri.clone()).tls(ClientTls::ca_pem(cert.cert_pem()))).await.expect_err("a certificate naming another host was accepted");
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{uri}: {refused:?}");
+        assert!(refused.message().contains("not valid for name"), "{uri}: {refused:?}");
+        assert_eq!(hold.entered.snapshot().len(), 0, "{uri}: a handler ran for a call whose handshake failed");
+        app.stop().await;
+    }
+}
+
+/// The client offers `h2` at its handshake: a configuration naming `http/1.1` and not `h2` fails
+/// `connect()` naming the protocol it lacks, rather than offering `http/1.1` to a server that
+/// speaks only `h2`.
+#[tokio::test]
+async fn a_client_module_given_a_configuration_without_h2_fails_connect() {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("the default versions")
+        .with_root_certificates(localhost().roots())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let endpoint = GrpcEndpoint::new("https://127.0.0.1:50051").tls(ClientTls::from_config(Arc::new(config)));
+    let connected = App::builder(ClientRoot(endpoint)).timer(ulo_runtime_tokio::Timer::current()).wire().unwrap_or_else(|error| panic!("wire: {error}")).connect().await;
+    let error = match connected {
+        Err(error) => format!("{error:?}"),
+        Ok(_) => panic!("a configuration without `h2` connected"),
+    };
+    assert!(error.contains("lack [\"h2\"]"), "{error}");
 }

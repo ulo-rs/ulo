@@ -20,9 +20,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::endpoint::ListenerName;
 
-/// The sockets this process inherited, read from the environment once per process. Each is taken
-/// at most once: a server takes its listener in `bind`, after checking in `prepare` that it is
-/// there.
+/// The sockets this process inherited, read from the environment once per process. The
+/// supervisor that bound a socket owns it and a listener borrows it: each is held by one listener
+/// at a time, and goes back to this table when that listener drops, so a later bind in the
+/// process takes the same socket again. A server takes its listener in `bind`, after checking in
+/// `prepare` that it is there.
+///
+/// The table keeps every inherited socket open until the process exits. A listener is handed a
+/// duplicate of the descriptor with a [`Hold`] that returns the socket when it drops; while no
+/// listener holds a socket, connections queue in its backlog unanswered.
 ///
 /// An application names an inherited socket through [`Endpoint::inherited`](crate::Endpoint::inherited)
 /// or [`Endpoint::inherited_index`](crate::Endpoint::inherited_index) and never calls this type; a
@@ -31,20 +37,22 @@ use crate::endpoint::ListenerName;
 /// A descriptor that is not a listening TCP socket, a datagram socket among them, is not adopted
 /// and not closed; it fails only a server whose endpoint names it, with
 /// [`ActivationError::NotListening`] naming the descriptor and the endpoint, and the sockets
-/// beside it are served. Nothing else in the
-/// process may adopt the descriptors as well, since each is closed when its listener drops.
+/// beside it are served. Nothing else in the process may adopt the descriptors as well: the table
+/// owns each listening one for the process's life.
 pub struct Activation {
     sockets: Mutex<Vec<Inherited>>,
 }
 
-/// One inherited socket, until a server takes it.
+/// One inherited socket.
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Inherited {
     index: usize,
     name: Option<String>,
+    /// The descriptor, owned here for the process's life. `None` for a descriptor that is not a
+    /// listening TCP socket: left open and unowned, and refused to whoever names it.
     listener: Option<TcpListener>,
-    /// Not a listening TCP socket: left open and unowned, and refused to whoever names it.
-    foreign: bool,
+    /// A listener holds it: a duplicate is out, and its [`Hold`] has not dropped.
+    held: bool,
 }
 
 impl Inherited {
@@ -53,6 +61,49 @@ impl Inherited {
             ListenerName::Named(wanted) => self.name.as_deref() == Some(&**wanted),
             ListenerName::Index(index) => self.index == *index,
         }
+    }
+
+    fn available(&self) -> bool {
+        self.listener.is_some() && !self.held
+    }
+}
+
+/// A listener's hold on an inherited socket: dropped, it returns the socket to the
+/// [`Activation`] table for the next bind to take. A socket bound from an address carries an empty
+/// one, which does nothing.
+///
+/// [`BoundListener::into_std`](crate::BoundListener::into_std) hands it over beside the socket. A
+/// runtime crate keeps it for as long as its own listener lives and drops it after that
+/// listener, a field declared after the listener's: dropped first, it would let a second listener
+/// take the socket while the first still accepts on it.
+#[must_use = "dropping the hold returns an inherited socket to the activation table while its listener still serves it"]
+pub struct Hold {
+    inherited: Option<(&'static Activation, usize)>,
+}
+
+impl Hold {
+    /// A hold on nothing, for a socket that was not inherited.
+    pub(crate) fn none() -> Hold {
+        Hold { inherited: None }
+    }
+
+    /// The position among `LISTEN_FDS` of the inherited socket it holds, `None` for an empty one.
+    pub fn inherited(&self) -> Option<usize> {
+        self.inherited.map(|(_, index)| index)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some((activation, index)) = self.inherited.take() {
+            activation.release(index);
+        }
+    }
+}
+
+impl fmt::Debug for Hold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hold").field("inherited", &self.inherited()).finish()
     }
 }
 
@@ -89,65 +140,61 @@ impl Activation {
         Err(ActivationError::Unsupported)
     }
 
-    /// Whether `name` is an inherited socket not yet taken, for a server's `prepare`.
+    /// Whether `name` is an inherited socket no listener holds, for a server's `prepare`.
     ///
     /// Several descriptors may carry one `LISTEN_FDNAMES` name (systemd names every socket of a
     /// unit after it by default); a name answers for each of them in order.
     pub fn contains(&self, name: &ListenerName) -> bool {
-        self.sockets().iter().any(|socket| socket.listener.is_some() && socket.answers_to(name))
+        self.sockets().iter().any(|socket| socket.available() && socket.answers_to(name))
     }
 
-    /// How many inherited sockets not yet taken `name` answers for, so a server's `prepare` can
-    /// refuse a name its endpoints list more often than it was inherited.
+    /// How many inherited sockets no listener holds `name` answers for, so a server's `prepare`
+    /// can refuse a name its endpoints list more often than it was inherited.
     pub fn count(&self, name: &ListenerName) -> usize {
-        self.sockets().iter().filter(|socket| socket.listener.is_some() && socket.answers_to(name)).count()
+        self.sockets().iter().filter(|socket| socket.available() && socket.answers_to(name)).count()
     }
 
     /// Why `name` has no socket to take: [`ActivationError::NotListening`] when a descriptor it
     /// answers for is not a listening TCP socket, [`ActivationError::Missing`] when none is, or
-    /// all were taken. For a server's `prepare`, where [`count`](Self::count) is zero; its
+    /// a listener holds each. For a server's `prepare`, where [`count`](Self::count) is zero; its
     /// `Display` is the whole reason, the endpoint named in it, so a server writes it as it is.
     pub fn unavailable(&self, name: &ListenerName) -> ActivationError {
         let sockets = self.sockets();
-        match sockets.iter().find(|socket| socket.foreign && socket.answers_to(name)) {
+        match sockets.iter().find(|socket| socket.listener.is_none() && socket.answers_to(name)) {
             Some(socket) => ActivationError::NotListening { index: socket.index, endpoint: name.clone() },
             None => ActivationError::Missing(name.clone()),
         }
     }
 
-    /// Takes the inherited socket `name`, non-blocking: the first not yet taken among those the
-    /// name answers for. The caller owns the socket from here; dropping it closes the descriptor.
+    /// Takes the inherited socket `name`, non-blocking: the first no listener holds among those the
+    /// name answers for. The caller gets a duplicate of the descriptor and the [`Hold`] that keeps
+    /// the socket its own; until the hold drops, `name` answers no other `take` with this socket.
+    /// The table's own descriptor stays open, so dropping the duplicate does not close the socket.
     ///
     /// # Errors
     ///
     /// What [`unavailable`](Self::unavailable) answers when no socket is left to take, and
-    /// [`ActivationError::Io`] when the socket cannot be made non-blocking, which leaves it in the
-    /// table.
-    pub fn take(&self, name: &ListenerName) -> Result<TcpListener, ActivationError> {
-        self.take_indexed(name).map(|(_, listener)| listener)
+    /// [`ActivationError::Io`] when the descriptor cannot be duplicated or made non-blocking, which
+    /// leaves the socket free for the next `take`.
+    pub fn take(&'static self, name: &ListenerName) -> Result<(TcpListener, Hold), ActivationError> {
+        let mut sockets = self.sockets();
+        let found = sockets.iter_mut().find(|socket| socket.available() && socket.answers_to(name));
+        let Some(Inherited { index, listener: Some(original), held, .. }) = found else {
+            drop(sockets);
+            return Err(self.unavailable(name));
+        };
+        // `O_NONBLOCK` belongs to the open file description the two descriptors share.
+        let duplicate = original.try_clone().and_then(|duplicate| duplicate.set_nonblocking(true).map(|()| duplicate));
+        let duplicate = duplicate.map_err(|error| ActivationError::Io(Arc::new(error)))?;
+        *held = true;
+        Ok((duplicate, Hold { inherited: Some((self, *index)) }))
     }
 
-    /// `take`, with the socket's position among `LISTEN_FDS` for [`restore`](Self::restore). A
-    /// socket that cannot be made non-blocking is put back before the error returns.
-    pub(crate) fn take_indexed(&self, name: &ListenerName) -> Result<(usize, TcpListener), ActivationError> {
-        let taken = self
-            .sockets()
-            .iter_mut()
-            .filter(|socket| socket.answers_to(name))
-            .find_map(|socket| socket.listener.take().map(|listener| (socket.index, listener)));
-        let Some((index, listener)) = taken else { return Err(self.unavailable(name)) };
-        if let Err(error) = listener.set_nonblocking(true) {
-            self.restore(index, listener);
-            return Err(ActivationError::Io(Arc::new(error)));
-        }
-        Ok((index, listener))
-    }
-
-    /// Puts a socket taken from position `index` back, for the next `take` naming it to find. Its
-    /// position keeps the order `take` hands out the sockets one name answers for.
-    pub(crate) fn restore(&self, index: usize, listener: TcpListener) {
+    /// Returns the socket at position `index` to the table, for the next `take` naming it to find.
+    /// Its position keeps the order `take` hands out the sockets one name answers for.
+    fn release(&self, index: usize) {
         if let Some(socket) = self.sockets().iter_mut().find(|socket| socket.index == index) {
-            socket.listener = Some(listener);
+            socket.held = false;
         }
     }
 
@@ -222,13 +269,13 @@ mod unix {
             .enumerate()
             .map(|(index, name)| {
                 if !listening[index] {
-                    return Inherited { index, name, listener: None, foreign: true };
+                    return Inherited { index, name, listener: None, held: false };
                 }
                 // SAFETY: the descriptor passed `vet`, so it is open and a listening socket,
                 // which needs no cleanup but `close`; it is adopted once, here, and by nothing
                 // else in the process (see `Activation`).
                 let owned = unsafe { OwnedFd::from_raw_fd(fd(index)) };
-                Inherited { index, name, listener: Some(TcpListener::from(owned)), foreign: false }
+                Inherited { index, name, listener: Some(TcpListener::from(owned)), held: false }
             })
             .collect())
     }
@@ -454,7 +501,8 @@ pub enum ActivationError {
     },
     /// Socket activation is Unix-only.
     Unsupported,
-    /// Setting a taken socket non-blocking failed. An `Arc`, so the error stays `Clone`.
+    /// Duplicating an inherited socket's descriptor for its listener, or setting it non-blocking,
+    /// failed. An `Arc`, so the error stays `Clone`.
     Io(Arc<io::Error>),
 }
 

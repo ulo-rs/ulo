@@ -87,6 +87,13 @@ pub fn handler_param_at(d: &mut Dependencies, index: usize, declare: impl FnOnce
     d.relabel(DependencyLabel::Position(index), declare);
 }
 
+/// The settings `#[module(identity = type)]` writes for a struct with fields: none recorded, and
+/// the module marked as one whose fields are not its identity, so a second registration of its
+/// type is refused as `WiringError::RegisteredTwice`.
+pub fn unshared_settings() -> crate::ModuleSettings {
+    crate::ModuleSettings::new().mark_unshared()
+}
+
 /// Whether `key` is one of `keys`, byte for byte: the assertion `#[handlers]` emits, through
 /// `ulo-handler-codegen`, for each controller-level transport-scoped enhancer key against the
 /// `__ULO_KEY_<name>` constants its handlers' transport attributes emit, so a key naming no

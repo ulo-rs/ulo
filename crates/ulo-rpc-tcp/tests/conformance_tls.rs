@@ -1,16 +1,14 @@
 //! The RPC conformance suite over the TCP link with TLS on both sides: the server's certificate
-//! through `Tcp::tls`, the client's configuration through `Tcp::client_tls`, trusting that
-//! certificate directly. The client reaches the server through the relay `disrupt` cuts, which
+//! through `Tcp::tls`, the client's roots through `Tcp::client_tls`, `ClientTls::ca_pem` trusting
+//! that certificate directly. The client reaches the server through the relay `disrupt` cuts, which
 //! carries the TLS bytes as they are, and checks the certificate against the relay's address,
 //! `127.0.0.1`. The certificate is `ulo-test-certs`' self-signed one for `localhost` and
 //! `127.0.0.1`, made when the suite runs.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
 
 use ulo::BoundAddr;
-use ulo_net::Tls;
-use ulo_net::rustls::{self, ClientConfig};
+use ulo_net::{ClientTls, Tls};
 use ulo_rpc_conformance::relay::Relay;
 use ulo_rpc_conformance::{Broker, startup_failed};
 use ulo_rpc_tcp::Tcp;
@@ -58,10 +56,8 @@ impl Broker for TlsLoopback {
     }
 }
 
-fn client_config() -> Arc<ClientConfig> {
-    let roots = localhost().roots();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    Arc::new(ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("the default versions").with_root_certificates(roots).with_no_client_auth())
+fn client_config() -> ClientTls {
+    ClientTls::ca_pem(localhost().cert_pem())
 }
 
 ulo_rpc_conformance::conformance_suite!(TlsLoopback; not_applicable {

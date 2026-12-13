@@ -69,8 +69,8 @@
 //!   that does not read its answers.
 //! - A server holds any number of connections unless [`Tcp::max_connections`] bounds them.
 //! - TLS is set on each side: a server's certificate through `ulo_net::Tls` with no ALPN
-//!   ([`Tcp::tls`]), a client's rustls `ClientConfig` through [`Tcp::client_tls`], which checks
-//!   the server's certificate against the host name or IP address the client connects to.
+//!   ([`Tcp::tls`]), a client's roots through `ulo_net::ClientTls` ([`Tcp::client_tls`]), which
+//!   checks the server's certificate against the host name or IP address the client connects to.
 
 #![warn(missing_docs)]
 

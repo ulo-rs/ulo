@@ -34,11 +34,16 @@ use ulo_net::rustls::{ServerConfig, ServerConnection};
 /// use std::io;
 /// use std::sync::Arc;
 ///
-/// use ulo_net::BoundListener;
 /// use ulo_net::rustls::ServerConfig;
+/// use ulo_net::{BoundListener, Hold};
 /// use ulo_server_hyper::{FuturesIo, Incoming, Listener};
 ///
-/// struct PlainListener(async_net::TcpListener);
+/// struct PlainListener {
+///     tcp: async_net::TcpListener,
+///     // Declared after `tcp`, so an inherited socket returns to the activation table once the
+///     // socket has closed.
+///     _hold: Hold,
+/// }
 ///
 /// impl Listener for PlainListener {
 ///     type Io = FuturesIo<async_net::TcpStream>;
@@ -47,11 +52,12 @@ use ulo_net::rustls::{ServerConfig, ServerConnection};
 ///         if tls.is_some() {
 ///             return Err(io::Error::other("this listener serves no TLS"));
 ///         }
-///         Ok(PlainListener(async_net::TcpListener::try_from(listener.into_std())?))
+///         let (socket, hold) = listener.into_std();
+///         Ok(PlainListener { tcp: async_net::TcpListener::try_from(socket)?, _hold: hold })
 ///     }
 ///
 ///     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
-///         let (stream, peer) = self.0.accept().await?;
+///         let (stream, peer) = self.tcp.accept().await?;
 ///         let local = stream.local_addr().ok();
 ///         Ok(Incoming::plain(FuturesIo::new(stream), peer, local))
 ///     }
@@ -65,7 +71,11 @@ pub trait Listener: Sized + Send + Sync + 'static {
     /// Adopts `listener`, a socket `ulo-net` bound or inherited, into the runtime, accepting TLS
     /// under `tls`, the configuration a server's `Tls::load` built, when there is one. Called from
     /// a server's `bind`, inside the app's runtime; fails when the runtime cannot register the
-    /// socket, or when the listener's own runtime is not the one running.
+    /// socket, or when the listener's own runtime is not the one running. The [`Hold`] that
+    /// [`BoundListener::into_std`] hands over lives as long as the adopted socket and drops after
+    /// it, so an inherited socket returns to the activation table only once this listener has gone.
+    ///
+    /// [`Hold`]: ulo_net::Hold
     fn adopt(listener: BoundListener, tls: Option<Arc<ServerConfig>>) -> io::Result<Self>;
 
     /// The next connection. An error is the accept's own, which the loop backs off from; the TLS

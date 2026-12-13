@@ -217,7 +217,7 @@ async fn a_server_s_grace_runs_from_the_end_of_a_close_that_took_time() {
     let mut inbound = core
         .listen(runtime, |listener, _tls| {
             let _entered = tokio::runtime::Handle::current().enter();
-            Ok(Plain(TcpListener::from_std(listener.into_std())?))
+            Ok(Plain(TcpListener::from_std(listener.into_std().0)?))
         })
         .expect("the server listens");
     let addr = core.bound().first().map(|bound| bound.addr).expect("the server's address");

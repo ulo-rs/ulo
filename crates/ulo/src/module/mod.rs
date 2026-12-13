@@ -296,10 +296,9 @@ impl ModuleSettings {
     }
 
     /// Marks the module as one whose fields are not its identity, so a second registration of its
-    /// type is refused as `WiringError::RegisteredTwice`. Called by the code
-    /// `#[module(identity = type)]` writes; not for use by hand.
-    #[doc(hidden)]
-    pub fn __unshared(mut self) -> Self {
+    /// type is refused as `WiringError::RegisteredTwice`. Reached through
+    /// `__private::unshared_settings`, which the code `#[module(identity = type)]` writes calls.
+    pub(crate) fn mark_unshared(mut self) -> Self {
         self.unshared = true;
         self
     }

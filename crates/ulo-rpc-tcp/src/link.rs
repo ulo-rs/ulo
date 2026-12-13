@@ -9,8 +9,8 @@ use tokio::io::AsyncWrite as TokioWrite;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use ulo::{AppHandle, Bound, BoundAddr, BoxError, Permanent, Runtime, Timer};
-use ulo_net::rustls::{ClientConfig, ServerConfig};
-use ulo_net::{BoundListener, EndpointSpec, Tls};
+use ulo_net::rustls::ServerConfig;
+use ulo_net::{BoundListener, ClientTls, EndpointSpec, Hold, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::config::Count;
 use ulo_rpc::{Capabilities, Codec, Link, Outbound, Subscription};
@@ -58,7 +58,7 @@ use ulo_runtime_tokio::{NoIoDriver, Tokio};
 /// same way ([`Tokio::require_io`]), a server's as a permanent `Configure`. A client's link also
 /// refuses in `usable` what its `connect` would refuse on every call: an endpoint that is neither
 /// an IP address and port nor a host name and port, an inherited socket, `tls` set, and, with
-/// `client_tls` set, a host name that is no DNS name.
+/// `client_tls` set, a host name that is no DNS name and roots that do not load.
 ///
 /// A host name, `billing:7000`, is resolved through the system resolver, `ToSocketAddrs`, so
 /// `/etc/hosts`, nsswitch and the search list apply, on the held runtime's blocking pool
@@ -88,15 +88,18 @@ impl Tcp {
         self
     }
 
-    /// TLS on every connection a client opens, with `config` as given: its roots, its client
-    /// certificate and its ALPN, none needed. The server's certificate is checked against the
-    /// host name the endpoint gives, `billing:7000`, sent as SNI, or against its IP address. A
-    /// handshake that fails, a certificate the roots do not trust among its causes, fails the
-    /// connect, and the call `Unavailable`; the next call connects again. A client is refused a
-    /// host name that is no DNS name where it takes the link, and a server's `prepare` refuses a
-    /// link with it set.
-    pub fn client_tls(mut self, config: Arc<ClientConfig>) -> Self {
-        self.core.set_client_tls(config);
+    /// TLS on every connection a client opens, trusting the roots `tls` names:
+    /// `ClientTls::system_roots()`, `ClientTls::ca_pem(..)` for a private CA, or a rustls
+    /// configuration through `ClientTls::from_config(config)`, taken as given, its client
+    /// certificate and its ALPN included, none needed. The roots are loaded where the client takes
+    /// the link, and a trust store or PEM that does not load is refused there. The server's
+    /// certificate is checked against the host name the endpoint gives, `billing:7000`, sent as
+    /// SNI, or against its IP address. A handshake that fails, a certificate the roots do not
+    /// trust among its causes, fails the connect, and the call `Unavailable`; the next call
+    /// connects again. A client is refused a host name that is no DNS name where it takes the
+    /// link, and a server's `prepare` refuses a link with it set.
+    pub fn client_tls(mut self, tls: ClientTls) -> Self {
+        self.core.set_client_tls(tls);
         self
     }
 
@@ -256,17 +259,19 @@ impl Link for Tcp {
 struct TokioListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
+    /// Dropped after `tcp`, returning an inherited socket to the activation table.
+    _hold: Hold,
 }
 
 impl TokioListener {
     fn adopt(handle: &Handle, listener: BoundListener, tls: Option<Arc<ServerConfig>>) -> io::Result<TokioListener> {
         let _entered = handle.enter();
-        let std = listener.into_std();
+        let (std, hold) = listener.into_std();
         // Backstop for a probe that could not find out: registering on a runtime without its IO
         // driver panics.
         let tcp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| TcpListener::from_std(std)))
             .map_err(|_| io::Error::other(NoIoDriver::new()))??;
-        Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from) })
+        Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from), _hold: hold })
     }
 }
 

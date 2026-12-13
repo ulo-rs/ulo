@@ -5,8 +5,8 @@ use async_net::{TcpListener, TcpStream};
 use futures_rustls::{TlsAcceptor, TlsConnector};
 use futures_util::AsyncReadExt;
 use ulo::{AppHandle, Bound, BoundAddr, BoxError, Runtime, Timer};
-use ulo_net::rustls::{ClientConfig, ServerConfig};
-use ulo_net::{BoundListener, EndpointSpec, Tls};
+use ulo_net::rustls::ServerConfig;
+use ulo_net::{BoundListener, ClientTls, EndpointSpec, Hold, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::config::Count;
 use ulo_rpc::{Capabilities, Codec, Link, Outbound, Subscription};
@@ -81,15 +81,18 @@ impl Tcp {
         self
     }
 
-    /// TLS on every connection a client opens, with `config` as given: its roots, its client
-    /// certificate and its ALPN, none needed. The server's certificate is checked against the
-    /// host name the endpoint gives, `billing:7000`, sent as SNI, or against its IP address. A
-    /// handshake that fails, a certificate the roots do not trust among its causes, fails the
-    /// connect, and the call `Unavailable`; the next call connects again. A client is refused a
-    /// host name that is no DNS name where it takes the link, and a server's `prepare` refuses a
-    /// link with it set.
-    pub fn client_tls(mut self, config: Arc<ClientConfig>) -> Self {
-        self.core.set_client_tls(config);
+    /// TLS on every connection a client opens, trusting the roots `tls` names:
+    /// `ClientTls::system_roots()`, `ClientTls::ca_pem(..)` for a private CA, or a rustls
+    /// configuration through `ClientTls::from_config(config)`, taken as given, its client
+    /// certificate and its ALPN included, none needed. The roots are loaded where the client takes
+    /// the link, and a trust store or PEM that does not load is refused there. The server's
+    /// certificate is checked against the host name the endpoint gives, `billing:7000`, sent as
+    /// SNI, or against its IP address. A handshake that fails, a certificate the roots do not
+    /// trust among its causes, fails the connect, and the call `Unavailable`; the next call
+    /// connects again. A client is refused a host name that is no DNS name where it takes the
+    /// link, and a server's `prepare` refuses a link with it set.
+    pub fn client_tls(mut self, tls: ClientTls) -> Self {
+        self.core.set_client_tls(tls);
         self
     }
 
@@ -178,7 +181,7 @@ impl Link for Tcp {
 
     /// A client's link refuses here what its `connect` would refuse on every call: an endpoint that
     /// is neither an IP address and port nor a host name and port, an inherited socket, `tls` set,
-    /// and, with `client_tls` set, a host name that is no DNS name.
+    /// and, with `client_tls` set, a host name that is no DNS name and roots that do not load.
     fn usable(&self) -> Result<(), BoxError> {
         self.core.check_client()
     }
@@ -232,11 +235,14 @@ impl Link for Tcp {
 struct SmolListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
+    /// Dropped after `tcp`, returning an inherited socket to the activation table.
+    _hold: Hold,
 }
 
 impl SmolListener {
     fn adopt(listener: BoundListener, tls: Option<Arc<ServerConfig>>) -> io::Result<SmolListener> {
-        Ok(SmolListener { tcp: TcpListener::try_from(listener.into_std())?, tls: tls.map(TlsAcceptor::from) })
+        let (std, hold) = listener.into_std();
+        Ok(SmolListener { tcp: TcpListener::try_from(std)?, tls: tls.map(TlsAcceptor::from), _hold: hold })
     }
 }
 
