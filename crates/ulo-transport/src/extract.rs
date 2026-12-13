@@ -80,6 +80,15 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
     /// wraps.
     fn notes(_notes: &mut ParamNotes) {}
 
+    /// What `Option<Self>` treats as absent; the default is never. An extractor whose input can
+    /// be absent and still be a value overrides it, as HTTP's `Bytes` and `BodyStream` do for an
+    /// empty body, so the bare extractor reads that value and its `Option` is `None` for it. An
+    /// extractor that cannot read absent input fails with [`ExtractError::Missing`] instead and
+    /// keeps the default. An extractor built on another forwards it, as `Valid<P>` does.
+    fn absent(&self) -> bool {
+        false
+    }
+
     /// Reads the parameter from the call.
     ///
     /// # Errors
@@ -96,10 +105,11 @@ pub trait FromCall<T: Transport>: Sized + Send + 'static {
 }
 
 /// `None` exactly where `P` fails with [`ExtractError::Missing`] or
-/// [`ExtractError::HostMissing`]: a header, query field or body the call does not carry, or a
-/// value its host did not supply. Every other failure propagates, [`ExtractError::BodyTaken`]
-/// among them: a body the server took before the extractor ran is not one the call lacks. Forwards
-/// `CONSUMES_BODY`, the dependencies and the notes.
+/// [`ExtractError::HostMissing`], a header, query field or body the call does not carry, or a
+/// value its host did not supply, and where `P` reads a value its [`absent`](FromCall::absent)
+/// reports absent, as HTTP's `Bytes` does for an empty body. Every other failure propagates,
+/// [`ExtractError::BodyTaken`] among them: a body the server took before the extractor ran is not
+/// one the call lacks. Forwards `CONSUMES_BODY`, the dependencies and the notes.
 impl<T: Transport, P: FromCall<T>> FromCall<T> for Option<P> {
     const CONSUMES_BODY: bool = P::CONSUMES_BODY;
 
@@ -118,6 +128,7 @@ impl<T: Transport, P: FromCall<T>> FromCall<T> for Option<P> {
     fn from_call(cx: &T::Cx) -> impl Future<Output = Result<Self, ExtractError>> + Send {
         async move {
             match P::from_call(cx).await {
+                Ok(value) if value.absent() => Ok(None),
                 Ok(value) => Ok(Some(value)),
                 Err(ExtractError::Missing { .. } | ExtractError::HostMissing { .. }) => Ok(None),
                 Err(other) => Err(other),

@@ -46,7 +46,10 @@ pub trait Validate {
 
 /// `P`, extracted, then validated: violations fail the call as [`ExtractError::Invalid`], which
 /// classifies as `Unprocessable`. Forwards `P`'s `CONSUMES_BODY`, dependencies and notes, as
-/// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is.
+/// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is, and `P`'s
+/// [`absent`](FromCall::absent), so `Option<Valid<P>>` is `None` where `Option<P>` is. A value `P`
+/// reads and reports absent is still validated first, and a violation fails `Option<Valid<P>>`
+/// with `Invalid` rather than reading `None`.
 ///
 /// `Invalid`'s `param` is `P`'s type name without its path or generic arguments, `"Json"` for
 /// `Valid<Json<NewUser>>`; each violation names the field that failed. A handler names it as a
@@ -78,6 +81,10 @@ impl<T: Transport, P: FromCall<T> + Validate> FromCall<T> for Valid<P> {
 
     fn notes(notes: &mut ParamNotes) {
         P::notes(notes);
+    }
+
+    fn absent(&self) -> bool {
+        self.0.absent()
     }
 
     // `+ Send` in the signature rather than an `async fn`, for the reason `Param::extract` gives

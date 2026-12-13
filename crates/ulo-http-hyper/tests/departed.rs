@@ -4,8 +4,10 @@
 //! the two apart.
 //!
 //! The clients are raw HTTP/1.1 over a socket: one sends a `Content-Length` of 100 or an open
-//! chunk, writes part of it and closes the connection, and the other sends a chunk size line that
-//! does not parse. Over HTTP/2 a reset or a dropped connection drops the call before the read
+//! chunk, writes part of it and closes the connection, or declares a chunked body and closes before
+//! its first chunk, and the other sends a chunk size line that does not parse. A `BodyStream`
+//! reads a chunked body up to its first byte during extraction and hands a failure there to the
+//! handler as its first item; `Option<Bytes>` fails such a read rather than reading `None`. Over HTTP/2 a reset or a dropped connection drops the call before the read
 //! ends, so no error handler runs there.
 
 use std::sync::{Mutex, PoisonError};
@@ -50,6 +52,11 @@ impl Upload {
     #[ulo_http::post("/bytes")]
     async fn bytes(&self, body: Bytes) -> String {
         body.len().to_string()
+    }
+
+    #[ulo_http::post("/optional-bytes")]
+    async fn optional_bytes(&self, body: Option<Bytes>) -> String {
+        body.map_or_else(|| "none".to_owned(), |body| body.len().to_string())
     }
 
     #[ulo_http::post("/stream")]
@@ -107,8 +114,9 @@ fn seen() -> usize {
 }
 
 /// Planted breaks: `caller_left` answering `false`, which files every cut below as `Malformed`
-/// and `BadRequest`; and the multipart mapping reading only `TooLarge` out of the read's error,
-/// which files the multipart cut as `Malformed`.
+/// and `BadRequest`; the multipart mapping reading only `TooLarge` out of the read's error, which
+/// files the multipart cut as `Malformed`; `BodyStream` dropping a failure met reading its first
+/// byte, which ends the stream with no error; and `Option<P>` reading `Cancelled` as `None`.
 #[tokio::test]
 async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_request() {
     let app = App::builder(Root)
@@ -133,6 +141,8 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
         ("a `Content-Length` cut short", format!("{}0123456789", head("/bytes", "Content-Length: 100\r\n"))),
         ("a chunk cut short", format!("{}a\r\n01234", head("/bytes", "Transfer-Encoding: chunked\r\n"))),
         ("a streamed body cut short", format!("{}0123456789", head("/stream", "Content-Length: 100\r\n"))),
+        ("a chunked streamed body cut before its first byte", head("/stream", "Transfer-Encoding: chunked\r\n")),
+        ("an optional body cut short", format!("{}0123456789", head("/optional-bytes", "Content-Length: 100\r\n"))),
         (
             "a multipart body cut short",
             format!("{}{multipart}", head("/multipart", "Content-Type: multipart/form-data; boundary=XB\r\nContent-Length: 400\r\n")),
@@ -144,12 +154,14 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
         assert_eq!(next_seen(before).await, (ErrorKind::Cancelled, "cancelled"), "{case}");
     }
 
-    let before = seen();
-    cut(addr, &format!("{}zz\r\n0123456789\r\n0\r\n\r\n", head("/bytes", "Transfer-Encoding: chunked\r\n"))).await;
-    assert_eq!(next_seen(before).await, (ErrorKind::BadRequest, "malformed"), "a chunk size line that does not parse");
+    for path in ["/bytes", "/stream"] {
+        let before = seen();
+        cut(addr, &format!("{}zz\r\n0123456789\r\n0\r\n\r\n", head(path, "Transfer-Encoding: chunked\r\n"))).await;
+        assert_eq!(next_seen(before).await, (ErrorKind::BadRequest, "malformed"), "a chunk size line that does not parse, {path}");
+    }
 
     let kinds: Vec<ErrorKind> = SEEN.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|&(kind, _)| kind).collect();
     let count = |kind| kinds.iter().filter(|&&seen| seen == kind).count();
-    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (4, 1), "the counter's tally: {kinds:?}");
+    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (6, 2), "the counter's tally: {kinds:?}");
     serving.abort();
 }

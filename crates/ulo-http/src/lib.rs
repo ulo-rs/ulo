@@ -53,8 +53,8 @@
 //! | --- | --- | --- |
 //! | [`Json<T>`] | consumes | 400 empty or not JSON, 415 media type, 413 over the limit, 422 shape |
 //! | [`Form<T>`] | consumes | 400 empty, 415 media type, 413 over the limit, 422 shape |
-//! | [`Bytes`] | consumes | 400 empty, 413 over the limit |
-//! | [`BodyStream`] | consumes | 400 empty, 413 on a declared length over the limit; later errors arrive as items |
+//! | [`Bytes`] | consumes | 413 over the limit; an empty body is empty `Bytes` |
+//! | [`BodyStream`] | consumes | 413 on a declared length over the limit; later errors arrive as items, and an empty body is a stream that ends at once |
 //! | [`Multipart`] | consumes | 400 empty, 415 without `multipart/form-data` and a boundary, 413 |
 //! | [`Path<T>`] | none | 400 a value that does not parse or is not UTF-8; a shape the route lacks fails at startup |
 //! | [`Query<T>`] | none | 400 missing field or a value that does not parse |
@@ -67,8 +67,11 @@
 //! extractor the input is absent when the body is empty: no body, `Content-Length: 0`, or a
 //! streamed body that ends before its first byte. Absence is decided first, so an empty body is
 //! `None` whatever its `Content-Type`; a body with bytes then gets the extractor's checks in a fixed
-//! order, the media type before the content. For a header extractor the input is absent when the
-//! header is missing. [`Valid<E>`] runs [`Validate`] on what `E` read, failing with 422.
+//! order, the media type before the content. Bare, [`Json<T>`], [`Form<T>`] and [`Multipart`] fail
+//! an empty body with `Missing` (400), and [`Bytes`] and [`BodyStream`] read it as a value, zero
+//! bytes and a stream that ends at once, reporting it absent through [`FromCall::absent`]. For a
+//! header extractor the input is absent when the header is missing. [`Valid<E>`] runs
+//! [`Validate`] on what `E` read, failing with 422.
 //!
 //! A path parameter that is not UTF-8 once percent-decoded fails the call with 400 after the
 //! guards and interceptors admit, whatever the handler reads.
@@ -235,7 +238,7 @@ pub use ulo_http_macros::{delete, get, head, options, patch, post, put};
 
 /// `bytes::Bytes`, and as a handler parameter the whole request body, read up to the route's
 /// [`MaxBody`] whatever its `Content-Type`. It consumes the body: a handler has at most one
-/// body-consuming parameter, a second failing to compile. An empty body is `Missing` (400), so
+/// body-consuming parameter, a second failing to compile. An empty body is empty `Bytes`, and
 /// `Option<Bytes>` is `None` for one.
 pub use bytes::Bytes;
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode};
