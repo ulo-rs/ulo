@@ -43,7 +43,7 @@
 //!     let app = app.connect().await?.bind(server).listen().await?;
 //!     app.serve(ulo_runtime_smol::shutdown_signal()).await?;
 //!     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
-//! })?;
+//! })??;
 //! # Ok(())
 //! # }
 //! ```
@@ -153,25 +153,20 @@ impl Smol {
     ///     let runtime = Smol::current().expect("inside `block_on`");
     ///     ulo::spawn_with(&runtime, async { 41 + 1 }).await
     /// });
-    /// assert_eq!(answer.ok(), Some(42));
+    /// assert_eq!(answer.expect("the OS starts the workers").ok(), Some(42));
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// The `io::Error` the OS answers when it refuses a worker thread, after the workers already
+    /// started are joined and with `fut` dropped unpolled. [`run`] wraps it as
+    /// [`RunError::Runtime`].
     ///
     /// # Panics
     ///
     /// When a worker whose task panicked has ended, once `fut` has completed, unless `fut` itself
-    /// is panicking; and when the OS refuses a worker thread, after the workers already started
-    /// are joined and before `fut` is polled. A panic in `fut` unwinds out of this call after the
-    /// workers are joined. [`run`] answers a refused thread as [`RunError::Runtime`] instead.
-    pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
-        match self.try_block_on(fut) {
-            Ok(output) => output,
-            Err(error) => panic!("`Smol::block_on` could not start a worker thread: {error}"),
-        }
-    }
-
-    /// `block_on`, answering a worker thread the OS refuses as its error, with `fut` dropped
-    /// unpolled and the workers already started joined.
-    fn try_block_on<F: Future>(&self, fut: F) -> io::Result<F::Output> {
+    /// is panicking. A panic in `fut` unwinds out of this call after the workers are joined.
+    pub fn block_on<F: Future>(&self, fut: F) -> io::Result<F::Output> {
         let stop = Arc::new(Stop { stopped: AtomicBool::new(false), event: Event::new() });
         // Each worker is held in `running` as it starts, so a refusal part-way stops and joins the
         // ones before it when `running` drops.
@@ -399,7 +394,7 @@ pub fn run(root: impl Module, servers: impl Servers) -> Result<Shutdown, RunErro
     let workers = std::thread::available_parallelism().map_or(0, |threads| threads.get() - 1);
     let smol = Smol::new(Arc::new(Executor::new())).with_workers(workers);
     let signals = Watch::start().map_err(RunError::Runtime)?;
-    smol.try_block_on(async {
+    smol.block_on(async {
         let app = App::builder(root).runtime(smol.clone()).wire()?.connect().await?;
         let app = servers.bind_to(app).listen().await?;
         let unheard = tracing::dispatcher::get_default(|dispatch| dispatch.is::<NoSubscriber>());
@@ -754,9 +749,9 @@ mod tests {
         let smol = Smol::new(Arc::new(Executor::new())).with_workers(3);
         let polled = AtomicBool::new(false);
         refusing_after(1);
-        let answer = smol.try_block_on(async { polled.store(true, Ordering::SeqCst) });
+        let answer = smol.block_on(async { polled.store(true, Ordering::SeqCst) });
         refusing_none();
-        assert!(answer.is_err(), "the second worker was refused and `try_block_on` answered `Ok`");
+        assert!(answer.is_err(), "the second worker was refused and `block_on` answered `Ok`");
         assert!(!polled.load(Ordering::SeqCst), "the future was polled after a worker was refused");
         // A running worker holds a clone of the executor.
         assert_eq!(Arc::strong_count(smol.executor()), 1, "the worker started before the refusal is still running");

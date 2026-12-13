@@ -180,7 +180,11 @@ hyper = "1"
 hyper-util = "0.1"
 ignore-files = "3.0.5"
 jsonc-parser = "0.34"
-juniper = "0.16"
+# Exact: `ulo-graphql-juniper`'s precheck calls seven doc-hidden juniper items (`parse_document_source`,
+# `ValidatorContext::new`, `visit_all_rules`, `visit`, `MultiVisitorNil`, `get_operation`,
+# `RuleError::new`), which carry no semver promise, so a patch release may remove one. The weekly
+# workflow's `juniper-latest` job builds against the newest 0.16.x to show a bump is safe.
+juniper = "=0.16.2"
 lapin = "4"
 libc = "0.2"
 # The store crate enables the TLS and DNS features it needs.

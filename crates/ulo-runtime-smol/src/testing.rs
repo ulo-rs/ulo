@@ -16,7 +16,7 @@
 //!     let addr = served.addr();
 //!     // ... connect a client to `addr` ...
 //!     served.close().await.unwrap();
-//! });
+//! }).expect("the OS starts the workers");
 //! # }
 //! ```
 //!

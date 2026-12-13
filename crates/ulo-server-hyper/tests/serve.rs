@@ -588,5 +588,5 @@ fn a_loop_that_panicked_ends_only_once_its_connections_have_ended() {
         assert!(answer.is_err_and(|error| error.to_string().contains("panics at its second accept")), "`run` did not answer the panic");
         within("the drain", drain).await;
         assert!(dropped.load(Ordering::SeqCst), "the drain returned before the connection's task had ended");
-    });
+    }).expect("the OS starts the workers");
 }

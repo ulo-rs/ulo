@@ -30,7 +30,7 @@ where
     Fut: Future,
 {
     let smol = Smol::new(Arc::new(Executor::new())).with_workers(1);
-    smol.block_on(test(Arc::new(smol.clone())))
+    smol.block_on(test(Arc::new(smol.clone()))).expect("the OS starts the workers")
 }
 
 async fn within<F: Future>(timer: &dyn Timer, what: &str, fut: F) -> F::Output {

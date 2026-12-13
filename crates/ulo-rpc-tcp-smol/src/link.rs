@@ -358,7 +358,7 @@ mod tests {
             assert!(connected.is_ok(), "the connect failed: {:?}", connected.err());
             accepted(&*runtime, &live, "the address the lookup answered").await;
             assert!(releasing.await.is_finished(), "the releasing task ends");
-        });
+        }).expect("the OS starts the workers");
     }
 
     struct Empty;
