@@ -192,9 +192,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Read from the manifests rather than listed here, so a crate that changes
-      # its floor moves between legs without this file being touched. Today the
-      # legs are 1.88 (the workspace), 1.89 (ulo-graphql-async-graphql) and 1.92
-      # (ulo-http-salvo), each floor set by that crate's dependencies.
+      # its floor moves between legs without this file being touched. 1.88 is the
+      # workspace's floor; a crate above it has its floor set by its dependencies.
       - id: read
         run: |
           v=$(cargo metadata --no-deps --format-version 1 \

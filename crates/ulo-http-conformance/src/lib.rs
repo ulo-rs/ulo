@@ -73,9 +73,6 @@ mod smol_harness;
 mod tokio_harness;
 mod wire;
 
-#[cfg(feature = "rocket")]
-pub mod rocket_fairing;
-
 pub use app::{HOST_VALUE_HEADER, HostValue, ORIGIN};
 #[cfg(feature = "tokio")]
 pub use count::Counted;
@@ -160,8 +157,7 @@ pub trait Harness: Send + Sync + 'static {
 ///   on a host declaring `host_extensions`, written into the host's own request store by a
 ///   host middleware; on one declaring it absent, copied by `Embedded::forward::<HostValue>(..)`;
 /// - on every response carrying a `Routing`, the header [`ROUTING_HEADER`] holding
-///   [`routing_label`] of it, written by a host middleware, or on rocket by
-///   `rocket_fairing::RoutingFairing`;
+///   [`routing_label`] of it, written by a host middleware, or on rocket by a response fairing;
 /// - the host served through the adapter's `run`, so the app owns the shutdown.
 ///
 /// A scenario that panics fails the test; `start` and the others report a setup failure through

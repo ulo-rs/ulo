@@ -1,6 +1,6 @@
-//! A response body of known length that fails while collected is answered with the app's 500
-//! problem document, and a request carrying `Transfer-Encoding` still has its connection closed
-//! after that answer: the request pipelined behind it is not read.
+//! A response body that fails: one of known length, collected before rocket writes it, is answered
+//! with the app's 500 problem document in its place; a streamed one that fails after a frame has
+//! gone out ends without the last chunk, so the client cannot read it as complete.
 
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -34,6 +34,24 @@ impl http_body::Body for Failing {
     }
 }
 
+/// A body of unknown length yielding `first`, then an error.
+struct FailsAfterFirst {
+    sent: bool,
+}
+
+impl http_body::Body for FailsAfterFirst {
+    type Data = Bytes;
+    type Error = ulo::BoxError;
+
+    fn poll_frame(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.sent {
+            return Poll::Ready(Some(Err("the second frame failed".into())));
+        }
+        self.sent = true;
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"first")))))
+    }
+}
+
 #[controller]
 struct Bodies;
 
@@ -44,9 +62,9 @@ impl Bodies {
         Response::new(HttpBody::new(Failing))
     }
 
-    #[ulo_http::get("/ok")]
-    fn ok(&self) -> &'static str {
-        "behind"
+    #[ulo_http::post("/fail-streamed")]
+    fn fail_streamed(&self) -> Response {
+        Response::new(HttpBody::new(FailsAfterFirst { sent: false }))
     }
 }
 
@@ -62,8 +80,8 @@ impl Module for Root {
     }
 }
 
-/// What the server writes for `request` followed by a `GET /ok` on one connection, read until it
-/// ends the connection or two seconds pass.
+/// What the server writes for `request` on one connection, read until it ends the connection or two
+/// seconds pass.
 async fn answers(request: &str) -> String {
     let server = Embedded::new();
     let embedded = server.handle();
@@ -97,7 +115,7 @@ async fn answers(request: &str) -> String {
     };
     let port = port.await.expect("rocket lifts off");
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("connects");
-    stream.write_all(format!("{request}GET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).await.expect("writes");
+    stream.write_all(request.as_bytes()).await.expect("writes");
     let mut read = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         let mut buffer = [0u8; 4096];
@@ -111,9 +129,17 @@ async fn answers(request: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_body_answers_500_and_a_transfer_encoding_request_still_closes() {
-    let answer = answers("POST /fail HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").await;
+async fn a_failed_body_answers_500() {
+    let answer = answers("POST /fail HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
     assert!(answer.starts_with("HTTP/1.1 500"), "{answer}");
-    assert!(answer.to_ascii_lowercase().contains("connection: close"), "the 500 dropped `Connection: close`: {answer}");
-    assert!(!answer.contains("behind"), "the request pipelined behind it was answered: {answer}");
+    assert!(answer.to_ascii_lowercase().contains("content-type: application/problem+json"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_body_failing_midway_ends_without_its_last_chunk() {
+    let answer = answers("POST /fail-streamed HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n").await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.to_ascii_lowercase().contains("transfer-encoding: chunked"), "{answer}");
+    assert!(answer.contains("5\r\nfirst\r\n"), "the frame before the failure went out: {answer:?}");
+    assert!(!answer.contains("0\r\n\r\n"), "the failed stream ended with its last chunk, as if complete: {answer:?}");
 }

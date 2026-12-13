@@ -166,8 +166,9 @@ transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
 
 ## Will it work for me
 
-- **Rust 1.88** is the floor for the workspace. Five crates need more: `ulo-http-salvo` 1.92,
-  `ulo-graphql-async-graphql` and `ulo-db-diesel` 1.89, `ulo-db-sqlx` and `ulo-db-seaorm` 1.94.
+- **Rust 1.88** is the floor for the workspace. Six crates need more: `ulo-http-salvo` 1.92,
+  `ulo-graphql-async-graphql`, `ulo-db-diesel` and `ulo-http-rocket` 1.89, `ulo-db-sqlx` and
+  `ulo-db-seaorm` 1.94.
 - **Runtimes:** tokio and smol. Which one an application runs on is a line in `main`; example 22
   is example 01 on smol.
 - **Without macros:** every macro expands to calls on a public value API, so an application can be

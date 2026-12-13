@@ -3,15 +3,33 @@
 //! (declared without `host_extensions`), so a request fairing puts `HostValue` there and an
 //! `Embedded::forward` copy carries it across; `RoutingFairing` writes the `Routing` header.
 
-use rocket::fairing::AdHoc;
+use rocket::fairing::{AdHoc, Fairing, Info, Kind};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use ulo::app::Connected;
 use ulo::{App, BoxError, Shutdown, Signal};
 use ulo_http::embed::{Embed, EmbedLimits};
-use ulo_http_conformance::rocket_fairing::RoutingFairing;
-use ulo_http_conformance::{HOST_VALUE_HEADER, Host, HostValue, Mode, PREFIX, report, startup_failed};
+use ulo_http::Routing;
+use ulo_http_conformance::{HOST_VALUE_HEADER, Host, HostValue, Mode, PREFIX, ROUTING_HEADER, report, routing_label, startup_failed};
 use ulo_http_rocket::{Embedded, Rocket, routes};
+
+/// Writes `ROUTING_HEADER` from the `Option<Routing>` the adapter caches per request, in place of
+/// the middleware other hosts write: rocket's `Response` carries no extensions. A response the app
+/// did not give finds `None` and gets no header.
+struct RoutingFairing;
+
+#[rocket::async_trait]
+impl Fairing for RoutingFairing {
+    fn info(&self) -> Info {
+        Info { name: "ulo routing", kind: Kind::Response }
+    }
+
+    async fn on_response<'r>(&self, req: &'r rocket::Request<'_>, res: &mut rocket::Response<'r>) {
+        if let Some(routing) = req.local_cache(|| None::<Routing>) {
+            res.set_raw_header(ROUTING_HEADER, routing_label(routing));
+        }
+    }
+}
 
 struct RocketHost {
     base_url: String,
@@ -98,6 +116,6 @@ ulo_http_conformance::http_conformance_suite!(RocketHost; not_applicable {
     missing_host_refused: "the host owns its wire policy, a request without `Host` among it",
     drain_http1: "rocket 0.5 binds and accepts inside `launch`, takes no listener and reports no connection, so the suite cannot show a request in progress when the drain begins",
     unknown_method_not_implemented: "rocket 0.5 parses nine methods and answers any other with its own 400 before the app is called",
-    duplicate_host_closes_an_http10_keep_alive: "rocket 0.5 builds hyper's response with no version, so hyper 0.14 writes an HTTP/1.1 answer to an HTTP/1.0 `keep-alive` request with `connection: keep-alive` in place of the app's `close` and reads the next request",
+    duplicate_host_closes_an_http10_keep_alive: "rocket 0.5 builds hyper's response with no version, so hyper adds `keep-alive` to the app's `Connection: close` on the answer to an HTTP/1.0 `keep-alive` request, `connection: close, keep-alive`, then closes the connection",
     obs_text_header_value_unchanged: "rocket 0.5 carries a header value as a `str`, so a response holding a value that is no UTF-8 is answered 500 in its place, logged at `error` (`convert::response`)",
 });

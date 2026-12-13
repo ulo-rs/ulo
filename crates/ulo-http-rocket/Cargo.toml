@@ -2,7 +2,8 @@
 name = "ulo-http-rocket"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# rocket 0.5.4 requires 1.89.
+rust-version = "1.89"
 description = "Runs a Ulo application inside a rocket server, mounted as catch-all routes"
 license.workspace = true
 repository.workspace = true
@@ -24,7 +25,7 @@ tokio-util = { workspace = true, features = ["compat"] }
 tracing.workspace = true
 
 [dev-dependencies]
-ulo-http-conformance = { path = "../ulo-http-conformance", features = ["rocket", "tokio"] }
+ulo-http-conformance = { path = "../ulo-http-conformance", features = ["tokio"] }
 # `tests/ws_conformance.rs`: the WebSocket suite against `WsModule`'s hand-off inside rocket.
 ulo-ws-conformance = { path = "../ulo-ws-conformance" }
 ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
