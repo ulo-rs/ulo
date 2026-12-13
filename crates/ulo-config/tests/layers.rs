@@ -498,3 +498,120 @@ fn a_validation_hook_s_findings_arrive_in_the_same_report() {
     assert_eq!(paths, ["http.port", "database.pool"], "both findings, in the order the hook wrote them");
     assert!(problems.iter().all(|p| p.origin().is_none()), "a hook's finding names no source");
 }
+
+/// One failed source fails every section read from its configuration, and `wire()` reports it
+/// once: the first section to register carries it, naming every section it blocked, and the others
+/// answer only that they were blocked. Planted break: every section answering the failure.
+#[test]
+fn a_failed_source_is_reported_once_naming_every_section_it_blocked() {
+    #[derive(Clone, Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct A {
+        x: u8,
+    }
+    #[derive(Clone, Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct B {
+        x: u8,
+    }
+    #[derive(Clone, Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct C {
+        x: u8,
+    }
+    struct Read<T>(Config, &'static str, std::marker::PhantomData<fn() -> T>);
+    impl<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static> Module for Read<T> {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+        fn register(&self, m: &mut ModuleDef<'_>) {
+            let outcome = Section::<T>::read(&self.0, self.1).register(m);
+            m.try_value(outcome);
+        }
+    }
+    struct Reads(Config);
+    impl Module for Reads {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+        fn register(&self, m: &mut ModuleDef<'_>) {
+            m.import(Read::<A>(self.0.clone(), "a", std::marker::PhantomData));
+            m.import(Read::<B>(self.0.clone(), "b", std::marker::PhantomData));
+            m.import(Read::<C>(self.0.clone(), "c", std::marker::PhantomData));
+        }
+    }
+
+    let dir = Dir::new();
+    let absent = dir.path("absent.toml");
+    let config = Config::builder().source(File::toml(&absent)).source(Values::new().set("a.x", 1).set("b.x", 2).set("c.x", 3)).load();
+    let Err(StartupError::Wiring(errors)) = App::builder(Reads(config)).wire() else { panic!("a failed source wired") };
+    let reports: Vec<String> = errors
+        .iter()
+        .filter_map(|entry| match entry {
+            WiringError::ValueFailed { error, .. } => Some(error.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports.len(), 3, "each section is still refused: {errors}");
+    let carrying: Vec<&String> = reports.iter().filter(|r| r.contains("file not found")).collect();
+    assert_eq!(carrying.len(), 1, "the failure is reported once: {reports:?}");
+    for section in ["`a`", "`b`", "`c`"] {
+        assert!(carrying[0].contains(section), "the report names {section}: {carrying:?}");
+    }
+    let naming = format!("blocked by `{}`, which failed to load", absent.display());
+    assert_eq!(reports.iter().filter(|r| r.contains(&naming)).count(), 2, "{reports:?}");
+}
+
+/// A module that keeps the first section's error, falling back to a default, leaves the failed
+/// source named in the report by the section that does fail. Planted break: a blocked section's
+/// report not naming the source.
+#[test]
+fn a_failed_source_is_named_when_the_first_section_s_error_is_kept() {
+    #[derive(Clone, Debug, Default, Deserialize)]
+    #[allow(dead_code)]
+    struct A {
+        x: u8,
+    }
+    #[derive(Clone, Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct B {
+        x: u8,
+    }
+    struct Lenient(Config);
+    impl Module for Lenient {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+        fn register(&self, m: &mut ModuleDef<'_>) {
+            let value = Section::<A>::read(&self.0, "a").register(m).unwrap_or_default();
+            m.value(value);
+        }
+    }
+    struct Strict(Config);
+    impl Module for Strict {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+        fn register(&self, m: &mut ModuleDef<'_>) {
+            let outcome = Section::<B>::read(&self.0, "b").register(m);
+            m.try_value(outcome);
+        }
+    }
+    struct Both(Config);
+    impl Module for Both {
+        fn identity(&self) -> ModuleIdentity {
+            ModuleIdentity::of_type::<Self>()
+        }
+        fn register(&self, m: &mut ModuleDef<'_>) {
+            m.import(Lenient(self.0.clone()));
+            m.import(Strict(self.0.clone()));
+        }
+    }
+
+    let dir = Dir::new();
+    let absent = dir.path("absent.toml");
+    let config = Config::builder().source(File::toml(&absent)).source(Values::new().set("a.x", 1).set("b.x", 2)).load();
+    let Err(StartupError::Wiring(errors)) = App::builder(Both(config)).wire() else { panic!("a failed source wired") };
+    let text = errors.to_string();
+    assert!(text.contains(&format!("blocked by `{}`, which failed to load", absent.display())), "{text}");
+}

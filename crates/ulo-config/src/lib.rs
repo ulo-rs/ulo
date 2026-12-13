@@ -83,8 +83,9 @@
 //! ```
 //!
 //! A key that a source supplied and no section read is logged at `warn` by `ConfigModule` at
-//! `connect`, with its origin, or refused under [`ConfigModule::deny_unread`]. An `Env` with no
-//! prefix supplies every variable of the process, so every one no section reads is reported.
+//! `connect`, with its origin, or refused under [`ConfigModule::deny_unread`]. An
+//! [`Env::process`] with no prefix supplies every variable of the process, so every one no section
+//! reads is reported, and `deny_unread` over one is refused at `wire()`.
 //!
 //! # Cargo features
 //!

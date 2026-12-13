@@ -1,8 +1,9 @@
 use serde::de::DeserializeOwned;
 use ulo::{ModuleDef, Secret};
 
-use crate::config::Config;
+use crate::config::{Config, ConfigRef};
 use crate::error::ConfigError;
+use crate::problems::Problems;
 
 /// One section of the configuration read as `T`, the read every integration's `from_config`
 /// makes at its own registration without knowing the application's type.
@@ -34,6 +35,7 @@ pub struct Section<T> {
     pub(crate) path: String,
     pub(crate) outcome: Result<T, ConfigError>,
     pub(crate) secrets: Vec<Secret<String>>,
+    config: ConfigRef,
 }
 
 impl<T: DeserializeOwned> Section<T> {
@@ -45,7 +47,8 @@ impl<T: DeserializeOwned> Section<T> {
     /// [`Config`] and its clones.
     pub fn read(config: &Config, path: &str) -> Section<T> {
         let (outcome, secrets) = crate::de::section::<T>(config, path);
-        Section { path: path.to_owned(), outcome, secrets }
+        config.note_section(path);
+        Section { path: path.to_owned(), outcome, secrets, config: ConfigRef(Some(config.clone())) }
     }
 }
 
@@ -54,7 +57,7 @@ impl<T> Section<T> {
     /// `Config`. Nothing is read, so it carries no secrets: register any the value holds with
     /// [`ModuleDef::secret`](ulo::ModuleDef::secret).
     pub fn from_value(path: impl Into<String>, value: T) -> Section<T> {
-        Section { path: path.into(), outcome: Ok(value), secrets: Vec::new() }
+        Section { path: path.into(), outcome: Ok(value), secrets: Vec::new(), config: ConfigRef::default() }
     }
 
     /// The dotted path the section was read at, or given to [`from_value`](Self::from_value).
@@ -73,6 +76,11 @@ impl<T> Section<T> {
     ///
     /// The secrets are the text of every [`Secret`] leaf the read met, whether the
     /// read succeeded or not.
+    ///
+    /// A failed source fails every section read from its configuration, and the report gives its
+    /// problems once: the first section to register answers them with every section the
+    /// configuration was read as, and each other section answers one problem naming the failed
+    /// source, then its own problems.
     pub fn register(&self, m: &mut ModuleDef<'_>) -> Result<T, ConfigError>
     where
         T: Clone,
@@ -80,6 +88,31 @@ impl<T> Section<T> {
         for secret in &self.secrets {
             m.secret(secret);
         }
-        self.outcome.clone()
+        match &self.outcome {
+            Ok(value) => Ok(value.clone()),
+            Err(error) => Err(self.reported(error)),
+        }
+    }
+
+    /// `error` with the failed sources' problems kept in the one section that reports them, which
+    /// names every section blocked when it is printed: the others read after it registers.
+    fn reported(&self, error: &ConfigError) -> ConfigError {
+        let Some(config) = &self.config.0 else { return error.clone() };
+        let sources = config.source_problems().min(error.problems.list.len());
+        if sources == 0 {
+            return error.clone();
+        }
+        let mut problems = error.problems.clone();
+        if config.reports_failures(&self.path) {
+            return ConfigError { header: error.header.clone(), problems, blocked: ConfigRef(Some(config.clone())) };
+        }
+        problems.list.drain(..sources);
+        // The source is named here even though its problems are not: the section that carries them
+        // may be one this report does not hold, its module having kept the error or being another
+        // app's over the same `Config`.
+        let mut blocked = Problems::new();
+        blocked.at(self.path.as_str(), format!("blocked by {}, which failed to load", config.failed_sources().join(", ")));
+        blocked.list.append(&mut problems.list);
+        ConfigError { header: error.header.clone(), problems: blocked, blocked: ConfigRef::default() }
     }
 }

@@ -97,7 +97,8 @@
 //!
 //! diesel-async's Postgres and MySQL connections are async, so no query blocks a worker. SQLite
 //! queries, the Postgres connect and the migrations run on the blocking pool of the runtime the
-//! app was given, through a handle read inside the store's own tasks. diesel-async's default for
+//! app was given: `ulo-db` hands that runtime to each store call (`ulo_db::given_runtime`), and the
+//! store spawns through it rather than looking one up from the thread. diesel-async's default for
 //! SQLite would build a hidden runtime wherever it finds none; this crate never does.
 //!
 //! # Errors
@@ -131,11 +132,12 @@
 //!
 //! This store does not negotiate TLS. diesel-async connects Postgres with tokio-postgres's
 //! `NoTls`, and this crate builds mysql_async without a TLS backend. `validate` therefore refuses
-//! a Postgres URL whose `sslmode` is anything but `disable`, `prefer` included, which would
-//! connect in plain text even to a server that offers TLS, and a MySQL URL with
-//! `require_ssl=true`. mysql_async reads no `ssl-mode` and refuses it as an unknown parameter. A
-//! Postgres URL that names no `sslmode` is accepted and connects in plain text. Use a network path that is private or encrypted outside the
-//! connection, or a store that negotiates TLS, such as `ulo-db-sqlx`.
+//! a Postgres URL that does not name `sslmode=disable`: `prefer` and an unset `sslmode`, which
+//! reads as `prefer`, would connect in plain text even to a server that offers TLS. Write
+//! `sslmode=disable` if plain text is intended. It also refuses a MySQL URL with
+//! `require_ssl=true`. mysql_async reads no `ssl-mode` and refuses it as an unknown parameter. Use
+//! a network path that is private or encrypted outside the connection, or a store that negotiates
+//! TLS, such as `ulo-db-sqlx`.
 
 #![warn(missing_docs)]
 

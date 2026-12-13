@@ -14,7 +14,7 @@ categories = ["database"]
 
 [features]
 default = []
-postgres = ["diesel-async/postgres", "dep:tokio-postgres"]
+postgres = ["diesel-async/postgres", "dep:tokio-postgres", "dep:futures-executor"]
 mysql = ["diesel-async/mysql", "dep:mysql_async"]
 sqlite = ["diesel-async/sqlite", "diesel/sqlite"]
 # Builds the Postgres and MySQL halves of `tests/conformance.rs`, which start a server in a container
@@ -35,6 +35,7 @@ diesel_migrations.workspace = true
 # holds one copy of each.
 mysql_async = { version = "0.36.0", default-features = false, features = ["minimal-rust"], optional = true }
 tokio-postgres = { version = "0.7.10", default-features = false, optional = true }
+futures-executor = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 # `rt`: `Handle`, the given runtime's, which `Given` calls `spawn_blocking` on. `rt-multi-thread`:
 # `block_in_place`, through which a dropped SQLite query waits for its blocking task.
@@ -46,6 +47,7 @@ serde_json.workspace = true
 testcontainers.workspace = true
 # `support/server.rs` issues the TLS recipe's certificates.
 ulo-test-certs = { path = "../ulo-test-certs" }
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 ulo-db-conformance = { path = "../ulo-db-conformance", features = ["tokio"] }
 
 [lints]

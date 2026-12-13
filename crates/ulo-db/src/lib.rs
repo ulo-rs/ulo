@@ -91,11 +91,13 @@
 
 mod connect;
 mod error;
+mod given;
 mod health;
 mod migrate;
 mod module;
 mod store;
 
+pub use given::{Scoped, given_runtime, scoped};
 pub use error::{LazyWithMigrations, LockTimedOut, MigrationFailed, UnsupportedRuntime};
 pub use migrate::{MIGRATION_LOCK_KEY, MigrationLock, Migrations, MigratorIdentity};
 pub use module::StoreModule;

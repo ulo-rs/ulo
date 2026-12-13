@@ -31,6 +31,8 @@ pub trait Source: sealed::Sealed {
 pub struct Layer {
     pub(crate) tree: Tree,
     pub(crate) failures: Vec<SourceFailure>,
+    /// Whether the layer is the whole process environment, read with no prefix.
+    pub(crate) unprefixed_process: bool,
 }
 
 pub(crate) struct SourceFailure {
@@ -41,7 +43,7 @@ pub(crate) struct SourceFailure {
 
 impl Layer {
     fn of(tree: Tree) -> Layer {
-        Layer { tree, failures: Vec::new() }
+        Layer { tree, failures: Vec::new(), unprefixed_process: false }
     }
 
     fn failed(source: &str, message: impl Into<String>) -> Layer {
@@ -51,7 +53,7 @@ impl Layer {
     }
 
     fn failed_with(source: &str, problems: Problems) -> Layer {
-        Layer { tree: Tree::empty(), failures: vec![SourceFailure { source: source.to_owned(), problems }] }
+        Layer { tree: Tree::empty(), failures: vec![SourceFailure { source: source.to_owned(), problems }], unprefixed_process: false }
     }
 }
 
@@ -386,10 +388,11 @@ impl Source for DotEnv {
 /// segments are dropped, so `APP___X` is `x`. A value is text, which a typed read parses as the
 /// number or boolean the field asks for. A variable whose name or value is not UTF-8 is left out.
 ///
-/// Without a prefix every variable is read, `PATH` and `HOME` included, and each one no section
-/// reads is reported as unread by [`ConfigModule`](crate::ConfigModule) at `connect`, a warning
-/// each or a refusal under `deny_unread`. An application reading the process environment names a
-/// prefix.
+/// [`Env::process`] without a prefix reads every variable, `PATH` and `HOME` included, and each one
+/// no section reads is warned about by [`ConfigModule`](crate::ConfigModule) at `connect`. A
+/// `ConfigModule` over it that is [`deny_unread`](crate::ConfigModule::deny_unread) is refused at
+/// `wire()`, since every process has variables no section reads. An application reading the
+/// process environment names a prefix.
 ///
 /// ```
 /// use ulo_config::{Config, Env, Section};
@@ -479,7 +482,9 @@ impl Source for Env {
             let Some(path) = segments(&name, self.prefix.as_deref(), &self.separator) else { continue };
             tree.set(&path, Node { value: Value::Text(value), origin: Origin::Variable { name } });
         }
-        Layer::of(tree)
+        let mut layer = Layer::of(tree);
+        layer.unprefixed_process = self.vars.is_none() && self.prefix.as_deref().is_none_or(str::is_empty);
+        layer
     }
 }
 

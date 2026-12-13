@@ -9097,6 +9097,7 @@ dependencies = [
  "diesel",
  "diesel-async",
  "diesel_migrations",
+ "futures-executor",
  "mysql_async",
  "serde",
  "serde_json",
@@ -9108,6 +9109,7 @@ dependencies = [
  "ulo-config",
  "ulo-db",
  "ulo-db-conformance",
+ "ulo-runtime-tokio",
  "ulo-test-certs",
 ]
 

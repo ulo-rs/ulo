@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use ulo::{BoxError, BoxFuture, Cut, Permanent, Runtime, RuntimeShutDown, Spawn, TaskEnd, Timer, ValueHandle, spawn_with};
 
+use crate::given::scoped;
 use crate::error::{TaskFailed, UnsupportedRuntime};
 use crate::store::Store;
 
@@ -108,7 +109,7 @@ async fn create_looping<S: Store>(
 /// while building the client is spawned there.
 async fn create_once<S: Store>(runtime: &Arc<dyn Runtime>, options: &S::Options) -> Result<S::Client, BoxError> {
     let options = options.clone();
-    let attempt = Attached(spawn_with(&**runtime, async move { S::create(&options).await }));
+    let attempt = Attached(spawn_with(&**runtime, scoped(Arc::clone(runtime), async move { S::create(&options).await })));
     match attempt.await {
         Ok(created) => created,
         Err(end) => Err(TaskFailed::new(S::NAME, "create", end).into()),
@@ -118,7 +119,8 @@ async fn create_once<S: Store>(runtime: &Arc<dyn Runtime>, options: &S::Options)
 /// `S::ping` through `spawn_with`.
 pub(crate) fn ping<S: Store>(runtime: Arc<dyn Runtime>, client: S::Client) -> BoxFuture<'static, Result<(), BoxError>> {
     Box::pin(async move {
-        let attempt = Attached(spawn_with(&*runtime, async move { S::ping(&client).await }));
+        let given = Arc::clone(&runtime);
+        let attempt = Attached(spawn_with(&*runtime, scoped(given, async move { S::ping(&client).await })));
         match attempt.await {
             Ok(pinged) => pinged,
             Err(end) => Err(TaskFailed::new(S::NAME, "ping", end).into()),
@@ -129,7 +131,8 @@ pub(crate) fn ping<S: Store>(runtime: Arc<dyn Runtime>, client: S::Client) -> Bo
 /// `S::close` through `spawn_with`.
 pub(crate) fn close<S: Store>(runtime: Arc<dyn Runtime>, client: S::Client) -> BoxFuture<'static, ()> {
     Box::pin(async move {
-        let closing = Attached(spawn_with(&*runtime, async move { S::close(client).await }));
+        let given = Arc::clone(&runtime);
+        let closing = Attached(spawn_with(&*runtime, scoped(given, async move { S::close(client).await })));
         if let Err(end) = closing.await {
             let failed = TaskFailed::new(S::NAME, "close", end);
             tracing::warn!(store = S::NAME, error = %failed, "closing the client did not finish");
