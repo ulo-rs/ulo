@@ -5,11 +5,21 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # An on-demand run, before a deploy or after a runner fault. The two Docker-backed jobs run on it
+  # as they do on a push.
+  workflow_dispatch:
+
+# A newer push to a pull request supersedes the run it started. A master run is never cancelled:
+# each merge's result is read on its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
     name: check (all features, all targets)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,6 +50,7 @@ jobs:
   runtime-levels:
     name: runtime levels
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +72,7 @@ jobs:
   docs:
     name: docs
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       # Broken intra-doc links are warnings by default and go unnoticed until a
       # reader follows one.
@@ -84,6 +96,7 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -137,6 +150,7 @@ jobs:
   smol:
     name: smol
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -185,6 +199,7 @@ jobs:
   msrv-matrix:
     name: msrv matrix
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       versions: ${{ steps.read.outputs.versions }}
     steps:
@@ -205,6 +220,7 @@ jobs:
     name: msrv ${{ matrix.rust }}
     needs: msrv-matrix
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -229,6 +245,7 @@ jobs:
   diagnostics:
     name: macro diagnostics
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # Pinned on purpose, one of the pins in this file that are not read from a
@@ -251,6 +268,7 @@ jobs:
   probes:
     name: compiler probes
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # The workspace's floor, pinned rather than read from a manifest: the probes watch what the
@@ -268,6 +286,7 @@ jobs:
   floor-diagnostics:
     name: macro diagnostics on the floor
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # The workspace's floor, pinned as `compiler probes` pins it. The `tests/ui` cases run on it
@@ -284,6 +303,7 @@ jobs:
   generated-lints:
     name: generated code lints
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # Pinned to a stable release, so a lint a new clippy adds cannot turn this job red on a
@@ -304,6 +324,7 @@ jobs:
   workspace-lints:
     name: workspace lints
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # The pin `generated code lints` holds, for the same reason and bumped in the same commit:
@@ -499,6 +520,7 @@ jobs:
   public-reach:
     name: public reach
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # rustdoc's JSON output is unstable, so the job pins the nightly the miri job pins, and the
@@ -590,6 +612,7 @@ jobs:
   bench-build:
     name: bench build
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -637,6 +660,7 @@ jobs:
   miri:
     name: miri
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       MIRI_TOOLCHAIN: nightly-2026-10-11
     steps:
@@ -673,8 +697,9 @@ jobs:
     # and the image pulls and the compile of every `integration` test target cost
     # minutes a pull request does not need to wait on. One crate per step, so a failure names its broker. The Kafka
     # suite starts a broker container per scenario, at most four at once.
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -776,6 +801,7 @@ jobs:
   template-matrix-plan:
     name: template matrix plan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       run: ${{ steps.gate.outputs.run }}
       projects: ${{ steps.list.outputs.projects }}
@@ -851,7 +877,7 @@ jobs:
     # The database conformance suites against real servers: Postgres, MySQL, MongoDB and Redis
     # start under Docker through testcontainers, and a run pulls their images. On push, not on
     # pull requests, as `broker integration` is. SQLite needs only a file.
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
