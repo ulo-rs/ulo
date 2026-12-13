@@ -362,12 +362,17 @@ pub enum Overflow {
     #[default]
     Close,
     /// The oldest queued broadcast, [`Connection::send`] frame or streamed item is dropped to make
-    /// room: `overflow = drop_oldest`. What ends a message the client sent, a single answer, an
-    /// error envelope or a stream's closing `complete` or `error`, is never dropped, so every
+    /// room: `overflow = drop_oldest`. Broadcasts and `send` frames are pushes the server fans out
+    /// unasked, and under this policy they are lossy: a client reading slower than they arrive
+    /// misses some, and is told nothing of it. What ends a message the client sent, a single
+    /// answer, an error envelope or a stream's closing `complete` or `error`, is never dropped,
+    /// since the client is waiting on that message's `id` and would wait for good, so every
     /// message with an `id` is still answered. With none of the droppable kind queued, a broadcast
     /// or `send` frame that finds the queue full is dropped itself, and an answer is queued past
     /// `max_outbound`, by at most `max_inflight` answers: a message is answered once, and the
-    /// connection reads no message while it writes.
+    /// connection reads no message while it writes. A client that must see every push asks for
+    /// it with a message and reads the single answer, a streamed answer's items being droppable
+    /// too, or the gateway keeps `overflow = close`.
     DropOldest,
 }
 

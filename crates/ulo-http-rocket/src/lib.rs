@@ -110,8 +110,9 @@
 //! keeps the connection, which RFC 9112 §6.3 has a server close, so the adapter answers every
 //! request carrying `Transfer-Encoding` with `Connection: close`.
 //!
-//! A request whose head does not convert to `http` 1's types is answered with rocket's own 400
-//! catcher, before the app sees it, and no error handler sees it. Over HTTP/2, which rocket serves
+//! A request whose head does not convert to `http` 1's types is answered with the app's 400
+//! problem document through [`Service::refuse_head`](ulo_http::embed::Service::refuse_head), as a
+//! path holding a dot segment is: no pre-dispatch entry or error handler sees it. Over HTTP/2, which rocket serves
 //! with prior knowledge as well as over TLS, `h2` 0.3 takes a `:path` with no leading slash that
 //! `http` 1 refuses: `:path: a:b:c` produces one. Over HTTP/1.1 hyper 0.14 refuses such a head
 //! itself, and a fairing that alters the request produces one by adding a header whose name or

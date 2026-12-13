@@ -709,3 +709,40 @@ async fn queues_are_durable_messages_persistent_and_a_non_durable_queue_is_refus
     assert!(named.contains("x-message-ttl") && !named.contains("non-durable"), "the refusal does not name the argument that differs: {named}");
     assert!(refused.is::<ulo::Permanent>(), "a queue held with another argument is refused as retryable: {named}");
 }
+
+/// After a rolling upgrade the broker can hold an event exchange non-durable, declared by a server
+/// of an earlier version. A client's event to its pattern is published to that exchange as it
+/// stands, and the client's connection goes on serving: a request published after it is
+/// confirmed. Planted break: `declare_events` declaring on the publishing channel, which the
+/// broker's `PRECONDITION_FAILED` closes, failing the event and every call after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_to_an_exchange_the_broker_holds_non_durable_is_published_and_the_client_serves_on() {
+    let broker = RabbitMqBroker::start().await;
+    let (_connection, channel) = raw_channel(&broker).await;
+    let (pattern, observed, requests) = ("upgraded.event", "upgraded.event.observed", "upgraded.request");
+    let exchange = format!("ulo.rpc.event.{pattern}");
+    channel
+        .exchange_declare(exchange.as_str().into(), lapin::ExchangeKind::Fanout, lapin::options::ExchangeDeclareOptions::default(), lapin::types::FieldTable::default())
+        .await
+        .expect("a non-durable exchange");
+    channel.queue_declare(observed.into(), lapin::options::QueueDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("the observing queue");
+    channel
+        .queue_bind(observed.into(), exchange.as_str().into(), "".into(), lapin::options::QueueBindOptions::default(), lapin::types::FieldTable::default())
+        .await
+        .expect("the observing binding");
+    channel.queue_declare(requests.into(), lapin::options::QueueDeclareOptions::default(), lapin::types::FieldTable::default()).await.expect("the request queue");
+
+    let client = broker.link();
+    let runtime: Arc<dyn Runtime> = Arc::new(Tokio::current());
+    let outbound = client.connect(&runtime).await.expect("the client's link connects");
+    emitted(&outbound, pattern).await.expect("the event to the non-durable exchange is published");
+    emitted(&outbound, pattern).await.expect("a second event is published");
+    let request = Frame::req(1, requests, CallHeaders::new(), Data::new(b"null".as_slice()));
+    (outbound.send)(Pattern::from(requests), request, Some(ReplyTo { id: 1 })).await.expect("a request after the events is published");
+
+    for nth in ["first", "second"] {
+        let got = channel.basic_get(observed.into(), lapin::options::BasicGetOptions { no_ack: true }).await.expect("a get");
+        assert!(got.is_some(), "the {nth} event did not reach the exchange's queue");
+    }
+    client.close().await.expect("the client's link closes");
+}

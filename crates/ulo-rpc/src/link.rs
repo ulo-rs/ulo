@@ -288,7 +288,9 @@ type Settle = Box<dyn FnOnce(bool) + Send>;
 /// How one delivery is settled: acknowledged, or rejected without requeue (an unhandled event, so
 /// it cannot loop on redelivery). A request or event is settled once its handler completes, and an
 /// `in`, `in_end` or `cancel` once the server has handed it to the call it names, a `cancel` after
-/// that call is cancelled. AMQP and Kafka settle with their broker; a link can also keep a call its
+/// that call is cancelled. A request the server refuses without running its handler, over the
+/// in-flight limit, once the drain began or for its `deadline-ms`, is acknowledged once the
+/// refusal is sent and left unsettled when the send fails. AMQP and Kafka settle with their broker; a link can also keep a call its
 /// caller cancelled known until the `cancel` settles, its reason written by then. Dropped
 /// unsettled it sends nothing, and a broker redelivers the message once the consumer's channel
 /// closes.

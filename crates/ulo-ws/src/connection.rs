@@ -138,7 +138,9 @@ impl Connection {
     /// send that finds `max_outbound` messages queued under `overflow = close`, which closes the
     /// connection with 1008 `slow consumer`. Under `overflow = drop_oldest` that send succeeds,
     /// dropping the oldest queued broadcast, `send` frame or streamed item, or, with only answers
-    /// queued, this frame ([`Overflow::DropOldest`]).
+    /// queued, this frame ([`Overflow::DropOldest`]). A `send` frame is a push nobody waits on, so
+    /// under that policy it is lossy: `Ok` does not mean the client will read it, the frame being
+    /// droppable as it arrives or while it waits in the queue.
     pub async fn send(&self, frame: Frame) -> Result<(), BroadcastError> {
         self.inner
             .outbound

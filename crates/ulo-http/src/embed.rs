@@ -1248,6 +1248,27 @@ impl<A: Embed> Service<A> {
         self.answer(req)
     }
 
+    /// The answer to a request whose head the adapter cannot convert into the app's [`Request`]:
+    /// a method, target or header the app's `http` types refuse, such as an HTTP/2 `:path` with
+    /// no leading slash, which `h2` 0.3 accepts and `http` 1 does not. The app's 400 problem
+    /// document, as a path holding a `.` or `..` segment is answered: no execution opens, no
+    /// pre-dispatch entry or error handler runs, and the response carries
+    /// `Routing::Unrouted`. Its detail names no part of the head, and it carries no CORS header,
+    /// the `Origin` being part of the head that did not convert. It counts against no in-flight
+    /// bound and is answered 400 during the drain as well. 503 "not yet listening" before
+    /// `listen()` and 503 with `Connection: close` after `close`, as [`respond`](Self::respond)
+    /// answers then.
+    pub fn refuse_head(&self) -> Response {
+        let mut refused = match &*self.shared.state() {
+            State::Bound(service) => render::unconvertible_head(&service.inner.config),
+            State::Unbound(config) => return render::not_listening(config),
+            State::Closed(config) => return render::draining(config),
+        };
+        tracing::debug!(host = A::NAME, "a request head that does not convert to the app's `Request` was answered 400");
+        refused.extensions_mut().insert(crate::Routing::Unrouted);
+        refused
+    }
+
     /// Removes the mount prefix from a path the host handed over whole, keeping the query. A
     /// path outside the prefix is marked, so routing answers it as the app's `NoRoute` 404 rather
     /// than matching an in-app route by accident.

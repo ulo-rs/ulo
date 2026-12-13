@@ -114,8 +114,9 @@ jobs:
           -- cargo test -p ulo-runtime-tokio --test conformance --locked
       # actix-web's `http2` is off in a default build, and any crate in an application can turn
       # it on, so the actix suite runs once more against an h2c host, where the adapter's
-      # `DrainHttp2::Reset` declaration is asserted.
-      - run: cargo test -p ulo-http-actix --features conformance-http2 --test conformance_http2 --locked
+      # `DrainHttp2::Reset` declaration is asserted, and where an HTTP/2 `:path` with no leading
+      # slash reaches the adapter as a head that does not convert.
+      - run: cargo test -p ulo-http-actix --features conformance-http2 --test conformance_http2 --test unconvertible_head --locked
       # A conformance suite writes each startup failure, its full error chain included, to a file
       # under target/conformance-failures/ before the test panics with it. The files are printed
       # here, so the cause is in the job log whatever else the log keeps, and kept as an artifact.

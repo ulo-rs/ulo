@@ -38,8 +38,8 @@ const METHODS: [Method; 9] = [
 
 /// The handler every catch-all route [`routes`] builds carries: it converts rocket's request into
 /// the app's and answers through the embedding's `Service::respond`, or forwards a miss the app
-/// hands back. A request head that does not convert answers `Outcome::Error(Status::BadRequest)`,
-/// which rocket's 400 catcher renders.
+/// hands back. A request head that does not convert is answered with the app's 400 problem
+/// document through `Service::refuse_head`, offered to no error handler.
 #[derive(Clone)]
 pub struct RocketHandler {
     pub(crate) handle: Handle,
@@ -58,24 +58,27 @@ pub fn routes(handle: &Handle) -> Vec<Route> {
 #[rocket::async_trait]
 impl Handler for RocketHandler {
     async fn handle<'r>(&self, request: &'r Request<'_>, data: Data<'r>) -> Outcome<'r> {
-        let Ok(head) = convert::head(request) else {
-            return Outcome::Error(Status::BadRequest);
+        let (response, handoff) = match convert::head(request) {
+            Ok(head) => {
+                let (upgrade, handoff) = upgrade::pending(request);
+                let conn = ConnInfo::new(http::Version::HTTP_11);
+                let conn = match request.remote() {
+                    Some(peer) => conn.peer(peer),
+                    None => conn,
+                };
+                let (body, demand, fill) = BufferedBody::new();
+                let app_req = ulo_http::Request { head, body: HttpBody::new(body), conn, upgrade };
+                let answer = self.handle.service().respond(request, app_req);
+                let (response, data) = answer_reading(answer, data, demand, fill, self.handle.max_body()).await;
+                if response.extensions().get::<Forwardable>().is_some()
+                    && let Some(data) = data
+                {
+                    return Outcome::Forward((data, Status::NotFound));
+                }
+                (response, handoff)
+            }
+            Err(_) => (self.handle.service().refuse_head(), None),
         };
-        let (upgrade, handoff) = upgrade::pending(request);
-        let conn = ConnInfo::new(http::Version::HTTP_11);
-        let conn = match request.remote() {
-            Some(peer) => conn.peer(peer),
-            None => conn,
-        };
-        let (body, demand, fill) = BufferedBody::new();
-        let app_req = ulo_http::Request { head, body: HttpBody::new(body), conn, upgrade };
-        let answer = self.handle.service().respond(request, app_req);
-        let (response, data) = answer_reading(answer, data, demand, fill, self.handle.max_body()).await;
-        if response.extensions().get::<Forwardable>().is_some()
-            && let Some(data) = data
-        {
-            return Outcome::Forward((data, Status::NotFound));
-        }
         if let Some(routing) = response.extensions().get::<Routing>().cloned() {
             request.local_cache(move || Some(routing));
         }

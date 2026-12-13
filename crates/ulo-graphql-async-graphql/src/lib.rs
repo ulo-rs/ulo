@@ -128,7 +128,10 @@ use ulo_graphql::{BoxStream, Engine, GqlError, GqlRequest, GqlResponse, Location
 /// is not a GraphQL value are answered as request errors before the context is resolved. The
 /// schema validates inside its own `execute`, which takes the request with the context already in
 /// its data, so a document the schema refuses, an unknown field for one, also answers `Failed`
-/// while the context cannot be built.
+/// while the context cannot be built. That `Failed` is the answer to the context's failure, which
+/// is what stops the call: async-graphql validates only inside `execute`, and a run without the
+/// context to reach validation would run the schema's extensions and its `visible` callbacks,
+/// which may read the context and assume it is there.
 ///
 /// The playground is async-graphql's GraphiQL page. The crate documentation has an example.
 pub struct AsyncGraphql<S, C> {
@@ -247,7 +250,9 @@ pub async fn dep<T: ?Sized + Send + Sync + 'static>(ctx: &async_graphql::Context
 /// validates inside `Schema::execute`, which takes the request with the context already in its
 /// data, so a document the schema refuses, an unknown field for one, is reached only with the
 /// context built. A context that cannot be built is answered `Failed`:
-/// nothing executed, and the fault is the server's.
+/// nothing executed, and the fault is the server's. The document is not validated without the
+/// context, since validation runs only inside `execute`, where the extensions and the `visible`
+/// callbacks run too and may read the context.
 async fn request<C: Send + Sync + 'static>(
     module: &ModuleRef,
     req: GqlRequest,

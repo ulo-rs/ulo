@@ -76,7 +76,8 @@ impl Service<ServiceRequest> for ActixService {
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let (host, payload) = req.into_parts();
         let Some(head) = head(&host) else {
-            return Box::pin(async move { Ok(ServiceResponse::new(host, HttpResponse::BadRequest().finish())) });
+            let refused = response_from(self.handle.service().refuse_head());
+            return Box::pin(async move { Ok(ServiceResponse::new(host, refused)) });
         };
         let conn = ConnInfo::new(head.version).local(host.app_config().local_addr());
         let conn = match host.peer_addr() {
