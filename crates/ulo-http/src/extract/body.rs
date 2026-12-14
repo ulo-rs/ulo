@@ -188,22 +188,29 @@ impl<T: Validate> Validate for Form<T> {
 /// extractor runs where its parameter sits in the signature, after every guard.
 ///
 /// A body with no bytes is empty `Bytes`, whether the request carries none, declares
-/// `Content-Length: 0` or streams a body that ends before its first byte. Absent, for
-/// [`FromCall::absent`], is that empty body, so `Option<Bytes>` is `None` for one and `Some` for a
-/// body with bytes. A body a guard or interceptor took first is `BodyTaken` (500); a
-/// `Content-Length` over the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, or
-/// bytes read past it, `TooLarge` (413); a caller that went away mid-body `Cancelled` (499); any
-/// other failed read `Malformed` (400).
+/// `Content-Length: 0` or streams a body that ends before its first byte. A body a guard or
+/// interceptor took first is `BodyTaken` (500); a `Content-Length` over the route's
+/// [`MaxBody`](crate::MaxBody), else the server's `max_body`, or bytes read past it, `TooLarge`
+/// (413); a caller that went away mid-body `Cancelled` (499); any other failed read `Malformed`
+/// (400).
+///
+/// Absent, for [`FromCall::from_call_optional`], is a body with no bytes: `Option<Bytes>` reads
+/// the body whole and is `None` for one and `Some` for a body with bytes, and fails as `Bytes`
+/// does.
 impl FromCall<Http> for Bytes {
     const CONSUMES_BODY: bool = true;
-
-    fn absent(&self) -> bool {
-        self.is_empty()
-    }
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         let body = take::<Self>(cx)?;
         collect(cx, body).await
+    }
+
+    async fn from_call_optional(cx: &HttpCx) -> Result<Option<Self>, ExtractError> {
+        match Self::from_call(cx).await {
+            Ok(bytes) => Ok(Some(bytes).filter(|bytes| !bytes.is_empty())),
+            Err(ExtractError::Missing { .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 }
 
@@ -213,13 +220,19 @@ impl FromCall<Http> for Bytes {
 ///
 /// Extraction fails only for `BodyTaken` (500), a body a guard or interceptor took first, and
 /// `TooLarge` (413), a `Content-Length` over the route's [`MaxBody`](crate::MaxBody), else the
-/// server's `max_body`. A body with no bytes is a stream that ends at once, whether the request
-/// carries none, declares `Content-Length: 0` or streams a body that ends before its first byte.
-/// Absent, for [`FromCall::absent`], is that empty body, so `Option<BodyStream>` is `None` for one
-/// and `Some` for a body with bytes. Telling the two apart reads a body of unknown length up to its
-/// first byte, so extraction waits for it; the stream yields that chunk first. The handler runs
-/// once that byte arrives, the body ends or its read fails, so a client that sends its body only
-/// after reading the response head is not answered until it sends.
+/// server's `max_body`. It reads none of the body: the handler runs before the first byte arrives,
+/// so a client that sends its body only after reading the response head is answered. A body with
+/// no bytes is a stream that ends at once, whether the request carries none, declares
+/// `Content-Length: 0` or streams a body that ends before its first byte.
+///
+/// Absent, for [`FromCall::from_call_optional`], is a body that ends before a data frame holding a
+/// byte. `Option<BodyStream>` tells the two apart by reading a body of unknown length up to its
+/// first frame holding a byte: it is `None` when the body ends first, and otherwise `Some` of a
+/// stream that yields that frame first, or the failure met reading it. Its extraction waits for
+/// that frame or the end of the body under the bounds that already hold any read of the body, the
+/// route's [`Timeout`](crate::Timeout), the end of the drain and the caller going away, and sets
+/// no timer of its own. A client that sends its body only after reading the response head is not
+/// answered until it sends, so a handler serving such a client takes a bare `BodyStream`.
 ///
 /// Once the handler runs, failures arrive as items, a read failing on the first chunk included. A
 /// chunk that takes the count past the limit is an `ExtractError::TooLarge`, boxed, and the stream
@@ -232,7 +245,6 @@ pub struct BodyStream {
     pub(crate) limit: u64,
     pub(crate) read: u64,
     pub(crate) app: AppHandle,
-    pub(crate) empty: bool,
 }
 
 impl Stream for BodyStream {
@@ -266,20 +278,27 @@ impl Stream for BodyStream {
 impl FromCall<Http> for BodyStream {
     const CONSUMES_BODY: bool = true;
 
-    fn absent(&self) -> bool {
-        self.empty
-    }
-
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         let body = take::<Self>(cx)?;
         let limit = max_body(cx);
         refuse_declared_excess(cx, limit)?;
-        let (body, empty) = match first_byte(cx, body).await {
-            FirstByte::Empty(rest) => (rest, true),
-            FirstByte::Present(body) => (body, false),
-            FirstByte::Failed(error, rest) => (HttpBody::new(Peeked { first: Some(Err(error)), rest }), false),
+        Ok(BodyStream { body, limit, read: 0, app: cx.app().clone() })
+    }
+
+    async fn from_call_optional(cx: &HttpCx) -> Result<Option<Self>, ExtractError> {
+        let body = match take::<Self>(cx) {
+            Ok(body) => body,
+            Err(ExtractError::Missing { .. }) => return Ok(None),
+            Err(other) => return Err(other),
         };
-        Ok(BodyStream { body, limit, read: 0, app: cx.app().clone(), empty })
+        let limit = max_body(cx);
+        refuse_declared_excess(cx, limit)?;
+        let body = match first_byte(cx, body).await {
+            FirstByte::Empty => return Ok(None),
+            FirstByte::Present(body) => body,
+            FirstByte::Failed(error, rest) => HttpBody::new(Peeked { first: Some(Err(error)), rest }),
+        };
+        Ok(Some(BodyStream { body, limit, read: 0, app: cx.app().clone() }))
     }
 }
 
@@ -330,7 +349,7 @@ impl FromCall<Http> for Multipart {
         let limit = max_body(cx);
         refuse_declared_excess(cx, limit)?;
         let body = present.body()?;
-        Ok(Multipart { inner: multer::Multipart::new(BodyStream { body, limit, read: 0, app: cx.app().clone(), empty: false }, boundary) })
+        Ok(Multipart { inner: multer::Multipart::new(BodyStream { body, limit, read: 0, app: cx.app().clone() }, boundary) })
     }
 }
 
@@ -373,7 +392,7 @@ impl Present {
 /// extractor is `None` then.
 async fn take_present<E>(cx: &HttpCx) -> Result<Present, ExtractError> {
     match first_byte(cx, take::<E>(cx)?).await {
-        FirstByte::Empty(_) => Err(ExtractError::missing(BODY)),
+        FirstByte::Empty => Err(ExtractError::missing(BODY)),
         FirstByte::Present(body) => Ok(Present(Ok(body))),
         FirstByte::Failed(error, _) => Ok(Present(Err(read_failure(cx.app(), error)))),
     }
@@ -381,8 +400,8 @@ async fn take_present<E>(cx: &HttpCx) -> Result<Present, ExtractError> {
 
 /// Whether a body holds a byte, as [`first_byte`] finds it.
 enum FirstByte {
-    /// No bytes: what is left of the body, ended or holding only trailers.
-    Empty(HttpBody),
+    /// No bytes: the body ended, or held only trailers.
+    Empty,
     /// The whole body, any frame read to find its first byte handed out again ahead of the rest.
     Present(HttpBody),
     /// The read failed before a byte arrived: the failure and what is left of the body.
@@ -394,20 +413,20 @@ enum FirstByte {
 /// frame holding a byte: frames are read until one holds a byte, the body ends or a read fails.
 async fn first_byte(cx: &HttpCx, mut body: HttpBody) -> FirstByte {
     if body.is_end_stream() || declared_length(cx) == Some(0) {
-        return FirstByte::Empty(body);
+        return FirstByte::Empty;
     }
     if body.size_hint().lower() > 0 {
         return FirstByte::Present(body);
     }
     loop {
         match body.frame().await {
-            None => return FirstByte::Empty(body),
+            None => return FirstByte::Empty,
             Some(Err(error)) => return FirstByte::Failed(error, body),
             Some(Ok(frame)) => match frame.into_data() {
                 Ok(data) if data.is_empty() => {}
                 Ok(data) => return FirstByte::Present(HttpBody::new(Peeked { first: Some(Ok(data)), rest: body })),
                 // Trailers come last, so a body whose first frame is its trailers has no bytes.
-                Err(_trailers) => return FirstByte::Empty(body),
+                Err(_trailers) => return FirstByte::Empty,
             },
         }
     }

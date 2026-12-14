@@ -5,10 +5,12 @@
 //!
 //! The clients are raw HTTP/1.1 over a socket: one sends a `Content-Length` of 100 or an open
 //! chunk, writes part of it and closes the connection, or declares a chunked body and closes before
-//! its first chunk, and the other sends a chunk size line that does not parse. A `BodyStream`
-//! reads a chunked body up to its first byte during extraction and hands a failure there to the
-//! handler as its first item; `Option<Bytes>` fails such a read rather than reading `None`. Over HTTP/2 a reset or a dropped connection drops the call before the read
-//! ends, so no error handler runs there.
+//! its first chunk, and the other sends a chunk size line that does not parse. A bare `BodyStream`
+//! reads none of the body during extraction, and the read failing reaches the handler as the
+//! stream's first item; `Option<BodyStream>` reads a chunked body up to its first byte during
+//! extraction and hands a failure there to the handler the same way, and `Option<Bytes>` fails such
+//! a read rather than reading `None`. Over HTTP/2 a reset or a dropped connection drops the call
+//! before the read ends, so no error handler runs there.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -68,6 +70,16 @@ impl Upload {
         Ok(read.to_string())
     }
 
+    #[ulo_http::post("/optional-stream")]
+    async fn optional_stream(&self, body: Option<BodyStream>) -> Result<String, BoxError> {
+        let Some(mut body) = body else { return Ok("none".to_owned()) };
+        let mut read = 0;
+        while let Some(chunk) = body.next().await {
+            read += chunk?.len();
+        }
+        Ok(read.to_string())
+    }
+
     #[ulo_http::post("/multipart")]
     async fn multipart(&self, mut parts: Multipart) -> Result<String, MultipartError> {
         let mut seen = Vec::new();
@@ -115,8 +127,8 @@ fn seen() -> usize {
 
 /// Planted breaks: `caller_left` answering `false`, which files every cut below as `Malformed`
 /// and `BadRequest`; the multipart mapping reading only `TooLarge` out of the read's error, which
-/// files the multipart cut as `Malformed`; `BodyStream` dropping a failure met reading its first
-/// byte, which ends the stream with no error; and `Option<P>` reading `Cancelled` as `None`.
+/// files the multipart cut as `Malformed`; `Option<BodyStream>` dropping a failure met reading its
+/// first byte, which ends the stream with no error; and `Option<P>` reading `Cancelled` as `None`.
 #[tokio::test]
 async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_request() {
     let app = App::builder(Root)
@@ -142,6 +154,7 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
         ("a chunk cut short", format!("{}a\r\n01234", head("/bytes", "Transfer-Encoding: chunked\r\n"))),
         ("a streamed body cut short", format!("{}0123456789", head("/stream", "Content-Length: 100\r\n"))),
         ("a chunked streamed body cut before its first byte", head("/stream", "Transfer-Encoding: chunked\r\n")),
+        ("a chunked optional streamed body cut before its first byte", head("/optional-stream", "Transfer-Encoding: chunked\r\n")),
         ("an optional body cut short", format!("{}0123456789", head("/optional-bytes", "Content-Length: 100\r\n"))),
         (
             "a multipart body cut short",
@@ -154,7 +167,7 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
         assert_eq!(next_seen(before).await, (ErrorKind::Cancelled, "cancelled"), "{case}");
     }
 
-    for path in ["/bytes", "/stream"] {
+    for path in ["/bytes", "/stream", "/optional-stream"] {
         let before = seen();
         cut(addr, &format!("{}zz\r\n0123456789\r\n0\r\n\r\n", head(path, "Transfer-Encoding: chunked\r\n"))).await;
         assert_eq!(next_seen(before).await, (ErrorKind::BadRequest, "malformed"), "a chunk size line that does not parse, {path}");
@@ -162,6 +175,6 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
 
     let kinds: Vec<ErrorKind> = SEEN.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|&(kind, _)| kind).collect();
     let count = |kind| kinds.iter().filter(|&&seen| seen == kind).count();
-    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (6, 2), "the counter's tally: {kinds:?}");
+    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (7, 3), "the counter's tally: {kinds:?}");
     serving.abort();
 }

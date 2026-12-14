@@ -64,25 +64,25 @@ struct Who(&'static str);
 /// `Json` under a name of its own.
 type Body<T> = Json<T>;
 
-/// An upload of at most 4 bytes: the body as `Bytes` reads it, absent where `Bytes` is, under a
-/// rule of its own for `Valid`.
+/// An upload of 1 to 4 bytes: the body as `Bytes` reads it, absent where `Bytes` is, under a rule
+/// of its own for `Valid` that refuses the empty body `Bytes` reads for absent input.
 struct Upload(Bytes);
 
 impl FromCall<Http> for Upload {
     const CONSUMES_BODY: bool = true;
 
-    fn absent(&self) -> bool {
-        <Bytes as FromCall<Http>>::absent(&self.0)
-    }
-
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
         <Bytes as FromCall<Http>>::from_call(cx).await.map(Upload)
+    }
+
+    async fn from_call_optional(cx: &HttpCx) -> Result<Option<Self>, ExtractError> {
+        Ok(<Bytes as FromCall<Http>>::from_call_optional(cx).await?.map(Upload))
     }
 }
 
 impl Validate for Upload {
     fn validate(&self) -> Result<(), Vec<FieldViolation>> {
-        if self.0.len() <= 4 { Ok(()) } else { Err(vec![FieldViolation::new("body", "at most 4 bytes")]) }
+        if (1..=4).contains(&self.0.len()) { Ok(()) } else { Err(vec![FieldViolation::new("body", "1 to 4 bytes")]) }
     }
 }
 
@@ -242,6 +242,11 @@ impl Inputs {
     #[ulo_http::post("/optional/valid-upload")]
     fn optional_valid_upload(&self, upload: Option<Valid<Upload>>) -> String {
         upload.map_or_else(|| "none".to_owned(), |Valid(Upload(bytes))| format!("{:?}", bytes))
+    }
+
+    #[ulo_http::post("/valid-upload")]
+    fn valid_upload(&self, Valid(Upload(bytes)): Valid<Upload>) -> String {
+        format!("{:?}", bytes)
     }
 
     #[ulo_http::post("/optional/form")]
@@ -775,8 +780,12 @@ fn one_empty_frame(path: &'static str) -> impl Fn() -> Call {
 
 /// For a body extractor, absent is an empty body, decided before the media type: `Option<E>` is
 /// `None` for one whatever its `Content-Type`, a body of unknown length included. `Bytes` and
-/// `BodyStream` report it through `absent`, and `Valid` forwards that, so `Option<Valid<Upload>>`
-/// over `Bytes` reads as `Option<Bytes>` does.
+/// `BodyStream` answer it through `from_call_optional`, and `Valid` calls `Upload`'s, which calls
+/// `Bytes`'s, so `Option<Valid<Upload>>` is `None` where `Option<Bytes>` is although `Upload`'s
+/// rule refuses an empty body.
+///
+/// Planted breaks: `Bytes`, `BodyStream` or `Valid` keeping the default `from_call_optional`,
+/// which reads an empty body as `Some` (`Bytes`, `BodyStream`) or validates it (`Valid`, 422).
 #[tokio::test]
 async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_media_type_check() {
     let apps = Apps::start().await;
@@ -826,6 +835,28 @@ async fn an_option_of_bytes_or_a_body_stream_is_some_for_a_body_with_bytes() {
         apps.succeeds(move || Call::new(Method::POST, path).chunks(["ab", "cd"]), expected).await;
         apps.succeeds(move || Call::new(Method::POST, path).chunks(["", "ab", "", "cd"]), expected).await;
     }
+    apps.stop().await;
+}
+
+/// `Valid` validates what `Option` reads as `Some` and only that: under `Option`, a body with
+/// bytes that fails `Upload`'s rule answers 422; bare, the empty body `Bytes` reads is a value and
+/// fails the rule, 422, where `Option<Valid<Upload>>` is `None` for it.
+///
+/// Planted breaks: `Valid::from_call_optional` answering `Some` without validating, which reads
+/// the long body; and `Valid` validating nothing, which reads the bare empty body.
+#[tokio::test]
+async fn valid_validates_a_present_value_under_option_and_the_value_bytes_reads_bare() {
+    let apps = Apps::start().await;
+    let long = |path: &'static str| move || Call::new(Method::POST, path).body("abcdef");
+    let long_chunked = |path: &'static str| move || Call::new(Method::POST, path).chunks(["", "abc", "def"]);
+
+    for path in ["/optional/valid-upload", "/valid-upload"] {
+        apps.fails(long(path), StatusCode::UNPROCESSABLE_ENTITY, "Invalid|Upload|1").await;
+        apps.fails(long_chunked(path), StatusCode::UNPROCESSABLE_ENTITY, "Invalid|Upload|1").await;
+    }
+    apps.fails(|| Call::new(Method::POST, "/valid-upload"), StatusCode::UNPROCESSABLE_ENTITY, "Invalid|Upload|1").await;
+    apps.fails(no_frames("/valid-upload"), StatusCode::UNPROCESSABLE_ENTITY, "Invalid|Upload|1").await;
+    apps.succeeds(|| Call::new(Method::POST, "/valid-upload").body("abcd"), "b\"abcd\"").await;
     apps.stop().await;
 }
 

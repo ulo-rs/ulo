@@ -9498,6 +9498,7 @@ dependencies = [
  "futures",
  "futures-rustls",
  "futures-util",
+ "h2 0.4.21",
  "http 1.5.0",
  "hyper",
  "hyper-util",

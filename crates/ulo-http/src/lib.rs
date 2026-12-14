@@ -69,9 +69,12 @@
 //! `None` whatever its `Content-Type`; a body with bytes then gets the extractor's checks in a fixed
 //! order, the media type before the content. Bare, [`Json<T>`], [`Form<T>`] and [`Multipart`] fail
 //! an empty body with `Missing` (400), and [`Bytes`] and [`BodyStream`] read it as a value, zero
-//! bytes and a stream that ends at once, reporting it absent through [`FromCall::absent`]. For a
-//! header extractor the input is absent when the header is missing. [`Valid<E>`] runs
-//! [`Validate`] on what `E` read, failing with 422.
+//! bytes and a stream that ends at once; their [`FromCall::from_call_optional`] answers `None`
+//! for it. A bare [`BodyStream`] reads none of the body before its handler runs, and
+//! `Option<BodyStream>` reads a body of unknown length up to its first byte. For a header
+//! extractor the input is absent when the header is missing. [`Valid<E>`] runs [`Validate`] on
+//! what `E` read, failing with 422, and `Option<Valid<E>>` is `None` where `Option<E>` is,
+//! validating only a value present.
 //!
 //! A path parameter that is not UTF-8 once percent-decoded fails the call with 400 after the
 //! guards and interceptors admit, whatever the handler reads.

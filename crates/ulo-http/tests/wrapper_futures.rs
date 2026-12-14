@@ -1,8 +1,8 @@
 //! A wrapper extractor named with a lifetime-carrying payload, awaited inside a `'static` boxed
 //! `Send` future, as a user's own extractor or a hand-written handler awaits one. Compiling this
-//! file is the assertion: a wrapper whose `from_call` is an `async fn` fails it with
-//! "implementation of `Deserialize` is not general enough", or, for `Injected<Dep<dyn Timer>>`,
-//! "implementation of `Send` is not general enough".
+//! file is the assertion: a wrapper whose `from_call` or `from_call_optional` is an `async fn`
+//! fails it with "implementation of `Deserialize` is not general enough", or, for
+//! `Injected<Dep<dyn Timer>>`, "implementation of `Send` is not general enough".
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -31,6 +31,11 @@ fn optional_json(cx: HttpCx) -> Boxed {
     Box::pin(async move { <Option<Json<Name<'static>>> as FromCall<Http>>::from_call(&cx).await.is_ok() })
 }
 
+/// What an extractor built on `Valid` calls to answer its own `Option`.
+fn valid_json_optional(cx: HttpCx) -> Boxed {
+    Box::pin(async move { <Valid<Json<Name<'static>>> as FromCall<Http>>::from_call_optional(&cx).await.is_ok() })
+}
+
 fn injected_timer(cx: HttpCx) -> Boxed {
     Box::pin(async move { <Injected<Dep<dyn Timer>> as FromCall<Http>>::from_call(&cx).await.is_ok() })
 }
@@ -43,6 +48,11 @@ fn a_valid_wrapper_over_a_lifetime_carrying_payload_is_send() {
 #[test]
 fn an_optional_wrapper_over_a_lifetime_carrying_payload_is_send() {
     let _: fn(HttpCx) -> Boxed = optional_json;
+}
+
+#[test]
+fn a_valid_wrapper_read_as_optional_over_a_lifetime_carrying_payload_is_send() {
+    let _: fn(HttpCx) -> Boxed = valid_json_optional;
 }
 
 #[test]
