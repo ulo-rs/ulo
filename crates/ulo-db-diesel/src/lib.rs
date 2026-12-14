@@ -98,8 +98,13 @@
 //! diesel-async's Postgres and MySQL connections are async, so no query blocks a worker. SQLite
 //! queries, the Postgres connect and the migrations run on the blocking pool of the runtime the
 //! app was given: `ulo-db` hands that runtime to each store call (`ulo_db::given_runtime`), and the
-//! store spawns through it rather than looking one up from the thread. diesel-async's default for
-//! SQLite would build a hidden runtime wherever it finds none; this crate never does.
+//! store spawns through it rather than looking one up from the thread. The Postgres connect and the
+//! migrations block on their futures with `futures_executor::block_on` on a thread of that pool,
+//! never on a worker: a Postgres or MySQL future needs the runtime's workers to drive the
+//! connection's I/O, and on a current-thread runtime the worker is the thread that would be parked,
+//! so blocking there would deadlock. diesel-async's defaults for SQLite and for the migrations'
+//! connection wrapper look a runtime up from the thread and build a hidden one wherever they find
+//! none; this crate uses neither.
 //!
 //! # Errors
 //!
