@@ -105,8 +105,9 @@
 //! `Disconnected` while the call runs, and observes the disconnect at the response body's next
 //! failed write.
 //!
-//! A request whose head does not convert to `http` 1's types is answered by actix's own empty
-//! 400, before the app sees it, and no error handler sees it. Over HTTP/2, served once actix-web's
+//! A request whose head does not convert to `http` 1's types is answered with the app's 400
+//! problem document through [`Service::refuse_head`](ulo_http::embed::Service::refuse_head), as a
+//! path holding a dot segment is: no pre-dispatch entry or error handler sees it. Over HTTP/2, served once actix-web's
 //! `http2` is enabled, `h2` 0.3 takes a `:path` with no leading slash that `http` 1 refuses:
 //! `:path: a:b:c` produces one in the fallback mode.
 

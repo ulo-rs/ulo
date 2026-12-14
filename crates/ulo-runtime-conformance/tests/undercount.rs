@@ -14,7 +14,7 @@ fn failure(answered: usize) -> String {
         Smol::new(Arc::new(Executor::new())).with_workers(3).block_on(async {
             let smol = Smol::current().expect("`block_on` makes its runtime current");
             polled_within_workers(smol, answered).await;
-        });
+        }).expect("the OS starts the workers");
     }));
     let panic = run.expect_err("the scenario passed a harness answering fewer threads than poll its tasks");
     panic.downcast_ref::<String>().cloned().expect("the scenario fails with its message")

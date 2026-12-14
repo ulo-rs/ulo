@@ -10,10 +10,10 @@
 //! ulo = "=0.1.0-alpha.3"
 //! ulo-http-rocket = "=0.1.0-alpha.3"
 //! ulo-runtime-tokio = "=0.1.0-alpha.3"
-//! rocket = "0.5"
+//! rocket = "0.5.4"
 //! ```
 //!
-//! No cargo features. rocket 0.5 is built with `http2`.
+//! No cargo features. rocket 0.5.4 or later is required, built with `http2`.
 //!
 //! ```
 //! # use ulo::App;
@@ -30,7 +30,7 @@
 //! # }
 //! ```
 //!
-//! rocket 0.5 is on `http` 0.2, so the adapter converts at its edge.
+//! rocket carries its own request and response types, so the adapter converts at its edge.
 //!
 //! # Supported
 //!
@@ -62,19 +62,19 @@
 //! - TLS information: `ConnInfo::tls` is `None`.
 //! - Prefix stripping: `mount` leaves the URI whole, so the app strips `.nested_at` itself and
 //!   answers a path outside it with its own 404.
-//! - Cancellation of a call whose peer left before the response's head (see below); a dropped
-//!   response body is observed at the next failed write.
-//! - A prompt graceful stop when a client abandons a response during the drain: the app's `close`
-//!   then takes the whole drain window (see below).
+//! - Cancellation of a call whose peer left before the response's head (see below).
 //! - The request's HTTP version: every request reaches the app as HTTP/1.1 (see below).
 //! - A response header value that is no UTF-8 (see below).
+//! - A prompt graceful stop while a client holds an idle keep-alive connection open (see below).
 //!
-//! A client that abandons a response during the drain is `DrainAbandoned::Window`. Once hyper's
-//! server has finished, rocket's launch waits out its whole `shutdown.grace` if anything still
-//! holds the server, and a response the client abandoned during the drain leaves it waiting. `run`
-//! sets the grace to the app's drain window, so a client that leaves mid-response during shutdown
-//! makes the app's `close` take that whole window, and no longer. An idle keep-alive connection is
-//! closed when the drain begins, as on the other hosts.
+//! A client that abandons a response during the drain is `DrainAbandoned::Released`: rocket drops
+//! the response once the connection closes, and its launch returns once nothing holds the server.
+//! An idle keep-alive connection has its writes shut down when the drain begins, as on the other
+//! hosts, and rocket then reads it until the client closes it, for at most rocket's `linger`, ten
+//! seconds by default. A client that keeps such a connection open holds rocket's launch for that
+//! long, bounded by `shutdown.grace`, which `run` sets to the app's drain window: the app's `close`
+//! then takes up to that window. A rocket configured with `linger = 0` closes the connection at
+//! once.
 //!
 //! A call whose connection the peer closes, or whose HTTP/2 stream it resets, before the response's
 //! head runs on to its answer: rocket runs each request's handler in a task of its own, spawned in
@@ -82,14 +82,14 @@
 //! channel its response goes back on, whose receiver hyper drops with the connection, and rocket
 //! keeps the sender to itself, so a handler has no signal of the close beyond a request body still
 //! arriving ending with an error. The execution is not cancelled `Disconnected` while the call
-//! runs, and observes the disconnect at the response body's next failed write.
+//! runs. Once the response's head is sent, rocket watches the channel the body goes out on and
+//! drops the body when the connection closes, so a stream the peer abandons is cancelled then,
+//! idle or not.
 //!
 //! rocket 0.5 carries a header value as a `str`. A response holding a value that is no UTF-8,
 //! obs-text RFC 9110 §5.5 admits, is answered with the app's 500 problem document in its place
 //! and logged at `error` naming the header: left out, a `Set-Cookie` or a
-//! `Content-Security-Policy` would weaken the response unseen. rocket also writes
-//! `content-length: 0` on every 204 and 304, which RFC 9110 §8.6 forbids on a 204; the app hands
-//! it both with an empty body and no length.
+//! `Content-Security-Policy` would weaken the response unseen.
 //!
 //! A response body of known length is collected before rocket writes it, so rocket sends its
 //! `Content-Length`. One that fails while collected has had nothing written, and is answered with
@@ -97,30 +97,30 @@
 //!
 //! rocket 0.5 keeps no request's protocol version, and builds hyper's response with none. An
 //! HTTP/1.0 request asking `Connection: keep-alive` that the app refuses 400 with
-//! `Connection: close`, for two `Host` lines, keeps its connection, hyper writing `keep-alive` in
-//! place of the `close`, and the next request on it is answered. The adapter has no way to close
-//! it: `rocket::Response` has no version to set, the `Connection: close` it does forward is the
-//! header hyper 0.14 replaces, and no `Request`, fairing or guard of rocket 0.5 reads the
-//! request's version. WebSocket requires HTTP/1.1 (RFC 6455 §4.2.1): a gateway on the HTTP port
+//! `Connection: close`, for two `Host` lines, is answered `Connection: close, keep-alive`: hyper
+//! adds `keep-alive` to the response's own `Connection`, then closes the connection on the
+//! `close`, so the next request on it is not answered. The adapter has no way to write the
+//! `close` alone: `rocket::Response` has no version to set, and no `Request`, fairing or guard of
+//! rocket 0.5 reads the request's version. WebSocket requires HTTP/1.1 (RFC 6455 §4.2.1): a gateway on the HTTP port
 //! answers an HTTP/1.0 upgrade request with 101, which the adapter cannot detect, where every
 //! other host refuses it with 400. A version-dependent rule in the app, such as HTTP/1.0 closing
 //! the connection by default, reads HTTP/1.1 here too.
 //!
-//! rocket's hyper 0.14 drops a request's `Content-Length` written after `Transfer-Encoding` and
-//! keeps the connection, which RFC 9112 §6.3 has a server close, so the adapter answers every
-//! request carrying `Transfer-Encoding` with `Connection: close`.
+//! hyper removes `Content-Length` from a request that carries `Transfer-Encoding`, so the app
+//! reads such a request by its `Transfer-Encoding`, which RFC 9112 §6.3 admits, and hyper closes
+//! the connection after the answer, as §6.3 has a server do.
 //!
-//! A request whose head does not convert to `http` 1's types is answered with rocket's own 400
-//! catcher, before the app sees it, and no error handler sees it. Over HTTP/2, which rocket serves
-//! with prior knowledge as well as over TLS, `h2` 0.3 takes a `:path` with no leading slash that
-//! `http` 1 refuses: `:path: a:b:c` produces one. Over HTTP/1.1 hyper 0.14 refuses such a head
-//! itself, and a fairing that alters the request produces one by adding a header whose name or
+//! A request whose head does not convert to `http` 1's types is answered with the app's 400
+//! problem document through [`Service::refuse_head`](ulo_http::embed::Service::refuse_head), as a
+//! path holding a dot segment is: no pre-dispatch entry or error handler sees it. hyper refuses
+//! such a head itself, over HTTP/1.1, and over HTTP/2 `h2` resets a stream whose `:path` has no
+//! leading slash. A fairing that alters the request produces one by adding a header whose name or
 //! value `http` refuses, a value holding LF for instance.
 //!
 //! A WebSocket closed over TLS ends with `close_notify` only if the upgraded I/O's shutdown reaches
 //! the TLS stream. rocket's `IoStream::poll_shutdown` forwards the shutdown to the stream it
-//! wraps; whether a rocket server's TLS stream then sends the alert is untested, since rocket's
-//! `tls` feature needs rustls 0.21 and rocket 0.5.1 takes no listener from outside.
+//! wraps; whether a rocket server's TLS stream then sends the alert is untested: the adapter's
+//! tests build rocket without its `tls` feature.
 
 #![warn(missing_docs)]
 
@@ -161,8 +161,8 @@ impl Embed for Rocket {
             .without_pending_reset(
                 "rocket runs each request's handler in a task of its own, spawned in `hyper_service_fn`, which a reset stream does not end, and gives a handler no signal of the reset",
             )
-            .disconnect(Disconnect::AtNextWrite)
-            .drain_abandoned(DrainAbandoned::Window)
+            .disconnect(Disconnect::AtClose)
+            .drain_abandoned(DrainAbandoned::Released)
     }
 
     fn builtin_forwards(embedded: ulo_http::embed::Embedded<Self>) -> ulo_http::embed::Embedded<Self> {

@@ -69,16 +69,18 @@
 //! - Prefix stripping: salvo hands its handler the full path, so the app strips `.nested_at`
 //!   itself; a request it receives outside the prefix is answered as the app's 404 and logged at
 //!   `warn` once.
-//! - Closing an HTTP/1.0 keep-alive connection the app answers with `Connection: close` (see
+//! - The app's own `Connection: close` alone on the answer to an HTTP/1.0 keep-alive request (see
 //!   below).
 //!
 //! salvo 0.92 builds hyper's response with `hyper::Response::new`, which leaves out the version
-//! the app's response carries, so hyper answers every HTTP/1.0 request as HTTP/1.1: an HTTP/1.0
-//! request asking `Connection: keep-alive` that the app refuses 400 with `Connection: close`, for
-//! two `Host` lines, keeps its connection, hyper writing `keep-alive` in place of the `close`, and
-//! the next request on it is answered. The adapter has no way to close it: `Response::version_mut`
-//! sets a field `Response::into_hyper` does not read, and hyper replaces the `close` a response
-//! with no version carries.
+//! the app's response carries, so hyper fixes up the answer to an HTTP/1.0 request as it would an
+//! HTTP/1.1 answer. An HTTP/1.0 request asking `Connection: keep-alive` that the app refuses 400
+//! with `Connection: close`, for two `Host` lines, is answered `Connection: close, keep-alive`:
+//! hyper from 1.12 adds `keep-alive` to the response's own `Connection`, then closes the
+//! connection on the `close`, so the next request on it is not answered. hyper before 1.12
+//! replaces the `close` with `keep-alive` and answers the next request. The adapter has no way to
+//! write the `close` alone: `Response::version_mut` sets a field `Response::into_hyper` does not
+//! read.
 
 #![warn(missing_docs)]
 

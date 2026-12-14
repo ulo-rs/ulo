@@ -240,7 +240,7 @@ pub(crate) struct State {
     closes: u64,
 }
 
-type ClientConnection = (Connection, Tokio, [AbortHandle; 2]);
+type ClientConnection = (Arc<Connection>, Tokio, [AbortHandle; 2]);
 
 /// A link dropped without `close` aborts the tasks holding its channels: an `AbortHandle` dropped
 /// leaves its task running, and a channel keeps its connection open until the process ends.
@@ -544,7 +544,9 @@ impl RabbitMq {
             }));
             return Err(CLOSED.into());
         }
+        let connection = Arc::new(connection);
         let side = Arc::new(ClientSide {
+            connection: Arc::clone(&connection),
             channel,
             codec: self.codec,
             id: uuid::Uuid::new_v4().simple().to_string(),
@@ -996,16 +998,29 @@ const PERSISTENT: u8 = 2;
 /// type or an argument the link does not send, as the broker words it. Either is permanent: the
 /// broker keeps the queue or exchange as it is until it is deleted.
 fn declare_refused(what: &str, name: &str, error: lapin::Error) -> BoxError {
-    let inequivalent = match error.kind() {
+    match inequivalent(&error) {
+        Some(Inequivalent::Durable) => non_durable(what, name),
+        Some(Inequivalent::Other) => Permanent::new(error).into(),
+        None => error.into(),
+    }
+}
+
+/// Which argument a declaration's `PRECONDITION_FAILED` names as differing from the queue or
+/// exchange the broker holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inequivalent {
+    Durable,
+    Other,
+}
+
+/// The argument `error` names as differing, when it is the broker's `PRECONDITION_FAILED` for a
+/// declaration; `None` for any other error.
+fn inequivalent(error: &lapin::Error) -> Option<Inequivalent> {
+    match error.kind() {
         lapin::ErrorKind::ProtocolError(refused) if matches!(refused.kind(), AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED)) => {
-            Some(refused.get_message().as_str().contains("inequivalent arg 'durable'"))
+            Some(if refused.get_message().as_str().contains("inequivalent arg 'durable'") { Inequivalent::Durable } else { Inequivalent::Other })
         }
         _ => None,
-    };
-    match inequivalent {
-        Some(true) => non_durable(what, name),
-        Some(false) => Permanent::new(error).into(),
-        None => error.into(),
     }
 }
 
@@ -1420,14 +1435,16 @@ impl Calls {
 }
 
 /// The client side: one confirm-mode channel for every publish and for the direct reply-to
-/// consumer, each call's `correlation_id` `<id>.<call>`.
+/// consumer, each call's `correlation_id` `<id>.<call>`, and the connection, on which each event
+/// exchange is declared over a channel of its own.
 struct ClientSide {
+    connection: Arc<Connection>,
     channel: Channel,
     codec: Codec,
     id: String,
     calls: Mutex<HashMap<u64, ClientCall>>,
-    /// The event exchanges this channel has declared, so each is declared before its first event
-    /// and once: a publish to an exchange that does not exist closes the channel.
+    /// The event exchanges declared, so each is declared before its first event and once: a
+    /// publish to an exchange that does not exist closes the channel.
     exchanges: Mutex<HashSet<String>>,
     /// The link's runtime, on which a held `cancel`'s hold runs out.
     runtime: Tokio,
@@ -1509,7 +1526,7 @@ impl ClientSide {
                     Err(refused) => return drop(answer.send(Err(refused))),
                 };
                 if let Err(error) = self.declare_events(&exchange).await {
-                    let _ = answer.send(Err(error.into()));
+                    let _ = answer.send(Err(error));
                     return;
                 }
                 // A fanout exchange routes on no key, so the routing key carries the pattern, which
@@ -1563,13 +1580,30 @@ impl ClientSide {
         }
     }
 
-    /// Declares `exchange`, a pattern's event exchange, unless this channel already has; the
+    /// Declares `exchange`, a pattern's event exchange, unless this side already has; the
     /// declaration matches the server's, so whichever side declares it first, the other's agrees.
-    async fn declare_events(&self, exchange: &ShortString) -> lapin::Result<()> {
+    ///
+    /// The declaration runs on a channel of its own, closed after it: a broker refusing it closes
+    /// the channel it arrived on, and on the publishing channel that would fail every call in
+    /// flight on the client. An exchange the broker holds non-durable, which a server of an earlier
+    /// version declared and a rolling upgrade leaves in place, is refused with `PRECONDITION_FAILED`
+    /// naming `durable`; it exists and routes as it stands, so events are published to it, and the
+    /// first is logged at `warn` naming it. A server's `listen` refuses that exchange until it is
+    /// deleted. Any other refusal fails the event.
+    async fn declare_events(&self, exchange: &ShortString) -> Result<(), BoxError> {
         if lock(&self.exchanges).contains(exchange.as_str()) {
             return Ok(());
         }
-        self.channel.exchange_declare(exchange.clone(), ExchangeKind::Fanout, event_exchange_options(), FieldTable::default()).await?;
+        let declaring = self.connection.create_channel().await?;
+        match declaring.exchange_declare(exchange.clone(), ExchangeKind::Fanout, event_exchange_options(), FieldTable::default()).await {
+            Ok(()) => drop(declaring.close(200, "declared".into()).await),
+            Err(error) if inequivalent(&error) == Some(Inequivalent::Durable) => tracing::warn!(
+                exchange = exchange.as_str(),
+                "the broker holds this event exchange non-durable, and the client declares it durable; events are published to it as \
+                 it stands, a broker restart loses it, and a server refuses to start until it is deleted"
+            ),
+            Err(error) => return Err(declare_refused("exchange", exchange.as_str(), error)),
+        }
         lock(&self.exchanges).insert(exchange.as_str().to_owned());
         Ok(())
     }
@@ -1871,6 +1905,33 @@ mod tests {
     /// marker's own `Display` is its label.
     fn wrapped_text(refused: &BoxError) -> String {
         refused.downcast_ref::<Permanent>().and_then(std::error::Error::source).map_or_else(|| refused.to_string(), ToString::to_string)
+    }
+
+    fn broker_refusal(kind: AMQPErrorKind, text: &str) -> lapin::Error {
+        lapin::ErrorKind::ProtocolError(lapin::protocol::AMQPError::new(kind, text.into())).into()
+    }
+
+    /// A declaration's `PRECONDITION_FAILED` naming `durable` is told from one naming another
+    /// argument and from any other refusal: the first is an exchange a client publishes to as it
+    /// stands and a server refuses naming the fix, the second a server refuses with the broker's
+    /// text, and the third fails as it came. The texts are RabbitMQ 4.1's. Planted break:
+    /// `inequivalent` answering `Durable` for every `PRECONDITION_FAILED`.
+    #[test]
+    fn a_declaration_refused_over_durable_is_told_from_every_other_refusal() {
+        let precondition = || AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED);
+        let durable = broker_refusal(
+            precondition(),
+            "PRECONDITION_FAILED - inequivalent arg 'durable' for exchange 'ulo.rpc.event.e' in vhost '/': received 'true' but current is 'false'",
+        );
+        let ttl = broker_refusal(
+            precondition(),
+            "PRECONDITION_FAILED - inequivalent arg 'x-message-ttl' for queue 'q' in vhost '/': received none but current is the value '60000' of type 'signedint'",
+        );
+        let access = broker_refusal(AMQPErrorKind::Soft(AMQPSoftError::ACCESSREFUSED), "ACCESS_REFUSED - access to exchange 'e' in vhost '/' refused for user 'guest'");
+        assert_eq!(
+            [inequivalent(&durable), inequivalent(&ttl), inequivalent(&access)],
+            [Some(Inequivalent::Durable), Some(Inequivalent::Other), None]
+        );
     }
 
     /// A name repeated in a call reaches the broker as an array of its values and a reader returns

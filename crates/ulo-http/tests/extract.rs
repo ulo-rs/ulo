@@ -16,7 +16,7 @@ use o1_support::{Call, Running, start};
 use serde::Deserialize;
 use ulo::{AnyErrorHandler, BoxError, ErrorHandler, ModuleDef, controller, handlers};
 use ulo_http::{BodyStream, Bytes, Form, Header, Host, Http, HttpBody, HttpCx, Json, Json as Document, MaxBody, Multipart, Path, Query, Response};
-use ulo_transport::{CallError, ErrorKind, ExtractError, Valid, Validate};
+use ulo_transport::{CallError, ErrorKind, ExtractError, FieldViolation, FromCall, Valid, Validate};
 
 #[derive(Deserialize)]
 struct Search {
@@ -63,6 +63,28 @@ struct Who(&'static str);
 
 /// `Json` under a name of its own.
 type Body<T> = Json<T>;
+
+/// An upload of at most 4 bytes: the body as `Bytes` reads it, absent where `Bytes` is, under a
+/// rule of its own for `Valid`.
+struct Upload(Bytes);
+
+impl FromCall<Http> for Upload {
+    const CONSUMES_BODY: bool = true;
+
+    fn absent(&self) -> bool {
+        <Bytes as FromCall<Http>>::absent(&self.0)
+    }
+
+    async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
+        <Bytes as FromCall<Http>>::from_call(cx).await.map(Upload)
+    }
+}
+
+impl Validate for Upload {
+    fn validate(&self) -> Result<(), Vec<FieldViolation>> {
+        if self.0.len() <= 4 { Ok(()) } else { Err(vec![FieldViolation::new("body", "at most 4 bytes")]) }
+    }
+}
 
 /// A type no module binds, read only by a parameter compiled out.
 #[expect(dead_code, reason = "named only by a parameter its `cfg` compiles out")]
@@ -215,6 +237,11 @@ impl Inputs {
     #[ulo_http::post("/optional/bytes")]
     fn optional_bytes(&self, bytes: Option<Bytes>) -> String {
         bytes.map_or_else(|| "none".to_owned(), |bytes| format!("{:?}", bytes))
+    }
+
+    #[ulo_http::post("/optional/valid-upload")]
+    fn optional_valid_upload(&self, upload: Option<Valid<Upload>>) -> String {
+        upload.map_or_else(|| "none".to_owned(), |Valid(Upload(bytes))| format!("{:?}", bytes))
     }
 
     #[ulo_http::post("/optional/form")]
@@ -747,12 +774,14 @@ fn one_empty_frame(path: &'static str) -> impl Fn() -> Call {
 }
 
 /// For a body extractor, absent is an empty body, decided before the media type: `Option<E>` is
-/// `None` for one whatever its `Content-Type`, a body of unknown length included.
+/// `None` for one whatever its `Content-Type`, a body of unknown length included. `Bytes` and
+/// `BodyStream` report it through `absent`, and `Valid` forwards that, so `Option<Valid<Upload>>`
+/// over `Bytes` reads as `Option<Bytes>` does.
 #[tokio::test]
 async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_media_type_check() {
     let apps = Apps::start().await;
 
-    for path in ["/spelled/optional", "/optional/bytes", "/optional/form", "/optional/stream", "/optional/upload"] {
+    for path in ["/spelled/optional", "/optional/bytes", "/optional/valid-upload", "/optional/form", "/optional/stream", "/optional/upload"] {
         apps.succeeds(move || Call::new(Method::POST, path), "none").await;
         apps.succeeds(move || Call::new(Method::POST, path).header("content-length", "0"), "none").await;
         apps.succeeds(no_frames(path), "none").await;
@@ -763,13 +792,51 @@ async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_medi
     apps.stop().await;
 }
 
-/// A bare body extractor fails an empty body `Missing` before it reads the media type, so a body
-/// of unknown length that turns out empty answers as one of `Content-Length: 0` does.
+/// An empty body is a value of a bare `Bytes` and `BodyStream`, whatever its `Content-Type` and
+/// however its emptiness is framed: zero bytes, and a stream that ends at once.
+#[tokio::test]
+async fn bytes_and_a_body_stream_read_an_empty_body_as_empty() {
+    let apps = Apps::start().await;
+    let empties = |path: &'static str| -> [Box<dyn Fn() -> Call>; 5] {
+        [
+            Box::new(move || Call::new(Method::POST, path)),
+            Box::new(move || Call::new(Method::POST, path).header("content-length", "0")),
+            Box::new(no_frames(path)),
+            Box::new(one_empty_frame(path)),
+            Box::new(move || Call::new(Method::POST, path).header("content-type", "application/json").chunks(Vec::<&str>::new())),
+        ]
+    };
+
+    for (path, expected) in [("/bytes", "0"), ("/stream", "0|ok"), ("/stream-through", "0")] {
+        for call in empties(path) {
+            apps.succeeds(call, expected).await;
+        }
+    }
+    apps.stop().await;
+}
+
+/// `Option<Bytes>` and `Option<BodyStream>` are `Some` for a body with bytes, its length declared
+/// or learned by reading, and `Option<Valid<Upload>>` over `Bytes` answers as `Option<Bytes>`.
+#[tokio::test]
+async fn an_option_of_bytes_or_a_body_stream_is_some_for_a_body_with_bytes() {
+    let apps = Apps::start().await;
+
+    for (path, expected) in [("/optional/bytes", "b\"abcd\""), ("/optional/valid-upload", "b\"abcd\""), ("/optional/stream", "abcd")] {
+        apps.succeeds(move || Call::new(Method::POST, path).body("abcd"), expected).await;
+        apps.succeeds(move || Call::new(Method::POST, path).chunks(["ab", "cd"]), expected).await;
+        apps.succeeds(move || Call::new(Method::POST, path).chunks(["", "ab", "", "cd"]), expected).await;
+    }
+    apps.stop().await;
+}
+
+/// A bare body extractor that parses its body fails an empty body `Missing` before it reads the
+/// media type, so a body of unknown length that turns out empty answers as one of
+/// `Content-Length: 0` does.
 #[tokio::test]
 async fn a_bare_body_extractor_fails_an_empty_body_missing_before_the_media_type() {
     let apps = Apps::start().await;
 
-    for path in ["/json", "/form", "/bytes", "/stream-through", "/upload"] {
+    for path in ["/json", "/form", "/upload"] {
         apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain"), BAD, "Missing|body").await;
         apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain").chunks(Vec::<&str>::new()), BAD, "Missing|body").await;
         apps.fails(move || Call::new(Method::POST, path).chunks([""]), BAD, "Missing|body").await;
@@ -799,7 +866,7 @@ async fn a_body_with_bytes_is_checked_for_its_media_type_before_its_size() {
 async fn the_frame_read_to_find_the_body_s_first_byte_is_handed_on_with_the_rest() {
     let apps = Apps::start().await;
 
-    apps.succeeds(|| Call::new(Method::POST, "/optional/stream").chunks(["", "ab", "", "cd"]), "abcd").await;
-    apps.succeeds(|| Call::new(Method::POST, "/optional/bytes").chunks(["", "ab", "cd"]), "b\"abcd\"").await;
+    apps.succeeds(|| Call::new(Method::POST, "/optional/form").header("content-type", "application/x-www-form-urlencoded").chunks(["", "user=a", "", "nn&pw=x"]), "ann").await;
+    apps.succeeds(|| Call::new(Method::POST, "/json-small").header("content-type", "application/json").chunks(["", "[1,", "", "2]"]), "[1,2]").await;
     apps.stop().await;
 }

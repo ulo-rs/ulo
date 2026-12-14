@@ -21,7 +21,7 @@ impl Harness for OnSmol {
     }
 
     fn block_on<F: Future>(fut: F) -> F::Output {
-        Smol::new(Arc::new(Executor::new())).with_workers(WORKERS).block_on(fut)
+        Smol::new(Arc::new(Executor::new())).with_workers(WORKERS).block_on(fut).expect("the OS starts the workers")
     }
 
     /// The test's thread runs the executor too.

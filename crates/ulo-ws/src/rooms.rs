@@ -339,7 +339,9 @@ impl Broadcast {
     /// Sends `{"event": event, "data": data}` without an `id` to every addressed connection,
     /// encoded by each gateway's codec, under each gateway's event field, through the broadcast
     /// adapter. Returns once the adapter has published it; delivery is best effort, and a
-    /// connection whose outbound queue is full meets its gateway's `overflow`.
+    /// connection whose outbound queue is full meets its gateway's `overflow`: under
+    /// [`Overflow::DropOldest`](crate::Overflow::DropOldest) the broadcast is lossy, dropped from
+    /// a slow connection's queue to make room for a later frame, an answer or another push.
     ///
     /// The adapter carries it as JSON, so a MessagePack gateway receives the data as the
     /// MessagePack form of its JSON value: a byte string arrives as an array of numbers.

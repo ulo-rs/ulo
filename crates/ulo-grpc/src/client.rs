@@ -3,11 +3,24 @@
 //! execution's deadline and trace context onto a request.
 
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::marker::PhantomData;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
-use ulo::{BoxError, Dep, ExecutionRef, Module, ModuleDef, ModuleIdentity};
+use http::Uri;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tonic::transport::{Channel, Endpoint};
+use ulo::{BoxError, BoxFuture, Dep, ExecutionRef, Module, ModuleDef, ModuleIdentity};
+use ulo_net::rustls::pki_types::ServerName;
+
+/// The roots an `https` [`GrpcEndpoint`] is verified against, shared with the TCP link's
+/// `client_tls`.
+pub use ulo_net::ClientTls;
 
 /// A tonic client built over a channel, which [`GrpcClientModule`] binds. `ulo-build` writes the
 /// impl for every client it generates, `UserServiceClient<Channel>`, as
@@ -79,10 +92,11 @@ impl<C: GrpcClient> Module for GrpcClientModule<C> {
 }
 
 /// Where a client connects: the URI and its TLS. The URI is parsed when the app wires, so a bad
-/// one is reported with the wiring errors. An `https` URI without `tls` trusts the platform's
-/// roots, as `ClientTls::system_roots()` does. `Debug` prints the URI as
-/// `ulo::secrets::setting_url` reports it, since a URI can carry a credential in its userinfo or
-/// query.
+/// one is reported with the wiring errors. The scheme decides whether the client speaks TLS: an
+/// `https` URI does, trusting the roots [`tls`](Self::tls) names or else the platform's, as
+/// `ClientTls::system_roots()` does, and an `http` URI connects in plaintext, `tls` set on it
+/// failing `wire()`. `Debug` prints the URI as `ulo::secrets::setting_url` reports it, since a URI
+/// can carry a credential in its userinfo or query.
 #[derive(Clone)]
 pub struct GrpcEndpoint {
     pub(crate) uri: String,
@@ -102,45 +116,63 @@ impl GrpcEndpoint {
         GrpcEndpoint { uri: uri.into(), tls: None }
     }
 
-    /// The roots the client trusts. Unset, an `https` URI trusts the platform's roots and an
-    /// `http` URI connects in plaintext.
+    /// The roots an `https` endpoint is verified against: `ClientTls::system_roots()`,
+    /// `ClientTls::ca_pem(..)` for a private CA, or a rustls configuration through
+    /// `ClientTls::from_config(..)`, a client certificate among what it can carry. The roots are
+    /// loaded when the app connects, with `h2` as the ALPN protocol, a store or PEM that does not
+    /// load failing `connect()`. Unset, an `https` URI trusts the platform's roots; set on an
+    /// `http` URI, it fails `wire()`.
     pub fn tls(mut self, tls: ClientTls) -> Self {
         self.tls = Some(tls);
         self
     }
 }
 
-/// The certificate roots a client trusts to verify the server, for [`GrpcEndpoint::tls`]. The
-/// client presents no certificate of its own.
-#[derive(Clone, Debug)]
-pub struct ClientTls {
-    pub(crate) roots: Roots,
+/// The TLS of an `https` endpoint's connections, under the configuration a [`ClientTls`] loaded:
+/// the TCP connect tonic's own connector makes, hyper-util's `HttpConnector` with `TCP_NODELAY`
+/// set, falling back from one resolved address family to the other after 300 ms, then the
+/// handshake, the server's certificate checked against the URI's host.
+#[derive(Clone)]
+struct TlsConnect {
+    tcp: HttpConnector,
+    connector: TlsConnector,
+    name: ServerName<'static>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Roots {
-    System,
-    Pem(Vec<u8>),
+impl TlsConnect {
+    fn new(connector: TlsConnector, name: ServerName<'static>) -> TlsConnect {
+        let mut tcp = HttpConnector::new();
+        tcp.set_nodelay(true);
+        TlsConnect { tcp, connector, name }
+    }
 }
 
-impl ClientTls {
-    /// The platform's trust store, read when the app connects: a platform store holding no
-    /// certificate fails `connect()`.
-    pub fn system_roots() -> Self {
-        ClientTls { roots: Roots::System }
+impl tower::Service<Uri> for TlsConnect {
+    type Response = TokioIo<TlsStream<TcpStream>>;
+    type Error = io::Error;
+    type Future = BoxFuture<'static, io::Result<Self::Response>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.tcp.poll_ready(cx).map_err(io::Error::other)
     }
 
-    /// The CA certificates in `pem`, for a service whose certificate a private CA signed.
-    pub fn ca_pem(pem: impl Into<Vec<u8>>) -> Self {
-        ClientTls { roots: Roots::Pem(pem.into()) }
+    fn call(&mut self, uri: Uri) -> Self::Future {
+        let tcp = self.tcp.call(uri);
+        let connector = self.connector.clone();
+        let name = self.name.clone();
+        Box::pin(async move {
+            let tcp = tcp.await.map_err(io::Error::other)?.into_inner();
+            Ok(TokioIo::new(connector.connect(name, tcp).await?))
+        })
     }
+}
 
-    fn config(&self) -> ClientTlsConfig {
-        match &self.roots {
-            Roots::System => ClientTlsConfig::new().with_native_roots(),
-            Roots::Pem(pem) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)),
-        }
-    }
+const HTTPS_PORT: u16 = 443;
+
+/// A URI's host as a certificate name takes it: an IPv6 literal without the brackets the URI
+/// writes around it.
+fn unbracketed(host: &str) -> &str {
+    host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host)
 }
 
 /// `request` with `grpc-timeout` set from `exec`'s remaining deadline and `exec`'s trace context
@@ -211,7 +243,7 @@ impl<C> Clone for ClientKey<C> {
 
 impl<C> PartialEq for ClientKey<C> {
     fn eq(&self, other: &Self) -> bool {
-        self.uri == other.uri && self.tls.as_ref().map(|tls| &tls.roots) == other.tls.as_ref().map(|tls| &tls.roots)
+        self.uri == other.uri && self.tls == other.tls
     }
 }
 
@@ -220,34 +252,46 @@ impl<C> Eq for ClientKey<C> {}
 impl<C> Hash for ClientKey<C> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.uri.hash(state);
-        self.tls.as_ref().map(|tls| &tls.roots).hash(state);
+        self.tls.hash(state);
     }
 }
 
 /// The parsed endpoint, bound unexported beside the client it builds.
 struct ClientEndpoint<C> {
     endpoint: Endpoint,
+    /// Set for an `https` URI, the platform's roots where the endpoint named none.
     tls: Option<ClientTls>,
     _client: PhantomData<fn() -> C>,
 }
 
 impl<C: GrpcClient> ClientEndpoint<C> {
     fn parse(endpoint: &GrpcEndpoint) -> Result<Self, BoxError> {
-        let parsed = Endpoint::from_shared(endpoint.uri.clone())
-            .map_err(|error| BoxError::from(format!("`{}` is not a gRPC endpoint URI: {error}", ulo::secrets::setting_url(&endpoint.uri))))?;
+        let shown = ulo::secrets::setting_url(&endpoint.uri);
+        let parsed = Endpoint::from_shared(endpoint.uri.clone()).map_err(|error| BoxError::from(format!("`{shown}` is not a gRPC endpoint URI: {error}")))?;
         let https = parsed.uri().scheme_str() == Some("https");
-        let tls = endpoint.tls.clone().or_else(|| https.then(ClientTls::system_roots));
+        if !https && endpoint.tls.is_some() {
+            return Err(format!("the gRPC endpoint `{shown}` sets `tls` on a URI that is not `https`; a client speaks TLS to an `https` URI").into());
+        }
+        let tls = https.then(|| endpoint.tls.clone().unwrap_or_else(ClientTls::system_roots));
         Ok(ClientEndpoint { endpoint: parsed, tls, _client: PhantomData })
     }
 
-    /// The client over a lazily connected channel. Loading the platform's roots reads the trust
+    /// The client over a lazily connected channel. Loading the roots reads the platform's trust
     /// store, so it happens here, when the app connects, and not where the module registers.
     fn connect(&self) -> Result<C, BoxError> {
-        let endpoint = match &self.tls {
-            Some(tls) => self.endpoint.clone().tls_config(tls.config())?,
-            None => self.endpoint.clone(),
-        };
-        Ok(C::from_channel(endpoint.connect_lazy()))
+        let Some(tls) = &self.tls else { return Ok(C::from_channel(self.endpoint.connect_lazy())) };
+        let config = tls.load(&[b"h2"])?;
+        let uri = self.endpoint.uri();
+        let host = uri.host().map(unbracketed).ok_or_else(|| format!("the gRPC endpoint `{}` names no host", ulo::secrets::setting_url(&uri.to_string())))?;
+        let name = ServerName::try_from(host.to_owned()).map_err(|error| format!("the gRPC endpoint's host `{host}` is no name a TLS certificate can carry: {error}"))?;
+        // tonic wraps a channel to an `https` URI in a TLS connector of its own, which takes no
+        // rustls configuration, so it is handed the URI with the `http` scheme and the port
+        // written out, and `TlsConnect` speaks the TLS; the origin keeps the `https` URI, which
+        // every request names.
+        let authority = format!("{}:{}", uri.host().unwrap_or(host), uri.port_u16().unwrap_or(HTTPS_PORT));
+        let path = uri.path_and_query().map_or("/", |path| path.as_str());
+        let dialled = Endpoint::from_shared(format!("http://{authority}{path}"))?.origin(uri.clone());
+        Ok(C::from_channel(dialled.connect_with_connector_lazy(TlsConnect::new(TlsConnector::from(config), name))))
     }
 }
 

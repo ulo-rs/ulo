@@ -82,6 +82,10 @@ impl<T> ConfigModule<T> {
 
     /// Refuses the start at `connect`, instead of warning, when a key was supplied that no section
     /// read: the init hook fails with a [`ConfigError`] listing each such key with its origin.
+    ///
+    /// Over a configuration with an [`Env::process()`](crate::Env::process) that has no prefix,
+    /// `wire()` refuses the module instead: every process has variables nothing reads, so the start
+    /// could not succeed. Give the `Env` a prefix.
     pub fn deny_unread(mut self) -> Self {
         self.deny_unread = true;
         self
@@ -101,6 +105,7 @@ where
     }
 
     fn register(&self, m: &mut ModuleDef<'_>) {
+        let refused = self.deny_unread && self.config.loaded.unprefixed_process;
         let outcome = self.section.register(m).and_then(|value| match &self.validate {
             Some(check) => {
                 let mut problems = Problems::new();
@@ -108,12 +113,12 @@ where
                 if problems.is_empty() {
                     Ok(value)
                 } else {
-                    Err(ConfigError { header: String::from("configuration is invalid"), problems })
+                    Err(ConfigError { header: String::from("configuration is invalid"), problems, blocked: Default::default() })
                 }
             }
             None => Ok(value),
         });
-        m.try_value(outcome);
+        m.try_value(if refused { Err(unprefixed_process(outcome)) } else { outcome });
         m.export::<T>();
 
         let config = self.config.clone();
@@ -123,6 +128,19 @@ where
             async move { check_unread(&config, deny) }
         });
     }
+}
+
+/// The refusal of `deny_unread` over an `Env::process()` with no prefix, joined to whatever else
+/// was already wrong. Every process has variables, `PATH` among them, that no section reads, so the
+/// combination would refuse every start at `connect`; the refusal is made at `wire()` with the way
+/// out.
+fn unprefixed_process<T>(outcome: Result<T, ConfigError>) -> ConfigError {
+    let mut error = match outcome {
+        Ok(_) => ConfigError { header: String::from("configuration is invalid"), problems: Problems::new(), blocked: Default::default() },
+        Err(error) => error,
+    };
+    error.problems.at("", "give `Env::process()` a prefix to combine it with `deny_unread`");
+    error
 }
 
 /// Runs at `connect`, after every module has registered and read its sections.
@@ -141,5 +159,5 @@ fn check_unread(config: &Config, deny: bool) -> Result<(), ConfigError> {
     for (path, origin) in unread {
         problems.list.push(Problem { path, origin: Some(origin), message: String::from("no module reads this key"), flattened: false, truncated: false });
     }
-    Err(ConfigError { header: String::from("configuration holds keys nothing reads"), problems })
+    Err(ConfigError { header: String::from("configuration holds keys nothing reads"), problems, blocked: Default::default() })
 }

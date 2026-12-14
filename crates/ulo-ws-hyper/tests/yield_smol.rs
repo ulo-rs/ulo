@@ -118,7 +118,7 @@ impl Listener for Held {
     type Io = FuturesIo<Capped>;
 
     fn adopt(listener: BoundListener, _tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
-        Ok(Held { tcp: TcpListener::try_from(listener.into_std())? })
+        Ok(Held { tcp: TcpListener::try_from(listener.into_std().0)? })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {

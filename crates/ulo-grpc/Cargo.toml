@@ -30,12 +30,18 @@ h2.workspace = true
 http.workspace = true
 http-body.workspace = true
 hyper = { workspace = true, features = ["server", "http2"] }
+# `HttpConnector`, a client channel's TCP connect as tonic's own connector makes it, and `TokioIo`,
+# the hyper I/O over the TLS stream the channel's connector answers.
+hyper-util = { workspace = true, features = ["tokio", "client-legacy"] }
 prost.workspace = true
 prost-types.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
-# `tls-ring` and `tls-native-roots`: a client channel's TLS, `ClientTls::system_roots` reading the
-# platform's trust store. `gzip`: the codec's inflate of a gzip request message.
+# `net`: the TCP stream a client channel's TLS runs over.
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "net"] }
+# A client channel's TLS handshake, under the configuration `ulo_net::ClientTls` loads.
+tokio-rustls.workspace = true
+# `tls-ring` and `tls-native-roots`: `tonic::transport::ClientTlsConfig` on the re-exported tonic,
+# for a channel a caller builds by hand. `gzip`: the codec's inflate of a gzip request message.
 tonic = { workspace = true, features = ["server", "channel", "codegen", "gzip", "tls-ring", "tls-native-roots"] }
 tonic-health.workspace = true
 tonic-prost.workspace = true

@@ -211,8 +211,8 @@ server_host!(
     Postgres,
     PgPool,
     server::POSTGRES,
-    "postgres://postgres:{}@127.0.0.1:{}/postgres",
-    "postgres://postgres:{}@127.0.0.1:notaport/postgres"
+    "postgres://postgres:{}@127.0.0.1:{}/postgres?sslmode=disable",
+    "postgres://postgres:{}@127.0.0.1:notaport/postgres?sslmode=disable"
 );
 
 server_host!(

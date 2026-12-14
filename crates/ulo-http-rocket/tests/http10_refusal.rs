@@ -1,6 +1,7 @@
-//! A handshake refused with `Connection: close` ends an HTTP/1.1 connection and, here, not an
-//! HTTP/1.0 `keep-alive` one: the request pipelined behind the refused one is answered. The refusal
-//! is `GatewayTable`'s; rocket 0.5 builds hyper's response with no version and keeps no request's.
+//! A handshake refused with `Connection: close` ends an HTTP/1.1 connection and an HTTP/1.0
+//! `keep-alive` one, the request pipelined behind the refused one unanswered, the HTTP/1.0 answer
+//! here carrying `Connection: close, keep-alive`. The refusal is `GatewayTable`'s; rocket 0.5
+//! builds hyper's response with no version and keeps no request's.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -105,13 +106,13 @@ async fn http_1_1_refusal_closes_the_connection() {
     assert_eq!(status_lines(&answer), 1, "the request behind the refused one was answered: {answer:?}");
 }
 
-/// The limit the crate docs state: hyper 0.14 rewrites the `close` of a response that carries no
-/// version to `keep-alive`.
+/// The limit the crate docs state: hyper adds `keep-alive` to the `close` of a response that
+/// carries no version, and closes the connection on the `close`.
 #[tokio::test(flavor = "multi_thread")]
-async fn http_1_0_keep_alive_refusal_keeps_the_connection() {
+async fn http_1_0_keep_alive_refusal_announces_keep_alive_and_closes() {
     let request = "GET /echo HTTP/1.0\r\nHost: a\r\nHost: b\r\nConnection: keep-alive\r\nUpgrade: websocket\r\n\r\n";
     let answer = answers(request).await;
     assert!(answer.contains(" 400 "), "{answer:?}");
-    assert!(answer.to_ascii_lowercase().contains("connection: keep-alive"), "hyper writes `keep-alive` in place of the `close`: {answer:?}");
-    assert_eq!(status_lines(&answer), 2, "the request behind the refused one is answered: {answer:?}");
+    assert!(answer.to_ascii_lowercase().contains("connection: close, keep-alive"), "hyper adds `keep-alive` beside the `close`: {answer:?}");
+    assert_eq!(status_lines(&answer), 1, "the request behind the refused one was answered: {answer:?}");
 }

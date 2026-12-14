@@ -290,8 +290,8 @@ pub async fn content_length_beside_transfer_encoding_refused<H: Host>(mode: Mode
     let body = r#"{"name":"ada"}"#;
     let chunked = format!("{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
     let length = format!("content-length: {}\r\n", chunked.len());
-    // Both orders: hyper 0.14, under rocket, drops a `Content-Length` that follows
-    // `Transfer-Encoding` and keeps one that precedes it.
+    // Both orders: a parser can drop a `Content-Length` that follows `Transfer-Encoding` and keep
+    // one that precedes it, as hyper 0.14 does.
     for (first, second) in [(length.as_str(), "transfer-encoding: chunked\r\n"), ("transfer-encoding: chunked\r\n", length.as_str())] {
         let both = format!(
             "POST {} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\n{first}{second}\r\n{chunked}",

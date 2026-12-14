@@ -33,6 +33,9 @@ async fn a_body_stream_reads_the_body_without_the_handler_holding_it_whole() {
     let counted = call(server.addr, Call::post("/count").body("hello world")).await;
     assert_eq!(counted.status, 200);
     assert!(counted.body.starts_with("11 bytes in "), "{}", counted.body);
+
+    let empty = call(server.addr, Call::post("/count")).await;
+    assert_eq!((empty.status, empty.body.as_str()), (200, "0 bytes in 0 chunks"), "an empty body is a stream that ends at once");
     server.stop().await.expect("closes clean");
 }
 

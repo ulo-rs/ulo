@@ -136,7 +136,7 @@ async fn post<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError
     }
     let media = Media::negotiate(cx.headers())?;
     // An empty body is a request that is not JSON, answered in the response format as one is.
-    let body = <Option<Bytes> as FromCall<Http>>::from_call(&cx).await?.unwrap_or_default();
+    let body = <Bytes as FromCall<Http>>::from_call(&cx).await?;
     let request = match decode_json::<GqlRequest>(&body) {
         Ok(request) => request,
         Err(failure) => {

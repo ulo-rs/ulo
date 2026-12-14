@@ -18,8 +18,6 @@ tokio = ["dep:ulo-runtime-tokio", "dep:ulo-listener-tokio", "dep:tokio"]
 # `OnSmol`, the runtime half of a host on smol: an `async-executor` `Executor` per scenario,
 # `ulo-listener-smol`'s listener and `async-net`'s sockets.
 smol = ["dep:ulo-runtime-smol", "dep:ulo-listener-smol", "dep:async-net"]
-# The test fairing through which the suite reads `Routing` from rocket's request-local cache.
-rocket = ["dep:rocket"]
 
 [dependencies]
 ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
@@ -49,7 +47,6 @@ http.workspace = true
 http-body-util.workspace = true
 # The suite's HTTP/1.1 and HTTP/2 client, driven over the host's stream.
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
-rocket = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 # `rt-multi-thread` and `net`: `OnTokio`'s runtime and its client's socket.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"], optional = true }

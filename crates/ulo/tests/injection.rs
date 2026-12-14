@@ -384,3 +384,53 @@ async fn two_holders_share_one_non_clone_singleton() {
     assert_eq!(*two.shared.log.lock().unwrap(), ["init", "from one"]);
     assert_eq!(*direct.log.lock().unwrap(), ["init", "from one"]);
 }
+
+/// The `Replica` collection's second contribution counts its builds.
+static REPLICA_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+struct Replica;
+
+/// Walks the qualified collection `dyn Plugin @ Replica` lazily, resolving its first entry only.
+struct WalksReplicas {
+    resolved: Vec<&'static str>,
+    listed: usize,
+}
+
+impl Construct for WalksReplicas {
+    type Scope = Singleton;
+
+    fn dependencies(d: &mut Dependencies) {
+        d.field::<Many<dyn Plugin, Replica>>("plugins");
+    }
+
+    async fn construct(r: &Resolver<'_>) -> Result<Self, ConstructError> {
+        let mut entries = r.entries_qualified::<dyn Plugin, Replica>()?;
+        let listed = entries.len();
+        let first = entries.next().expect("the collection has a first contribution").resolve().await?;
+        Ok(WalksReplicas { resolved: vec![first.id()], listed })
+    }
+}
+
+/// A resolver walks a qualified collection as an injected `Many<T, Q>` reads it: the qualified
+/// contributions alone, each built only when its entry is resolved.
+#[tokio::test]
+async fn a_resolver_walks_a_qualified_collection_lazily() {
+    let app = connects(Mod::<A>::new(|m| {
+        m.contribute::<dyn Plugin>().value(Arc::new(Named("unqualified")));
+        m.contribute::<dyn Plugin>().qualified::<Replica>().value(Arc::new(Named("replica-a")));
+        m.contribute::<dyn Plugin>().qualified::<Replica>().transient(
+            || {
+                REPLICA_BUILDS.fetch_add(1, Ordering::SeqCst);
+                async { Named("replica-b") }
+            },
+            |named| named,
+        );
+        m.provide::<WalksReplicas>();
+    }))
+    .await;
+
+    let walked = app.get::<WalksReplicas>().await.unwrap();
+    assert_eq!(walked.listed, 2, "the qualified collection lists its own two contributions");
+    assert_eq!(walked.resolved, ["replica-a"]);
+    assert_eq!(REPLICA_BUILDS.load(Ordering::SeqCst), 0, "an entry never resolved was built");
+}

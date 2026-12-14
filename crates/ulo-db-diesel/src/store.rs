@@ -6,6 +6,10 @@ use std::error::Error;
 use std::future::Future;
 #[cfg(feature = "sqlite")]
 use std::pin::Pin;
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+use std::sync::Arc;
+#[cfg(feature = "sqlite")]
+use std::sync::{Condvar, Mutex, PoisonError};
 #[cfg(feature = "sqlite")]
 use std::task::{Context, Poll};
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
@@ -19,14 +23,12 @@ use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 use diesel_async::pooled_connection::deadpool::Pool;
 #[cfg(feature = "sqlite")]
 use diesel_async::sync_connection_wrapper::SpawnBlocking;
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
-use tokio::runtime::Handle;
 #[cfg(feature = "sqlite")]
 use tokio::runtime::RuntimeFlavor;
-#[cfg(feature = "sqlite")]
-use tokio::task::JoinHandle;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
-use ulo::{BoxError, BoxFuture, Permanent};
+use ulo::{BoxError, BoxFuture, Permanent, Runtime, TaskEnd, spawn_blocking_with};
+#[cfg(feature = "sqlite")]
+use ulo::ValueHandle;
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 use crate::options::DieselOptions;
@@ -34,47 +36,64 @@ use crate::options::DieselOptions;
 /// The blocking-work runner inside `SqlitePool`'s connection type. Public only because that type
 /// names it; it has no constructor outside this crate.
 //
-// A `SpawnBlocking` over the given runtime's handle: `spawn_blocking` calls
-// `handle.spawn_blocking(..)`.
+// A `SpawnBlocking` over the app's runtime, the one `ulo-db` hands every store call through
+// `ulo_db::given_runtime`: `spawn_blocking` is the runtime's own. No work goes to a runtime
+// looked up from the thread.
 //
-// `create` reads the handle once with `Handle::try_current()` inside its own future, which the
-// factory runs on the given runtime through `spawn_with` after the name check, so it is that
-// runtime's handle and finds nothing ambiently. Each SQLite connection is established through
-// `Given::spawn_blocking` in `custom_setup` and wrapped with `SyncConnectionWrapper::with_runtime`
-// and a `Given` over a clone of that handle, so neither `SyncConnectionWrapper::new` nor
-// `establish`, the two callers of `get_runtime`, is reached. The migrations and the SQLite sidecar
-// lock run through a `Given` read the same way inside the task `ulo-db` runs them in on the given
-// runtime.
+// `create` reads the runtime once, inside its own future. Each SQLite connection is established
+// through `Given::spawn_blocking` in `custom_setup` and wrapped with
+// `SyncConnectionWrapper::with_runtime` and a `Given` over a clone of that runtime, so neither
+// `SyncConnectionWrapper::new` nor `establish`, the two callers of `get_runtime`, is reached. The
+// migrations and the SQLite sidecar lock read it the same way inside the task `ulo-db` runs them
+// in.
 #[doc(hidden)]
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+#[derive(Clone)]
 pub struct Given {
-    pub(crate) handle: Handle,
+    pub(crate) runtime: Arc<dyn Runtime>,
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 impl Given {
-    /// The handle of the runtime the calling task runs on. `ulo-db` polls `create`, the ping, the
-    /// migration lock and the migrations inside tasks it spawns on the given runtime after the name
-    /// check, so this is the given runtime. Outside any runtime it is a permanent error, where
-    /// diesel-async's default would build a runtime of its own.
+    /// The app's runtime, as `ulo-db` gives it to the store call being polled: `create`, the
+    /// ping, `close`, the migration lock and the migrations. Anywhere else it is a permanent
+    /// error, where diesel-async's default would build a runtime of its own.
     pub(crate) fn current() -> Result<Given, BoxError> {
-        match Handle::try_current() {
-            Ok(handle) => Ok(Given { handle }),
-            Err(_) => Err(Permanent::new("the diesel store ran outside the runtime the app was given").into()),
+        match ulo_db::given_runtime() {
+            Some(runtime) => Ok(Given { runtime }),
+            None => Err(Permanent::new("the diesel store ran outside the runtime the app was given").into()),
         }
     }
 
-    /// Runs `task` on the given runtime's blocking pool. Dropping the future detaches the task,
+    /// Runs `task` on the app's runtime's blocking pool. Dropping the future detaches the task,
     /// which runs to its end: a blocking-pool thread cannot be stopped, and waiting for it would
     /// hold up whichever thread dropped the future.
     pub(crate) fn run<R: Send + 'static>(
         &self,
         task: impl FnOnce() -> R + Send + 'static,
     ) -> BoxFuture<'static, Result<R, BoxError>> {
-        let join = self.handle.spawn_blocking(task);
-        Box::pin(async move { join.await.map_err(BoxError::from) })
+        let join = spawn_blocking_with(&*self.runtime, task);
+        Box::pin(async move { join.await.map_err(|end| BoxError::from(BlockingEnded(end))) })
     }
 }
+
+/// How a blocking task ended when it did not answer a value.
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+#[derive(Debug)]
+struct BlockingEnded(TaskEnd);
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+impl std::fmt::Display for BlockingEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            TaskEnd::Panicked(message) => write!(f, "the blocking task panicked: {message}"),
+            _ => f.write_str("the blocking task did not run to its end"),
+        }
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+impl std::error::Error for BlockingEnded {}
 
 #[cfg(feature = "sqlite")]
 impl SpawnBlocking for Given {
@@ -85,18 +104,59 @@ impl SpawnBlocking for Given {
     where
         R: Send + 'static,
     {
-        Box::pin(Joined { join: self.handle.spawn_blocking(task), handle: self.handle.clone() })
+        let ended = Arc::new(Ended::default());
+        let signal = Signal(Arc::clone(&ended));
+        let join = spawn_blocking_with(&*self.runtime, move || {
+            let _signal = signal;
+            task()
+        });
+        Box::pin(Joined { join, ended })
     }
 
     /// Required by the trait and reached only by `SyncConnectionWrapper::new` and `establish`,
-    /// which the store's pool calls neither of. A caller that establishes
-    /// `SyncConnectionWrapper::<SqliteConnection, Given>` directly gets the handle of the runtime
-    /// it is running on; outside any runtime this panics, because it builds none.
+    /// which the store's pool calls neither of. Called inside one of the store's own calls it
+    /// answers the app's runtime; anywhere else it panics, because it looks no runtime up from the
+    /// thread and builds none.
     fn get_runtime() -> Self {
-        match Handle::try_current() {
-            Ok(handle) => Given { handle },
-            Err(_) => panic!("ulo_db_diesel::Given found no Tokio runtime to take blocking work from"),
+        match Given::current() {
+            Ok(given) => given,
+            Err(_) => panic!("ulo_db_diesel::Given was built outside a call the app's runtime was given to"),
         }
+    }
+}
+
+/// Whether a blocking task has ended, and a wait for it.
+#[cfg(feature = "sqlite")]
+#[derive(Default)]
+struct Ended {
+    over: Mutex<bool>,
+    changed: Condvar,
+}
+
+#[cfg(feature = "sqlite")]
+impl Ended {
+    fn is_over(&self) -> bool {
+        *self.over.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait(&self) {
+        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*over {
+            over = self.changed.wait(over).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Marks its task over when dropped: after the closure ran, or with the closure when a runtime
+/// that has shut down drops it unrun, so a waiter is never left on work that cannot start.
+#[cfg(feature = "sqlite")]
+struct Signal(Arc<Ended>);
+
+#[cfg(feature = "sqlite")]
+impl Drop for Signal {
+    fn drop(&mut self) {
+        *self.0.over.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.changed.notify_all();
     }
 }
 
@@ -109,8 +169,8 @@ impl SpawnBlocking for Given {
 /// stays open.
 #[cfg(feature = "sqlite")]
 struct Joined<R> {
-    join: JoinHandle<R>,
-    handle: Handle,
+    join: ValueHandle<R>,
+    ended: Arc<Ended>,
 }
 
 #[cfg(feature = "sqlite")]
@@ -118,23 +178,21 @@ impl<R> Future for Joined<R> {
     type Output = Result<R, BoxError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.join).poll(cx).map_err(BoxError::from)
+        Pin::new(&mut self.join).poll(cx).map_err(|end| BoxError::from(BlockingEnded(end)))
     }
 }
 
 #[cfg(feature = "sqlite")]
 impl<R> Drop for Joined<R> {
     fn drop(&mut self) {
-        if self.join.is_finished() {
+        if self.ended.is_over() {
             return;
         }
-        match Handle::try_current().map(|current| current.runtime_flavor()) {
-            Err(_) => {
-                let _ = self.handle.block_on(&mut self.join);
-            }
-            Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(|| {
-                let _ = self.handle.block_on(&mut self.join);
-            }),
+        // Which thread is dropping decides how it may wait, so this reads the thread's own runtime
+        // context and says nothing about where the task runs.
+        match tokio::runtime::Handle::try_current().map(|current| current.runtime_flavor()) {
+            Err(_) => self.ended.wait(),
+            Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(|| self.ended.wait()),
             Ok(_) => {}
         }
     }
@@ -164,7 +222,6 @@ mod postgres {
     use diesel_async::pooled_connection::deadpool::Pool;
     use diesel_async::pooled_connection::{AsyncDieselConnectionManager, ManagerConfig};
     use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
-    use tokio::runtime::Handle;
     use ulo::{BoxError, BoxFuture, Secret};
     use ulo_config::Problems;
     use ulo_db::{MigrationLock, Store};
@@ -203,14 +260,14 @@ mod postgres {
             options::password_secrets(o.url.expose())
         }
 
-        /// Connects nothing: deadpool's `build` makes no connection. The given runtime's handle is
-        /// read here, once, for the pool's connection setup.
+        /// Connects nothing: deadpool's `build` makes no connection. The app's runtime is read
+        /// here, once, for the pool's connection setup.
         fn create(o: &DieselOptions) -> BoxFuture<'static, Result<PgPool, BoxError>> {
             let o = o.clone();
             Box::pin(async move {
-                let handle = Given::current()?.handle;
+                let given = Given::current()?;
                 let mut config = ManagerConfig::<AsyncPgConnection>::default();
-                config.custom_setup = Box::new(move |url| establish(&handle, url));
+                config.custom_setup = Box::new(move |url| establish(&given, url));
                 let manager = AsyncDieselConnectionManager::new_with_config(o.url.expose().clone(), config);
                 build_pool(manager, &o)
             })
@@ -239,13 +296,13 @@ mod postgres {
     /// runtime's blocking pool. Authentication against a SCRAM server derives a key with 4096
     /// rounds of HMAC-SHA-256 inside the connect future, which in an unoptimised build takes tens
     /// of milliseconds; polled on the runtime's own thread it stalls every other task there. The
-    /// connection's driver task is spawned from inside `block_on`, so it lands on the given runtime.
-    fn establish<'a>(handle: &Handle, url: &'a str) -> BoxFuture<'a, ConnectionResult<AsyncPgConnection>> {
-        let handle = handle.clone();
+    /// connection's driver task is spawned from inside the blocking task, which runs on the app's
+    /// runtime's blocking pool, so it lands on the app's runtime.
+    fn establish<'a>(given: &Given, url: &'a str) -> BoxFuture<'a, ConnectionResult<AsyncPgConnection>> {
+        let given = given.clone();
         let url = url.to_owned();
         Box::pin(async move {
-            let given = Given { handle: handle.clone() };
-            match given.run(move || handle.block_on(AsyncPgConnection::establish(&url))).await {
+            match given.run(move || futures_executor::block_on(AsyncPgConnection::establish(&url))).await {
                 Ok(connected) => connected,
                 Err(e) => Err(ConnectionError::BadConnection(e.to_string())),
             }
@@ -357,7 +414,6 @@ mod sqlite {
     use diesel_async::pooled_connection::deadpool::Pool;
     use diesel_async::pooled_connection::{AsyncDieselConnectionManager, ManagerConfig};
     use diesel_async::sync_connection_wrapper::{SpawnBlocking, SyncConnectionWrapper};
-    use tokio::runtime::Handle;
     use ulo::{BoxError, BoxFuture, Secret};
     use ulo_config::Problems;
     use ulo_db::{MigrationLock, Store};
@@ -405,14 +461,14 @@ mod sqlite {
             Vec::new()
         }
 
-        /// Connects nothing. The given runtime's handle is read here, once, and every connection
-        /// the pool makes carries a clone of it.
+        /// Connects nothing. The app's runtime is read here, once, and every connection the pool
+        /// makes carries a clone of it.
         fn create(o: &DieselOptions) -> BoxFuture<'static, Result<SqlitePool, BoxError>> {
             let o = o.clone();
             Box::pin(async move {
-                let handle = Given::current()?.handle;
+                let given = Given::current()?;
                 let mut config = ManagerConfig::<SqliteConn>::default();
-                config.custom_setup = Box::new(move |url| establish(&handle, url));
+                config.custom_setup = Box::new(move |url| establish(&given, url));
                 let manager = AsyncDieselConnectionManager::new_with_config(o.url.expose().clone(), config);
                 build_pool(manager, &o)
             })
@@ -461,8 +517,8 @@ mod sqlite {
 
     /// The pool's `custom_setup`: `SqliteConnection::establish` on the given runtime's blocking
     /// pool, the connection then wrapped with a `Given` of its own.
-    fn establish<'a>(handle: &Handle, url: &'a str) -> BoxFuture<'a, ConnectionResult<SqliteConn>> {
-        let mut given = Given { handle: handle.clone() };
+    fn establish<'a>(given: &Given, url: &'a str) -> BoxFuture<'a, ConnectionResult<SqliteConn>> {
+        let mut given = given.clone();
         let url = url.to_owned();
         Box::pin(async move {
             match given.spawn_blocking(move || SqliteConnection::establish(&url)).await {
@@ -484,20 +540,59 @@ pub use sqlite::{Sqlite, SqlitePool};
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use diesel_async::sync_connection_wrapper::SpawnBlocking;
+    use tokio::runtime::{Builder, Handle, Runtime as TokioRuntime};
+    use ulo_runtime_tokio::Tokio;
 
     use super::*;
 
+    fn runtime() -> TokioRuntime {
+        Builder::new_multi_thread().worker_threads(1).build().expect("a runtime")
+    }
+
+    fn given_of(runtime: &TokioRuntime) -> Arc<dyn Runtime> {
+        Arc::new(Tokio::from_handle(runtime.handle().clone()))
+    }
+
+    /// The thread's own tokio context is another runtime than the one the call was given. Work
+    /// handed to `Given` runs on the given one: a lookup from the thread would pick the other.
     #[test]
-    fn get_runtime_takes_the_calling_runtime() {
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
-        let id = runtime.handle().id();
-        let given = runtime.block_on(async { <Given as SpawnBlocking>::get_runtime() });
-        assert_eq!(given.handle.id(), id);
+    fn blocking_work_runs_on_the_runtime_the_call_was_given_not_the_threads_own() {
+        let given = runtime();
+        let ambient = runtime();
+        let ran_on = ambient.block_on(ulo_db::scoped(given_of(&given), async {
+            Given::current().expect("a given runtime").run(|| Handle::current().id()).await.expect("ran")
+        }));
+        assert_eq!(ran_on, given.handle().id());
+        assert_ne!(ran_on, ambient.handle().id());
     }
 
     #[test]
-    #[should_panic(expected = "found no Tokio runtime")]
+    fn spawn_blocking_runs_on_the_given_runtime_not_the_threads_own() {
+        let given = runtime();
+        let ambient = runtime();
+        let ran_on = ambient.block_on(ulo_db::scoped(given_of(&given), async {
+            let mut taken = <Given as SpawnBlocking>::get_runtime();
+            taken.spawn_blocking(|| Handle::current().id()).await.expect("ran")
+        }));
+        assert_eq!(ran_on, given.handle().id());
+    }
+
+    /// An ambient tokio runtime is not a given one.
+    #[test]
+    #[should_panic(expected = "outside a call the app's runtime was given to")]
+    fn get_runtime_in_a_tokio_runtime_the_app_did_not_give_panics() {
+        runtime().block_on(async { let _ = <Given as SpawnBlocking>::get_runtime(); });
+    }
+
+    #[test]
+    #[should_panic(expected = "outside a call the app's runtime was given to")]
     fn get_runtime_outside_a_runtime_panics() {
         let _ = <Given as SpawnBlocking>::get_runtime();
+    }
+
+    #[test]
+    fn current_outside_a_given_runtime_is_permanent() {
+        let error = runtime().block_on(async { Given::current().err().expect("refused") });
+        assert!(error.is::<Permanent>(), "{error}");
     }
 }

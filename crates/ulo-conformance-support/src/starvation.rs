@@ -123,7 +123,7 @@ impl Starvation {
                     drop(runtime.spawn(Box::pin(tick(Arc::clone(&probe_shared)))));
                     scenario(probe).await;
                     probe_shared.stop.store(true, Ordering::Release);
-                });
+                }).expect("the OS starts the workers");
                 let _ = ended.send(());
             })
             .expect("the executor's thread starts");

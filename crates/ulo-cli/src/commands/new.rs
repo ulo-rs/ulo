@@ -308,6 +308,8 @@ impl Db {
         const DIESEL_MYSQL: &str = r#"ulo-db-diesel = { version = "=@@version@@", features = ["mysql"] }"#;
         const DIESEL_SQLITE: &str = r#"ulo-db-diesel = { version = "=@@version@@", features = ["sqlite"] }"#;
         const POSTGRES_URL: &str = "postgres://postgres:postgres@localhost:5432/app";
+        // ulo-db-diesel does not negotiate TLS and refuses a url with no `sslmode`.
+        const DIESEL_POSTGRES_URL: &str = "postgres://postgres:postgres@localhost:5432/app?sslmode=disable";
         const MYSQL_URL: &str = "mysql://root:root@localhost:3306/app";
         const SQLX_SQLITE_URL: &str = "sqlite://app.db?mode=rwc";
 
@@ -389,8 +391,8 @@ impl Db {
                 service: diesel_template,
                 pool: "PgPool",
                 key: "url",
-                url: POSTGRES_URL,
-                test_url: POSTGRES_URL,
+                url: DIESEL_POSTGRES_URL,
+                test_url: DIESEL_POSTGRES_URL,
                 rust_version: "1.89",
             },
             Db::DieselMysql => Store {

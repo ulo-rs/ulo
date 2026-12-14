@@ -11,7 +11,7 @@ use ulo_config::Problems;
 ///
 /// ```toml
 /// [database]
-/// url = "postgres://app:secret@db:5432/app"
+/// url = "postgres://app:secret@db:5432/app?sslmode=disable"
 /// max_size = 16
 /// wait_timeout_secs = 5
 /// ```
@@ -25,12 +25,12 @@ pub struct DieselOptions {
     /// after the whole text.
     ///
     /// This store does not negotiate TLS: diesel-async connects Postgres without a TLS connector
-    /// and this crate builds mysql_async without a TLS backend. A Postgres URL naming an `sslmode`
-    /// that tokio-postgres reads as anything but `disable`, `prefer` included, is refused, because
-    /// `prefer` would connect in plain text without saying so. A MySQL URL that mysql_async reads
+    /// and this crate builds mysql_async without a TLS backend. A Postgres URL that tokio-postgres
+    /// reads as anything but `sslmode=disable` is refused, an unset `sslmode` and `prefer` included,
+    /// because `prefer` would connect in plain text without saying so. Write `sslmode=disable` if
+    /// plain text is intended. A MySQL URL that mysql_async reads
     /// as asking for TLS, `require_ssl=true` in any percent-encoding, is refused too; mysql_async
-    /// reads no `ssl-mode` and refuses it as an unknown parameter. A Postgres URL with no `sslmode`
-    /// is accepted and connects in plain text.
+    /// reads no `ssl-mode` and refuses it as an unknown parameter.
     pub url: Secret<String>,
     /// The pool's largest size, deadpool's default when unset. Zero is refused.
     pub max_size: Option<usize>,
@@ -65,7 +65,7 @@ pub(crate) fn validate_postgres(o: &DieselOptions) -> Result<(), Problems> {
             Ok(config) if config.get_hosts().is_empty() && config.get_hostaddrs().is_empty() => {
                 problems.at("url", "names no host")
             }
-            Ok(config) if names_tls_postgres(o.url.expose(), &config) => problems.at("url", NO_TLS_POSTGRES),
+            Ok(config) if asks_tls_postgres(&config) => problems.at("url", NO_TLS_POSTGRES),
             Ok(_) => {}
             Err(e) => problems.at("url", describe("postgres", o.url.expose(), &e.to_string())),
         }
@@ -128,26 +128,20 @@ fn check_pool(o: &DieselOptions, problems: &mut Problems) {
 }
 
 #[cfg(feature = "postgres")]
-const NO_TLS_POSTGRES: &str = "asks for TLS with an `sslmode` other than `disable`, which this store does not negotiate: \
-diesel-async connects Postgres without TLS, so `prefer` would connect in plain text and `require` would never connect; \
-write `sslmode=disable` or leave `sslmode` out";
+const NO_TLS_POSTGRES: &str = "does not name `sslmode=disable`, and this store does not negotiate TLS yet: \
+diesel-async connects Postgres without TLS, so an unset `sslmode`, which reads as `prefer`, would connect in plain text \
+and `require` would never connect; write `sslmode=disable` if plain text is intended";
 
 #[cfg(feature = "mysql")]
 const NO_TLS_MYSQL: &str = "asks for TLS with `require_ssl`, which this store does not negotiate: \
 mysql_async is built here without a TLS backend; remove `require_ssl` or set it to `false`";
 
-/// Whether `url` names an `sslmode` that tokio-postgres reads as anything but `disable`. The mode
-/// is the parsed one, so every spelling the parser accepts is judged as it reads it. Whether the URL
-/// names one is read where the parser reads it: the query starts at the first `?` after the first
-/// `@`, and a key is percent-decoded.
+/// Whether tokio-postgres reads `config` as anything but `sslmode=disable`. The mode is the parsed
+/// one, so every spelling the parser accepts is judged as it reads it, and an unset `sslmode`
+/// parses as `prefer`.
 #[cfg(feature = "postgres")]
-fn names_tls_postgres(url: &str, config: &tokio_postgres::Config) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
-    let names_sslmode = rest.split_once('?').is_some_and(|(_, query)| {
-        query.split('&').filter_map(|pair| pair.split_once('=')).any(|(key, _)| percent_decode(key) == "sslmode")
-    });
-    names_sslmode && !matches!(config.get_ssl_mode(), tokio_postgres::config::SslMode::Disable)
+fn asks_tls_postgres(config: &tokio_postgres::Config) -> bool {
+    !matches!(config.get_ssl_mode(), tokio_postgres::config::SslMode::Disable)
 }
 
 /// The problem for a URL its driver refused. The driver's text names a category such as an invalid
@@ -249,7 +243,7 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test]
-    fn postgres_refuses_every_sslmode_but_disable() {
+    fn postgres_refuses_everything_but_an_explicit_disable() {
         for url in [
             "postgres://u:pw@localhost/db?sslmode=prefer",
             "postgres://u:pw@localhost/db?sslmode=require",
@@ -257,6 +251,8 @@ mod tests {
             "postgres://u:pw@localhost/db?ssl%6Dode=prefer",
             // tokio-postgres reads the userinfo up to the first `@`, so this `?` is the password's.
             "postgres://u:p?w@localhost/db?sslmode=prefer",
+            "postgres://u:pw@localhost/db",
+            "postgres://u:pw@localhost/db?connect_timeout=3",
         ] {
             let problems = validate_postgres(&options(url, serde_json::json!({}))).expect_err(url);
             let text = problems.to_string();
@@ -267,12 +263,11 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[test]
-    fn postgres_accepts_disable_and_no_sslmode() {
+    fn postgres_accepts_an_explicit_disable() {
         for url in [
             "postgres://u:pw@localhost/db?sslmode=disable",
             "postgres://u:pw@localhost/db?connect_timeout=3&sslmode=prefer&sslmode=disable",
             "postgres://u:pw@localhost/db?sslmode=%64isable",
-            "postgres://u:pw@localhost/db",
         ] {
             validate_postgres(&options(url, serde_json::json!({}))).unwrap_or_else(|e| panic!("{url}: {e}"));
         }
@@ -301,10 +296,10 @@ mod tests {
     #[test]
     fn a_zero_wait_is_refused() {
         let problems =
-            validate_postgres(&options("postgres://u@localhost/db", serde_json::json!({ "wait_timeout_secs": 0 })))
+            validate_postgres(&options("postgres://u@localhost/db?sslmode=disable", serde_json::json!({ "wait_timeout_secs": 0 })))
                 .expect_err("zero wait");
         assert!(problems.iter().any(|p| p.path() == "wait_timeout_secs"), "{problems}");
-        validate_postgres(&options("postgres://u@localhost/db", serde_json::json!({ "wait_timeout_secs": 1 })))
+        validate_postgres(&options("postgres://u@localhost/db?sslmode=disable", serde_json::json!({ "wait_timeout_secs": 1 })))
             .expect("one second");
     }
 }

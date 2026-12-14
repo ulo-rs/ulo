@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use futures_util::{AsyncReadExt, AsyncWriteExt, FutureExt, SinkExt, StreamExt, s
 use ulo::{Bound, BoundAddr, BoxError, BoxFuture, Refused, Runtime, RuntimeShutDown, Spawn, TaskHandle, Timer};
 use ulo_net::rustls::pki_types::ServerName;
 use ulo_net::rustls::{ClientConfig, ServerConfig};
-use ulo_net::{Activation, BindError, BoundListener, Endpoint, EndpointSpec, HostPort, Lookup, ResolveCause, ResolveError, Target, Tls};
+use ulo_net::{Activation, BindError, BoundListener, ClientTls, Endpoint, EndpointSpec, HostPort, Lookup, ResolveCause, ResolveError, Target, Tls};
 use ulo_rpc::link::Inbound;
 use ulo_rpc::{Ack, CallerGone, Capabilities, Codec, Delivery, DeliveryMode, ErrorBody, Frame, FrameTooLarge, NoTimer, Outbound, Pattern, ReplyPath, ReplyTo};
 use ulo_transport::sync::{Watch, ordered};
@@ -146,7 +146,9 @@ pub struct Core {
     /// How a host name becomes addresses: the system resolver unless `set_lookup` replaced it.
     lookup: Lookup,
     tls: Option<Tls>,
-    client_tls: Option<Arc<ClientConfig>>,
+    client_tls: Option<ClientTls>,
+    /// `client_tls` loaded, at the first `check_client` or `client_tls` that succeeds.
+    client_config: OnceLock<Arc<ClientConfig>>,
     codec: Codec,
     max_frame: Option<u64>,
     idle_timeout: Bound,
@@ -217,6 +219,7 @@ impl Core {
             lookup: Lookup::system(),
             tls: None,
             client_tls: None,
+            client_config: OnceLock::new(),
             codec: Codec::Json,
             max_frame: None,
             idle_timeout: Bound::Default,
@@ -246,11 +249,13 @@ impl Core {
         self.tls = Some(tls);
     }
 
-    /// The configuration a client's connections speak TLS with, read through
-    /// [`client_tls`](Self::client_tls); [`prepare`](Self::prepare) refuses a server's link with
-    /// it set, a server's certificate being [`set_tls`](Self::set_tls).
-    pub fn set_client_tls(&mut self, config: Arc<ClientConfig>) {
-        self.client_tls = Some(config);
+    /// The roots or configuration a client's connections speak TLS with, loaded with no ALPN by the
+    /// first [`check_client`](Self::check_client) or [`client_tls`](Self::client_tls) and kept;
+    /// [`prepare`](Self::prepare) refuses a server's link with it set, a server's certificate being
+    /// [`set_tls`](Self::set_tls).
+    pub fn set_client_tls(&mut self, tls: ClientTls) {
+        self.client_tls = Some(tls);
+        self.client_config = OnceLock::new();
     }
 
     /// The codec every frame is written in, both sides; JSON unset. A client and a server of one
@@ -462,28 +467,38 @@ impl Core {
     /// the socket the command holds into that socket, which a client cannot connect through. Text
     /// is an IP address and port or a host name and port, which `dial` resolves. Refused: other
     /// text, an inherited socket, `tls` set, it being a server's certificate, and, with
-    /// `client_tls` set, a host name that is no DNS name a certificate can carry. Each refusal is
-    /// permanent, so a link's `usable` reports it where the client takes the link; a host name
-    /// resolving to no address is not one, since a later connect may find it.
+    /// `client_tls` set, a host name that is no DNS name a certificate can carry and a
+    /// [`ClientTls`] that does not load: a trust store holding no usable certificate, a CA PEM that
+    /// does not parse. Each refusal is permanent, so a link's `usable` reports it where the client
+    /// takes the link; a host name resolving to no address is not one, since a later connect may
+    /// find it.
     pub fn check_client(&self) -> Result<(), BoxError> {
         self.client_tls().map(drop)
     }
 
-    /// The configuration set by [`set_client_tls`](Self::set_client_tls) and the name the
+    /// The configuration [`set_client_tls`](Self::set_client_tls) loads to and the name the
     /// server's certificate is checked against, sent as SNI when it is a DNS name: the host name
     /// the endpoint gives, or its IP address. `None` without `client_tls`, when the link connects
     /// in plain TCP. A link wraps the socket [`dial`](Self::dial) answers in a TLS client on these
-    /// before it hands the halves to [`connect`](Self::connect). Fails with what
-    /// [`check_client`](Self::check_client) refuses.
+    /// before it hands the halves to [`connect`](Self::connect). The [`ClientTls`] is loaded at
+    /// the first call that gets this far and kept, so a connect reads no trust store. Fails with
+    /// what [`check_client`](Self::check_client) refuses.
     pub fn client_tls(&self) -> Result<Option<(Arc<ClientConfig>, ServerName<'static>)>, BoxError> {
         let target = self.client_target()?;
-        let Some(config) = &self.client_tls else { return Ok(None) };
+        let Some(tls) = &self.client_tls else { return Ok(None) };
         let name = match target {
             Dial::Addr(addr) => ServerName::IpAddress(addr.ip().into()),
             Dial::Host(host) => ServerName::try_from(host.host().to_owned())
                 .map_err(|error| format!("the TCP link's host `{}` is no name a TLS certificate can carry: {error}", host.host()))?,
         };
-        Ok(Some((Arc::clone(config), name)))
+        let config = match self.client_config.get() {
+            Some(config) => Arc::clone(config),
+            None => {
+                let loaded = tls.load(&[]).map_err(|error| format!("the TCP link's `client_tls`: {error}"))?;
+                Arc::clone(self.client_config.get_or_init(|| loaded))
+            }
+        };
+        Ok(Some((config, name)))
     }
 
     fn client_target(&self) -> Result<Dial, BoxError> {

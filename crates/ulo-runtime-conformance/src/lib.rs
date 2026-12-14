@@ -91,7 +91,7 @@ pub type Run = Box<dyn Fn(BoxFuture<'static, ()>) -> BoxFuture<'static, Result<(
 /// # impl Harness for OnSmol {
 /// #     type Runtime = Smol;
 /// #     fn runtime() -> Smol { Smol::current().expect("inside `block_on`") }
-/// #     fn block_on<F: Future>(fut: F) -> F::Output { Smol::new(Arc::new(Executor::new())).block_on(fut) }
+/// #     fn block_on<F: Future>(fut: F) -> F::Output { Smol::new(Arc::new(Executor::new())).block_on(fut).expect("the OS starts the workers") }
 /// #     fn workers() -> usize { 1 }
 /// #     fn stoppable() -> Option<Stoppable<Smol>> { None }
 /// # }

@@ -68,7 +68,9 @@ const DEFAULT_SHED_RETRY_AFTER: Duration = Duration::from_secs(1);
 ///
 /// Each call runs in its own task on the app's runtime. Over the in-flight limit a call is
 /// answered `err` of kind `unavailable` with a `RetryAfter` detail,
-/// [`shed_retry_after`](Self::shed_retry_after). Once the drain has begun, the server keeps serving
+/// [`shed_retry_after`](Self::shed_retry_after), and its delivery acknowledged once that answer is
+/// sent, as a refusal during the drain is: a broker redelivering it would run a call whose caller
+/// was told it was refused. Once the drain has begun, the server keeps serving
 /// the calls in flight after the link's inbound stream ends. An inbound stream that ends before
 /// the drain is a link failure: every call in flight is cancelled, its execution with
 /// `CancelReason::Explicit`, and answered `err` of kind `unavailable` with the shutdown phrase on

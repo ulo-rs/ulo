@@ -7,6 +7,7 @@ use std::time::Duration;
 use ulo::{BoxError, BoxFuture, Cut, Runtime, RuntimeShutDown, spawn_with};
 
 use crate::connect::{Attached, carries_permanent, within};
+use crate::given::scoped;
 use crate::error::{LockFailed, LockTimedOut, MigrationFailed, MigrationTimedOut, Retry, TaskFailed};
 use crate::store::Store;
 
@@ -253,7 +254,7 @@ pub(crate) async fn run_locked<S: MigrationLock>(
         let _ = within(&*clock, UNLOCK_BOUND, unlocking).await;
         ran
     };
-    let task = Attached(spawn_with(&*runtime, steps));
+    let task = Attached(spawn_with(&*runtime, scoped(Arc::clone(&runtime), steps)));
     let (source, retry) = match task.await {
         Ok(Ok(())) => return Ok(()),
         Ok(Err(error)) => {

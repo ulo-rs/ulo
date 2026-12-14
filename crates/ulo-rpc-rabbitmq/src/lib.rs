@@ -39,7 +39,9 @@
 //! durable and requests and events published persistent, so a broker restart keeps them; a server's
 //! `listen` is refused, naming the queue or exchange and the fix, where the broker holds one of
 //! those names declared non-durable, and with the broker's own text where it holds one declared
-//! otherwise, a quorum queue or an argument the link does not send. An `every_instance` event's
+//! otherwise, a quorum queue or an argument the link does not send. A client publishes an event
+//! to an exchange the broker holds non-durable, as a server of an earlier version left it, and
+//! logs the first at `warn` naming it; its connection is unaffected. An `every_instance` event's
 //! queue is the instance's own, exclusive and auto-deleted, and does not outlive its connection.
 //! One instance takes each request and each event left at its default ([`DeliveryMode::Competing`](ulo_rpc::DeliveryMode::Competing)); an event declared `every_instance`
 //! reaches each instance consuming when it is published. Ordered per queue with a single consumer.

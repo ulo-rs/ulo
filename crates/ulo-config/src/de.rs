@@ -955,7 +955,7 @@ pub(crate) fn section<T: DeserializeOwned>(
                 problems.at(path, "the section could not be read");
             }
             let header = if path.is_empty() { "configuration is invalid".to_owned() } else { format!("section `{path}` is invalid") };
-            Err(ConfigError { header, problems })
+            Err(ConfigError { header, problems, blocked: Default::default() })
         }
     };
     (outcome, secrets)

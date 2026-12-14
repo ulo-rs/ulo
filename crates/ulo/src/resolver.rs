@@ -287,10 +287,21 @@ impl<'a> Resolver<'a> {
     /// contributes to it, and the undeclared-read refusal inside a `construct`. A collection nothing
     /// contributes to answers an empty iterator.
     pub fn entries<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Entries<'_, T>, LookupError> {
-        let key = Key::of::<T, ()>();
+        self.entries_qualified::<T, ()>()
+    }
+
+    /// One unresolved entry per contribution to the collection `T @ Q`, as
+    /// [`entries`](Self::entries) walks `T @ ()`: the lazy counterpart of
+    /// [`many_qualified`](Self::many_qualified), declared as a `Many<T, Q>` read.
+    ///
+    /// # Errors
+    ///
+    /// As [`entries`](Self::entries).
+    pub fn entries_qualified<T: ?Sized + Send + Sync + 'static, Q: 'static>(&self) -> Result<Entries<'_, T>, LookupError> {
+        let key = Key::of::<T, Q>();
         self.declared(Wanted::Collection(key))?;
         let ids = self.contributions(key)?;
-        Ok(Entries { resolver: self, ids, next: 0, _t: PhantomData })
+        Ok(Entries { resolver: self, key, ids, next: 0, _t: PhantomData })
     }
 
     /// The extension `T` of the current execution, as a guard or middleware inserted it.
@@ -468,10 +479,12 @@ fn wrong_type<T: ?Sized>(key: Key, kind: BindingKind) -> LookupError {
 }
 
 /// The contributions to one collection, unresolved, in collection order: what
-/// [`Resolver::entries`] returns. An iterator of [`Entry`] whose length is known up front;
-/// iterating builds nothing.
+/// [`Resolver::entries`] and [`Resolver::entries_qualified`] return. An iterator of [`Entry`]
+/// whose length is known up front; iterating builds nothing.
 pub struct Entries<'r, T: ?Sized> {
     pub(crate) resolver: &'r Resolver<'r>,
+    /// The collection's key, qualifier included, which a wrong-type refusal names.
+    pub(crate) key: Key,
     pub(crate) ids: Arc<[BindingId]>,
     pub(crate) next: usize,
     pub(crate) _t: PhantomData<fn() -> Box<T>>,
@@ -483,7 +496,7 @@ impl<'r, T: ?Sized + Send + Sync + 'static> Iterator for Entries<'r, T> {
     fn next(&mut self) -> Option<Entry<'r, T>> {
         let id = *self.ids.get(self.next)?;
         self.next += 1;
-        Some(Entry { resolver: self.resolver, id, _t: PhantomData })
+        Some(Entry { resolver: self.resolver, key: self.key, id, _t: PhantomData })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -498,6 +511,7 @@ impl<T: ?Sized + Send + Sync + 'static> ExactSizeIterator for Entries<'_, T> {}
 /// value, or a per-execution build cached in the current execution.
 pub struct Entry<'r, T: ?Sized> {
     pub(crate) resolver: &'r Resolver<'r>,
+    pub(crate) key: Key,
     pub(crate) id: BindingId,
     pub(crate) _t: PhantomData<fn() -> Box<T>>,
 }
@@ -514,6 +528,6 @@ impl<T: ?Sized + Send + Sync + 'static> Entry<'_, T> {
         let instance = self.resolver.instance(self.id).await?;
         self.resolver
             .widen::<T>(self.id, &instance)
-            .ok_or_else(|| wrong_type::<T>(Key::of::<T, ()>(), BindingKind::Collection))
+            .ok_or_else(|| wrong_type::<T>(self.key, BindingKind::Collection))
     }
 }

@@ -1,5 +1,5 @@
-//! The conversion at rocket's edge, both directions. rocket 0.5 is on `http` 0.2 and carries its own
-//! method, header and status types, so the head crosses as strings and bytes.
+//! The conversion at rocket's edge, both directions. rocket carries its own method, header and
+//! status types, so the head crosses as strings and bytes.
 
 use std::io::{self, Cursor};
 use std::pin::Pin;
@@ -43,11 +43,10 @@ fn not_text(headers: &http::HeaderMap) -> Option<&http::HeaderName> {
 /// with the app's 500 problem document in its place, logged at `error`. Sending the app's status
 /// with what was collected would hand the client an empty body it reads as a successful answer.
 ///
-/// rocket writes `Content-Length` from the size of the body it is handed and keeps every header
-/// set beside it, so the app's own `Content-Length` is not copied: hyper refuses a response
-/// carrying two. For a `HEAD` request the app's `Content-Length` is the length of the body it
-/// omitted, handed over as the size of an empty sized body, which rocket keeps when it strips
-/// the body of a `HEAD` answer.
+/// rocket sets `Content-Length` to the size of the body it is handed, in place of any the response
+/// carries, so the app's own `Content-Length` is not copied. For a `HEAD` request the app's
+/// `Content-Length` is the length of the body it omitted, handed over as the size of an empty
+/// sized body, which rocket keeps when it strips the body of a `HEAD` answer.
 ///
 /// A response carrying a header value that is no UTF-8 is answered with the app's 500 problem
 /// document in its place, logged at `error` naming the header, as a value holding CR or LF is

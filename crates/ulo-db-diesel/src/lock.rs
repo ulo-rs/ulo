@@ -365,8 +365,11 @@ mod tests {
         fn exit(&self, _: &Id) {}
     }
 
+    /// Runs `future` as `ulo-db` runs a store call, with the runtime as the one the call was given.
     fn run<T>(future: impl std::future::Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(future)
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let given = Arc::new(ulo_runtime_tokio::Tokio::from_handle(runtime.handle().clone()));
+        runtime.block_on(ulo_db::scoped(given, future))
     }
 
     /// A lock thread that panics ends the wait as `Permanent` and logs the panic's own message at

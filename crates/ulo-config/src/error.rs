@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::config::ConfigRef;
 use crate::problems::{Problems, write_report};
 
 /// Why a configuration read failed: every [`Problem`](crate::Problem) found, under one header.
@@ -19,10 +20,19 @@ use crate::problems::{Problems, write_report};
 /// `None`, so every problem is in the `Display` and none only in a source. The structured list
 /// stays reachable through
 /// [`Redacted::downcast_ref::<ConfigError>()`](ulo::Redacted::downcast_ref).
+///
+/// A failed source fails every section read from its configuration. In a wiring report the first
+/// section to register carries it, and its `Display` ends each of the source's problems with the
+/// sections blocked, ``(blocked: `database`, `http`)``; every other section's error holds one
+/// problem naming the failed source, then its own. [`problems`](Self::problems) answers the list
+/// without that suffix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConfigError {
     pub(crate) header: String,
     pub(crate) problems: Problems,
+    /// Set on the one section's error that carries the failed sources: it prints the sections the
+    /// configuration was read as, which are all known only once the app has wired.
+    pub(crate) blocked: ConfigRef,
 }
 
 const _: () = assert!(size_of::<ConfigError>() < 128, "clippy's `result_large_err` fires at 128 bytes");
@@ -36,7 +46,17 @@ impl ConfigError {
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_report(f, &self.header, &self.problems)
+        let Some(config) = &self.blocked.0 else { return write_report(f, &self.header, &self.problems) };
+        let blocked = format!(" (blocked: {})", config.section_names().join(", "));
+        let mut problems = self.problems.clone();
+        let mut at = 0;
+        for failure in &config.loaded.failures {
+            if let Some(first) = problems.list.get_mut(at) {
+                first.message.push_str(&blocked);
+            }
+            at += failure.problems.len();
+        }
+        write_report(f, &self.header, &problems)
     }
 }
 

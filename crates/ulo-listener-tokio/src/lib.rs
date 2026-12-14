@@ -55,20 +55,23 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 use ulo_server_hyper::{Incoming, Listener, tls_info};
-use ulo_net::BoundListener;
+use ulo_net::{BoundListener, Hold};
 use ulo_net::rustls::ServerConfig;
 
 /// One socket adopted into tokio's reactor, with its TLS acceptor when the server has TLS.
 ///
 /// [`Listener::adopt`] fails with an `io::Error` naming the endpoint when no tokio runtime is
 /// current on the calling thread, and when the current one was built without `enable_io`; the
-/// socket is closed in both cases. tokio refuses the second case by panicking, and the listener
-/// catches the panic: the panic hook still runs, the default one writing tokio's message to
-/// stderr, and a build with `panic = "abort"` aborts there. The TLS handshake runs on the
+/// socket is closed in both cases, an inherited one returned to the activation table. tokio
+/// refuses the second case by panicking, and the listener catches the panic: the panic hook still
+/// runs, the default one writing tokio's message to stderr, and a build with `panic = "abort"`
+/// aborts there. The TLS handshake runs on the
 /// connection's task, not in [`Listener::accept`].
 pub struct TokioListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
+    /// Dropped after `tcp`, returning an inherited socket to the activation table.
+    _hold: Hold,
 }
 
 impl Listener for TokioListener {
@@ -83,7 +86,7 @@ impl Listener for TokioListener {
             )));
         }
         let endpoint = listener.endpoint().clone();
-        let std = listener.into_std();
+        let (std, hold) = listener.into_std();
         // tokio has no fallible way to ask whether the current runtime has an I/O driver: on one
         // built without `enable_io`, registering the socket panics. The runtime is checked present
         // above, so the I/O driver is the panic left to catch.
@@ -96,7 +99,7 @@ impl Listener for TokioListener {
                 )));
             }
         };
-        Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from) })
+        Ok(TokioListener { tcp, tls: tls.map(TlsAcceptor::from), _hold: hold })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {

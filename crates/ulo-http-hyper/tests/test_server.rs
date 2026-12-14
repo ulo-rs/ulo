@@ -109,5 +109,5 @@ fn it_serves_on_smol_through_start_on() {
 
         served.close().await.expect("close is clean");
         assert!(async_net::TcpStream::connect(addr).await.is_err());
-    });
+    }).expect("the OS starts the workers");
 }

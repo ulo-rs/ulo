@@ -16,6 +16,9 @@ use ulo_config::Problems;
 ///
 /// Every future is run on the app's runtime through `spawn_with`, after the module has checked
 /// that the runtime is tokio's, inside a task that is aborted when the module's bound drops it.
+/// While one of them is polled, [`given_runtime`](crate::given_runtime) answers that runtime, so a
+/// store that needs to run work on it reads it there and never asks the thread which runtime it is
+/// on.
 ///
 /// ```
 /// use ulo::{BoxError, BoxFuture, Permanent};

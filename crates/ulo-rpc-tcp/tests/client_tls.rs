@@ -1,6 +1,8 @@
 //! `Tcp::client_tls`: a client speaking TLS to a server with `Tcp::tls` set, the server's
-//! certificate checked against the IP address or the host name the client connects to. The
-//! certificate is `ulo-test-certs`' self-signed one for `localhost` and `127.0.0.1`.
+//! certificate checked against the IP address or the host name the client connects to, the roots
+//! named by a `ClientTls` built from a rustls configuration or from CA PEM. The server's
+//! certificate is `ulo-test-certs`' self-signed one for `localhost` and `127.0.0.1`, or one a CA of
+//! the test's own issued.
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -8,12 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ulo::{App, AppHandle, Bound, Module, ModuleDef, ModuleIdentity, Signal, controller, handlers};
-use ulo_net::Tls;
 use ulo_net::rustls::{self, ClientConfig, RootCertStore};
+use ulo_net::{ClientTls, Tls};
 use ulo_rpc::{Payload, RpcClient, Server};
 use ulo_rpc_tcp::Tcp;
 use ulo_runtime_tokio::Tokio;
-use ulo_test_certs::{Ca, localhost};
+use ulo_test_certs::{Ca, Certified, localhost};
 use ulo_transport::ErrorKind;
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -41,13 +43,18 @@ impl Module for Root {
     }
 }
 
-fn client_config(roots: RootCertStore) -> Arc<ClientConfig> {
+fn client_config(roots: RootCertStore) -> ClientTls {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    Arc::new(ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("the default versions").with_root_certificates(roots).with_no_client_auth())
+    ClientTls::from_config(Arc::new(
+        ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("the default versions").with_root_certificates(roots).with_no_client_auth(),
+    ))
 }
 
 fn server_link() -> Tcp {
-    let cert = localhost();
+    server_link_with(localhost())
+}
+
+fn server_link_with(cert: &Certified) -> Tcp {
     Tcp::new("127.0.0.1:0").tls(Tls::from_pem(cert.cert_pem(), cert.key_pem()))
 }
 
@@ -62,8 +69,8 @@ async fn serving(link: Tcp) -> Result<(AppHandle, tokio::task::JoinHandle<()>, S
     Ok((handle, task, bound.addr))
 }
 
-fn client(endpoint: String, config: Arc<ClientConfig>) -> RpcClient {
-    RpcClient::new(Tcp::new(endpoint).client_tls(config), Arc::new(Tokio::current()))
+fn client(endpoint: String, tls: ClientTls) -> RpcClient {
+    RpcClient::new(Tcp::new(endpoint).client_tls(tls), Arc::new(Tokio::current()))
         .expect("the link is usable")
         .timeout(Bound::After(PATIENCE))
         .expect("a nonzero timeout")
@@ -88,9 +95,24 @@ async fn a_client_with_client_tls_is_answered_by_a_tls_server() {
     let (handle, task, addr) = serving(server_link()).await.expect("the server listens");
     let config = client_config(localhost().roots());
     for endpoint in [addr.to_string(), format!("localhost:{}", addr.port())] {
-        let answered: u32 = client(endpoint.clone(), Arc::clone(&config)).request("echo", &7).await.unwrap_or_else(|error| panic!("a call to {endpoint}: {error}"));
+        let answered: u32 = client(endpoint.clone(), config.clone()).request("echo", &7).await.unwrap_or_else(|error| panic!("a call to {endpoint}: {error}"));
         assert_eq!(answered, 7, "{endpoint}");
     }
+    let _ = handle.close(Signal::new("test")).await;
+    let _ = task.await;
+}
+
+/// `ClientTls::ca_pem` trusting the CA that issued the server's certificate is answered, and one
+/// naming another CA fails the call `Unavailable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_trusting_ca_pem_is_answered_by_a_server_that_ca_issued() {
+    let ca = Ca::new();
+    let (handle, task, addr) = serving(server_link_with(&ca.issue(&["localhost", "127.0.0.1"]))).await.expect("the server listens");
+    let answered: u32 = client(addr.to_string(), ClientTls::ca_pem(ca.cert_pem())).request("echo", &7).await.expect("a call trusting the issuing CA");
+    assert_eq!(answered, 7);
+    let refused =
+        client(addr.to_string(), ClientTls::ca_pem(Ca::new().cert_pem())).request::<_, u32>("echo", &7).await.expect_err("a call trusting another CA was answered");
+    assert_eq!(refused.kind(), ErrorKind::Unavailable, "{refused:?}");
     let _ = handle.close(Signal::new("test")).await;
     let _ = task.await;
 }
@@ -108,15 +130,22 @@ async fn a_server_certificate_the_roots_do_not_trust_fails_the_call_unavailable(
 }
 
 /// `client_tls` on a server's link is refused at `listen()`, and a host name no certificate can
-/// carry, a label over 63 bytes, where the client takes the link.
+/// carry, a label over 63 bytes, and CA PEM holding no certificate, where the client takes the
+/// link.
 #[tokio::test(flavor = "multi_thread")]
 async fn client_tls_where_it_cannot_apply_is_refused_where_the_link_is_taken() {
     let config = client_config(localhost().roots());
-    let refused = serving(server_link().client_tls(Arc::clone(&config))).await.map(drop).expect_err("a server with `client_tls` listened");
+    let refused = serving(server_link().client_tls(config.clone())).await.map(drop).expect_err("a server with `client_tls` listened");
     let text = printed(&refused);
     assert!(text.contains("`client_tls` sets a client's TLS"), "{text}");
 
     let long = format!("{}:7000", "a".repeat(64));
     let refused = RpcClient::new(Tcp::new(long).client_tls(config), Arc::new(Tokio::current())).map(drop).expect_err("a client on a host name no certificate carries");
     assert!(refused.to_string().contains("no name a TLS certificate can carry"), "{refused}");
+
+    let refused = RpcClient::new(Tcp::new("127.0.0.1:7000").client_tls(ClientTls::ca_pem("not a certificate")), Arc::new(Tokio::current()))
+        .map(drop)
+        .expect_err("a client trusting PEM with no certificate");
+    let text = printed(&refused);
+    assert!(text.contains("no `CERTIFICATE` section found"), "{text}");
 }

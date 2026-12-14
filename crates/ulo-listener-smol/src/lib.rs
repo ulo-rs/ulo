@@ -61,7 +61,7 @@ use futures_io::{AsyncRead, AsyncWrite};
 use futures_rustls::TlsAcceptor;
 use futures_rustls::server::TlsStream;
 use ulo_server_hyper::{FuturesIo, Incoming, Listener, tls_info};
-use ulo_net::BoundListener;
+use ulo_net::{BoundListener, Hold};
 use ulo_net::rustls::ServerConfig;
 
 /// One socket adopted into `async-io`'s reactor, with its TLS acceptor when the server has TLS.
@@ -71,14 +71,17 @@ use ulo_net::rustls::ServerConfig;
 pub struct SmolListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,
+    /// Dropped after `tcp`, returning an inherited socket to the activation table.
+    _hold: Hold,
 }
 
 impl Listener for SmolListener {
     type Io = FuturesIo<SmolStream>;
 
     fn adopt(listener: BoundListener, tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
-        let tcp = TcpListener::try_from(listener.into_std())?;
-        Ok(SmolListener { tcp, tls: tls.map(TlsAcceptor::from) })
+        let (std, hold) = listener.into_std();
+        let tcp = TcpListener::try_from(std)?;
+        Ok(SmolListener { tcp, tls: tls.map(TlsAcceptor::from), _hold: hold })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {

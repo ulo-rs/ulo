@@ -23,7 +23,7 @@ where
     Fut: Future,
 {
     let smol = Smol::new(Arc::new(Executor::new())).with_workers(1);
-    smol.block_on(test(smol.clone()))
+    smol.block_on(test(smol.clone())).expect("the OS starts the workers")
 }
 
 /// `fut`'s output, or a failure naming `what` once [`PATIENCE`] has passed.

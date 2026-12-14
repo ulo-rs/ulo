@@ -256,6 +256,11 @@ pub(crate) fn backslash(config: &HttpConfig) -> Response {
     problem(&CallError::new(ErrorKind::BadRequest, "the path holds a `\\`, raw or as `%5C`"), config)
 }
 
+/// 400: a request head an embedding's adapter could not convert into the app's `Request`.
+pub(crate) fn unconvertible_head(config: &HttpConfig) -> Response {
+    problem(&CallError::new(ErrorKind::BadRequest, "the request head holds a method, target or header that is not valid HTTP"), config)
+}
+
 /// 503 with `Retry-After`: over the server's in-flight bound.
 pub(crate) fn shed(config: &HttpConfig) -> Response {
     refusal(&CallError::new(ErrorKind::Unavailable, "the server is at its limit of requests in flight"), config)

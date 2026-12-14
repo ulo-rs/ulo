@@ -42,7 +42,7 @@ fn bounded<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
 fn a_task_spawned_inside_runs_while_the_future_waits_for_it() {
     let answer = bounded(|| {
         let smol = smol(0);
-        smol.block_on(ulo::spawn_with(&smol, async { 41 + 1 })).ok()
+        smol.block_on(ulo::spawn_with(&smol, async { 41 + 1 })).expect("the OS starts the workers").ok()
     });
     assert_eq!(answer, Some(42), "the spawned task's answer");
 }
@@ -70,7 +70,7 @@ fn workers_poll_tasks() {
         for task in tasks {
             let _ = task.await;
         }
-    });
+    }).expect("the OS starts the workers");
     let ran_on = ran_on.lock().expect("the record's lock is not poisoned");
     assert!(ran_on.iter().any(|thread| *thread != caller), "every task ran on the caller's thread: {ran_on:?}");
 }
@@ -101,7 +101,7 @@ fn current_answers() {
         for task in tasks {
             task.await.expect("a task found the runtime current");
         }
-    });
+    }).expect("the OS starts the workers");
     assert_eq!(seen.load(Ordering::SeqCst), 12, "the tasks that checked");
     assert!(Smol::current().is_none(), "the runtime stayed current after `block_on` returned");
 }
@@ -123,7 +123,7 @@ fn workers_stop_when_the_future_completes() {
         let smol = smol(3);
         // A task still pending when the future completes stays on the executor and holds no worker.
         drop(smol.spawn(Box::pin(std::future::pending::<()>())));
-        smol.block_on(async { 7 })
+        smol.block_on(async { 7 }).expect("the OS starts the workers")
     });
     assert_eq!(answer, 7);
 }

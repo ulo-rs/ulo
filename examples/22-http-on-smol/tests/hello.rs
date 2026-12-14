@@ -42,5 +42,5 @@ fn get_root_answers_what_example_01_answers_and_close_returns_a_clean_shutdown()
         assert_eq!((closed.signal.name(), closed.abandoned, closed.terminal_skipped), ("test", 0, 0));
         let served = serving.await.expect("serve is clean");
         assert_eq!(served.signal.name(), "test");
-    });
+    }).expect("the OS starts the workers");
 }

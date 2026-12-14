@@ -38,7 +38,7 @@ impl Listener for Plain {
     type Io = FuturesIo<TcpStream>;
 
     fn adopt(listener: BoundListener, _tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
-        Ok(Plain { tcp: TcpListener::try_from(listener.into_std())? })
+        Ok(Plain { tcp: TcpListener::try_from(listener.into_std().0)? })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
@@ -68,7 +68,7 @@ impl Listener for Hanging {
     type Io = FuturesIo<TcpStream>;
 
     fn adopt(listener: BoundListener, _tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
-        Ok(Hanging { tcp: TcpListener::try_from(listener.into_std())? })
+        Ok(Hanging { tcp: TcpListener::try_from(listener.into_std().0)? })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
@@ -526,7 +526,7 @@ impl Listener for PanicsAtSecond {
     type Io = FuturesIo<TcpStream>;
 
     fn adopt(listener: BoundListener, _tls: Option<Arc<ServerConfig>>) -> io::Result<Self> {
-        Ok(PanicsAtSecond { tcp: TcpListener::try_from(listener.into_std())?, accepts: AtomicUsize::new(0) })
+        Ok(PanicsAtSecond { tcp: TcpListener::try_from(listener.into_std().0)?, accepts: AtomicUsize::new(0) })
     }
 
     async fn accept(&self) -> io::Result<Incoming<Self::Io>> {
@@ -588,5 +588,5 @@ fn a_loop_that_panicked_ends_only_once_its_connections_have_ended() {
         assert!(answer.is_err_and(|error| error.to_string().contains("panics at its second accept")), "`run` did not answer the panic");
         within("the drain", drain).await;
         assert!(dropped.load(Ordering::SeqCst), "the drain returned before the connection's task had ended");
-    });
+    }).expect("the OS starts the workers");
 }

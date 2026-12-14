@@ -24,8 +24,7 @@ ulo-http-conformance = { version = "=0.1.0-alpha.3", features = ["tokio"] }
 
 The crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which may
 break this one. `tokio` brings `OnTokio`, the runtime half of a host whose framework runs on
-tokio; a host on smol enables `smol` and names `OnSmol` instead. A rocket host also enables
-`rocket`, for the fairing that reports the app's `Routing`.
+tokio; a host on smol enables `smol` and names `OnSmol` instead.
 
 ## First run
 

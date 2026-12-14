@@ -250,10 +250,7 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
         Err(value) => {
             let error = bad_deadline(value);
             match answered {
-                Some((id, reply)) => {
-                    refuse(shared, tasks, reply, id, error);
-                    ack.ack();
-                }
+                Some((id, reply)) => refuse(shared, tasks, reply, id, error, ack),
                 None => {
                     tracing::warn!(pattern = incoming.pattern.as_str(), link = shared.link, message = %error.message, "an event whose `deadline-ms` the server cannot read was rejected");
                     ack.reject();
@@ -266,10 +263,7 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
     // call is answered as a passed deadline is, and before admission for the reason above.
     if deadline == Some(Duration::ZERO) {
         match answered {
-            Some((id, reply)) => {
-                refuse(shared, tasks, reply, id, timed_out());
-                ack.ack();
-            }
+            Some((id, reply)) => refuse(shared, tasks, reply, id, timed_out(), ack),
             None => {
                 tracing::warn!(pattern = incoming.pattern.as_str(), link = shared.link, "an event whose `deadline-ms` is spent was rejected");
                 ack.reject();
@@ -281,7 +275,7 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
         match answered {
             Some((id, reply)) => {
                 let error = refusal("the server is over its in-flight limit").with(Detail::RetryAfter(shared.admission.shed_retry_after()));
-                refuse(shared, tasks, reply, id, error);
+                refuse(shared, tasks, reply, id, error, ack);
             }
             // Left unsettled, so a broker redelivers it rather than dropping it. `try_admit`
             // counted the refusal into the server's `ShedLog`, whose rate-limited `warn` reports
@@ -298,7 +292,7 @@ fn start(shared: &Arc<Shared>, incoming: Incoming, reply: Option<ReplyPath>, ack
     let opts = traced(shared, &incoming.headers, opts);
     let Ok(exec) = Execution::open(route.handler.module(), opts) else {
         if let Some((id, reply)) = answered {
-            refuse(shared, tasks, reply, id, refusal(ulo_transport::SHUTDOWN_MESSAGE));
+            refuse(shared, tasks, reply, id, refusal(ulo_transport::SHUTDOWN_MESSAGE), ack);
         }
         return;
     };
@@ -356,7 +350,7 @@ fn unhandled(shared: &Arc<Shared>, incoming: Incoming, link: LinkInfo, reply: Op
     };
     let opts = traced(shared, &incoming.headers, ExecOptions::new());
     let Ok(exec) = Execution::open(&shared.app.root(), opts) else {
-        refuse(shared, tasks, reply, id, refusal(ulo_transport::SHUTDOWN_MESSAGE));
+        refuse(shared, tasks, reply, id, refusal(ulo_transport::SHUTDOWN_MESSAGE), ack);
         return;
     };
     exec.seed(incoming.headers.clone());
@@ -814,14 +808,20 @@ pub(crate) fn on_chain<E: Error + 'static>(err: &BoxError) -> bool {
     false
 }
 
-/// A refusal written without an execution, over the in-flight limit or once the drain began,
-/// sent from a task of its own and counted in [`Settling::refusals`] until it is sent or dropped.
-fn refuse(shared: &Arc<Shared>, tasks: &mut TaskSet, reply: ReplyPath, id: u64, error: ErrorBody) {
+/// A refusal written without an execution, for a `deadline-ms` unreadable or spent, over the
+/// in-flight limit or once the drain began, sent from a task of its own and counted in
+/// [`Settling::refusals`] until it is sent or dropped. Its delivery is acknowledged once the
+/// refusal is sent: the caller has its answer, and a broker redelivering the request would run a
+/// call whose caller was told it was refused. A refusal whose send fails, or that is dropped
+/// before it is sent, leaves the delivery unsettled for the broker to hand on, its caller having
+/// been told nothing.
+fn refuse(shared: &Arc<Shared>, tasks: &mut TaskSet, reply: ReplyPath, id: u64, error: ErrorBody, ack: Ack) {
     shared.settling.modify(|settling| settling.refusals += 1);
     let pending = Refusing(Arc::clone(shared));
     tasks.spawn(shared.turns.track(async move {
-        if let Err(err) = reply.send(Frame::Err { id, error }).await {
-            tracing::debug!(error = %err, "a refusal could not be sent");
+        match reply.send(Frame::Err { id, error }).await {
+            Ok(()) => ack.ack(),
+            Err(err) => tracing::debug!(error = %err, "a refusal could not be sent; its delivery is left unsettled"),
         }
         drop(pending);
     }));

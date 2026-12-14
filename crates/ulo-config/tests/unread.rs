@@ -92,3 +92,26 @@ async fn deny_unread_accepts_a_configuration_every_key_of_which_is_read() {
     let connected = connect(config, true).await.unwrap_or_else(|error| panic!("a configuration with no stray key was refused: {error}"));
     tokio::time::timeout(PATIENCE, connected.close(ulo::Signal::new("test"))).await.expect("the close finished").expect("the app closes");
 }
+
+/// `deny_unread` over an `Env::process()` with no prefix is refused at `wire()` with the way out:
+/// every process has variables no section reads, so the start would fail at `connect` whatever the
+/// application wrote. The same module over a prefixed `Env::process()`, and over an unprefixed
+/// `Env` with no process behind it, wires. Planted break: the refusal left out of
+/// `ConfigModule::register`.
+#[tokio::test(flavor = "current_thread")]
+async fn deny_unread_over_an_unprefixed_process_environment_is_refused_at_wire() {
+    let wire = |config: Config, deny: bool| App::builder(Root { config, deny }).runtime(ulo_runtime_tokio::Tokio::current()).wire();
+    let unprefixed = || Config::builder().source(Env::process()).source(Values::new().set("used", 1)).load();
+
+    let Err(StartupError::Wiring(errors)) = wire(unprefixed(), true) else { panic!("the combination wired") };
+    let text = errors.to_string();
+    assert!(text.contains("give `Env::process()` a prefix to combine it with `deny_unread`"), "{text}");
+    let empty = Config::builder().source(Env::process().prefix("")).source(Values::new().set("used", 1)).load();
+    assert!(wire(empty, true).is_err(), "an empty prefix reads every variable, as no prefix does");
+
+    assert!(wire(unprefixed(), false).is_ok(), "without `deny_unread` the process environment is only warned about");
+    let prefixed = Config::builder().source(Env::process().prefix("ULO_CONFIG_TEST_")).source(Values::new().set("used", 1)).load();
+    assert!(wire(prefixed, true).is_ok(), "a prefix leaves the process's other variables out");
+    let map = Config::builder().source(Env::from_map([("A", "1")])).source(Values::new().set("used", 1)).load();
+    assert!(wire(map, true).is_ok(), "a map with no prefix has no process behind it");
+}

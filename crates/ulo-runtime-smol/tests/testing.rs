@@ -66,7 +66,7 @@ fn start_serves_on_the_smol_runtime_running_the_test() {
         assert_eq!(served.addr(), "127.0.0.1:4242".parse().unwrap());
         let shutdown = served.close().await.expect("close is clean");
         assert_eq!(shutdown.signal.name(), "test");
-    });
+    }).expect("the OS starts the workers");
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn start_keeps_a_clock_set_before_it() {
         let served = start(TestApp::of(AppModule).timer(clock.clone()), Beacon).await.expect("starts");
         assert!(sleeps_on(&served, &clock), "the app times on the scripted clock, not smol's");
         served.close().await.expect("close is clean");
-    });
+    }).expect("the OS starts the workers");
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn start_on_keeps_a_clock_set_after_the_runtime() {
         let served = TestServer::start_on(app, Beacon).await.expect("starts");
         assert!(sleeps_on(&served, &clock), "the app times on the scripted clock");
         served.close().await.expect("close is clean");
-    });
+    }).expect("the OS starts the workers");
 }
 
 #[test]
@@ -119,5 +119,5 @@ fn start_takes_an_app_whose_last_call_is_an_override() {
         let served = start(app, Beacon).await.expect("starts");
         assert_eq!(served.handle().get::<Greeting>().await.expect("bound").0, "test");
         served.close().await.expect("close is clean");
-    });
+    }).expect("the OS starts the workers");
 }
