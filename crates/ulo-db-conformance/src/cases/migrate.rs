@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use futures_util::future::join;
 use ulo::{App, Connected, StartupError};
 use ulo_db::MigrationFailed;
 
-use crate::cases::{Root, builder, carried, closed, connected, store, wired};
-use crate::{Host, MigrationProbe, report};
+use crate::cases::{PATIENT, Root, builder, carried, closed, connected, eventually, store, wired};
+use crate::{Harness, Host, MigrationProbe, report};
 
 /// Whether `scenario` runs: on a host declared without `migrations` it is skipped, writing the
 /// declared reason.
@@ -103,6 +105,56 @@ pub async fn once_across_replicas<H: Host>() {
     assert_eq!(applied, 1, "the version table holds {applied} rows after two replicas raced on one server");
     closed(first, "replica 1").await;
     closed(second, "replica 2").await;
+}
+
+/// How long [`on_one_thread`] waits for its app before reading the start as deadlocked. The app's
+/// connect and its wait for the migration lock are each bounded by [`PATIENT`], so a start the store
+/// refuses on a running runtime reports that refusal inside this wait, and one more [`PATIENT`] is
+/// left for the migration, the probe's read and the close.
+const HANG: Duration = PATIENT.saturating_mul(3);
+
+/// Migrations complete on a one-thread runtime. Planted break: a migrator that blocks the thread
+/// polling the start until the database answers (Diesel's migrations run on the polling thread
+/// instead of the runtime's blocking pool).
+///
+/// The app wires, connects with the host's migrations and closes inside
+/// [`Harness::block_on_one_thread`], on a thread of its own, while the scenario waits for that
+/// thread on its own runtime. A migrator that parks the thread polling the start until a query
+/// answers deadlocks there: a server's answer needs the runtime's worker to drive the
+/// connection's I/O, and the one worker is the parked thread. A parked runtime fires none of the
+/// store's bounds, so the scenario's wait, 60 s, is the one that ends it, and an app still on
+/// its runtime ends well inside it. The version table, read through the probe before the app
+/// closes, holds one row. A thread left deadlocked stays parked until the test process exits.
+pub async fn on_one_thread<H: Host>() {
+    let host = H::start().await;
+    if !runs_migrations(&host, "migrations_complete_on_one_thread") {
+        return;
+    }
+    let probe = MigrationProbe::new();
+    let root = Root::new().import(host.migrating(store::<H>(host.options()).connect_within(PATIENT), probe.clone()));
+    let one_thread = std::thread::spawn(move || {
+        <H::Harness as Harness>::block_on_one_thread(async move {
+            let app = match wired(builder::<H>(root), "an app with `.migrate(..)` on one thread").connect().await {
+                Ok(app) => app,
+                Err(error) => panic!(
+                    "an app with `.migrate(..)` did not connect on a one-thread runtime{}: {}",
+                    migration_failure(&error),
+                    report(&error)
+                ),
+            };
+            read_through(&probe);
+            let applied = probe.applied().await;
+            closed(app, "the app with `.migrate(..)` on one thread").await;
+            applied
+        })
+    });
+    if !eventually::<H>(HANG, || one_thread.is_finished()).await {
+        panic!(
+            "an app with `.migrate(..)` did not connect and close within {HANG:?} on a one-thread runtime: its migrations block the thread polling the start, which the database's answer needs"
+        );
+    }
+    let applied = one_thread.join().unwrap_or_else(|panicked| std::panic::resume_unwind(panicked));
+    assert_eq!(applied, 1, "the version table holds {applied} rows after the migrations ran on a one-thread runtime");
 }
 
 /// Fails the scenario when no migration handed the probe a reader once the app connected: the
