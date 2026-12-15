@@ -45,6 +45,8 @@ const BODY: &str = "body";
 /// in its place in the table. `Option<Json<T>>` is `None` for an empty body and fails as `Json<T>`
 /// for the rest. [`Valid<Json<T>>`](crate::Valid) adds 422 `Invalid` when `T`'s rules fail.
 ///
+/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
+///
 /// The handler runs after the body has ended; a client that sends its body only after reading the
 /// response head cannot use this extractor.
 ///
@@ -150,6 +152,8 @@ impl<T: Validate> Validate for Json<T> {
 /// unset. Every byte sequence decodes as a form, so what fails after the read is the fit to `T`,
 /// named by field. `Option<Form<T>>` is `None` for an empty body, as the first row decides it,
 /// and fails as `Form<T>` for the rest.
+///
+/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
 ///
 /// The handler runs after the body has ended; a client that sends its body only after reading the
 /// response head cannot use this extractor.
@@ -344,7 +348,7 @@ impl FromCall<Http> for BodyStream {
 /// the first `next_field`, as it does for a bare `Multipart`. The wait runs under the bounds that
 /// already hold any read of the body, the route's [`Timeout`](crate::Timeout), the end of the
 /// drain and the caller going away, and sets no timer of its own; a handler serving a client that
-/// sends its body only after reading the response head takes a bare `Multipart`.
+/// sends its body only after reading the response head takes a bare `Multipart`. Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
 pub struct Multipart {
     pub(crate) inner: multer::Multipart<'static>,
 }
