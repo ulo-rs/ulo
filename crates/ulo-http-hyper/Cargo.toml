@@ -45,6 +45,8 @@ async-net.workspace = true
 futures.workspace = true
 futures-rustls.workspace = true
 futures-util.workspace = true
+# The HTTP/2 client `tests/optional_body.rs` sends HEADERS, DATA and trailers with, frame by frame.
+h2.workspace = true
 # The problem document `tests/drain_abandoned.rs` reads off the wire.
 serde_json.workspace = true
 # `tests/listeners.rs` hands a child process its socket as descriptor 3.

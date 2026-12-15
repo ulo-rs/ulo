@@ -46,10 +46,14 @@ pub trait Validate {
 
 /// `P`, extracted, then validated: violations fail the call as [`ExtractError::Invalid`], which
 /// classifies as `Unprocessable`. Forwards `P`'s `CONSUMES_BODY`, dependencies and notes, as
-/// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is, and `P`'s
-/// [`absent`](FromCall::absent), so `Option<Valid<P>>` is `None` where `Option<P>` is. A value `P`
-/// reads and reports absent is still validated first, and a violation fails `Option<Valid<P>>`
-/// with `Invalid` rather than reading `None`.
+/// `Option<P>` does, so `Valid<Path<T>>` is checked against its route as `Path<T>` is.
+///
+/// Its [`from_call_optional`](FromCall::from_call_optional) calls `P`'s and validates only a
+/// `Some`, so `Option<Valid<P>>` is `None` exactly where `Option<P>` is, whatever `P`'s rules say
+/// of the value `P` reads as absent. Bare, `Valid<P>` validates whatever `P` reads, the value it
+/// reads for absent input included: over an extractor that reads an empty body as zero bytes, a
+/// rule refusing zero bytes fails bare `Valid<P>` with `Invalid` and leaves `Option<Valid<P>>`
+/// `None`.
 ///
 /// `Invalid`'s `param` is `P`'s type name without its path or generic arguments, `"Json"` for
 /// `Valid<Json<NewUser>>`; each violation names the field that failed. A handler names it as a
@@ -83,26 +87,33 @@ impl<T: Transport, P: FromCall<T> + Validate> FromCall<T> for Valid<P> {
         P::notes(notes);
     }
 
-    fn absent(&self) -> bool {
-        self.0.absent()
-    }
-
     // `+ Send` in the signature rather than an `async fn`, for the reason `Param::extract` gives
     // (transports DESIGN decision 107): an `async fn` declares no `Send`, so a caller naming
     // `Valid<Json<Name<'static>>>` reads through to `P::from_call`'s future with its lifetimes
     // generic and fails with "implementation of `Deserialize` is not general enough".
     #[allow(clippy::manual_async_fn)]
     fn from_call(cx: &T::Cx) -> impl Future<Output = Result<Self, ExtractError>> + Send {
+        async move { validated(P::from_call(cx).await?) }
+    }
+
+    // `+ Send` in the signature for the same reason: an extractor built on `Valid<P>` awaits this
+    // future from its own `from_call_optional`, as `ulo-http`'s `tests/wrapper_futures.rs` does.
+    #[allow(clippy::manual_async_fn)]
+    fn from_call_optional(cx: &T::Cx) -> impl Future<Output = Result<Option<Self>, ExtractError>> + Send {
         async move {
-            let value = match P::from_call(cx).await {
-                Ok(value) => value,
-                Err(err) => return Err(err),
-            };
-            match value.validate() {
-                Ok(()) => Ok(Valid(value)),
-                Err(violations) => Err(ExtractError::Invalid { param: outer_name(type_name::<P>()), violations }),
+            match P::from_call_optional(cx).await? {
+                Some(value) => validated(value).map(Some),
+                None => Ok(None),
             }
         }
+    }
+}
+
+/// `value` as a `Valid`, or `Invalid` naming `P` and every rule it fails.
+fn validated<P: Validate>(value: P) -> Result<Valid<P>, ExtractError> {
+    match value.validate() {
+        Ok(()) => Ok(Valid(value)),
+        Err(violations) => Err(ExtractError::Invalid { param: outer_name(type_name::<P>()), violations }),
     }
 }
 
