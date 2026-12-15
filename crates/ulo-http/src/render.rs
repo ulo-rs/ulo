@@ -207,8 +207,9 @@ fn rendered(error: &CallError, config: &HttpConfig) -> Response {
 }
 
 /// A multipart read error a handler returned, as the `ExtractError` it is: the one the body's read
-/// ended with, `TooLarge` when the body passed the route's limit and `Cancelled` when the caller
-/// went away mid-body, and `Malformed` (400) for any other `multer` error, a broken boundary or a
+/// ended with, `TooLarge` when the body passed the route's limit, `Cancelled` when the caller
+/// went away mid-body and `Malformed` saying the body ended before the first boundary when it was
+/// empty, and `Malformed` (400) for any other `multer` error, a broken boundary or a
 /// cut-off part header among them. Multer wraps a stream's error as the source of its own
 /// `StreamReadFailed`, which a handler propagating it with `?` returns. An error that is not
 /// multer's is returned as it came. Applied to every error a handler returns, so the error

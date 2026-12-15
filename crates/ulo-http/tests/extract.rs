@@ -9,6 +9,7 @@ mod o1_support;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::StreamExt;
 use http::{Method, StatusCode};
@@ -85,6 +86,9 @@ impl Validate for Upload {
         if (1..=4).contains(&self.0.len()) { Ok(()) } else { Err(vec![FieldViolation::new("body", "1 to 4 bytes")]) }
     }
 }
+
+/// The calls that reached `/upload-counted`'s handler, on either app.
+static UPLOADS_RUN: AtomicUsize = AtomicUsize::new(0);
 
 /// A type no module binds, read only by a parameter compiled out.
 #[expect(dead_code, reason = "named only by a parameter its `cfg` compiles out")]
@@ -270,6 +274,31 @@ impl Inputs {
     #[ulo_http::post("/optional/upload")]
     fn optional_upload(&self, parts: Option<Multipart>) -> &'static str {
         if parts.is_some() { "some" } else { "none" }
+    }
+
+    /// Answers `none`, or `some|` and the parts' text joined by `;`, or the read error that ended
+    /// the parts.
+    #[ulo_http::post("/optional/upload-read")]
+    async fn optional_upload_read(&self, parts: Option<Multipart>) -> String {
+        let Some(mut parts) = parts else { return "none".to_owned() };
+        let mut seen = Vec::new();
+        loop {
+            match parts.next_field().await {
+                Ok(Some(field)) => match field.text().await {
+                    Ok(text) => seen.push(text),
+                    Err(error) => return format!("some|{error}"),
+                },
+                Ok(None) => return format!("some|{}", seen.join(";")),
+                Err(error) => return format!("some|{error}"),
+            }
+        }
+    }
+
+    /// Counts the calls that reach it and reads none of the body.
+    #[ulo_http::post("/upload-counted")]
+    fn upload_counted(&self, _parts: Multipart) -> &'static str {
+        UPLOADS_RUN.fetch_add(1, Ordering::SeqCst);
+        "ran"
     }
 
     #[ulo_http::get("/host")]
@@ -565,11 +594,62 @@ async fn a_multipart_body_that_outgrows_the_limit_mid_stream_fails_the_read_with
     apps.stop().await;
 }
 
+/// A bare `Multipart` reads none of the body during extraction, so an empty body, however it is
+/// framed, reaches the handler and fails its first `next_field`: returned with `?`, 400 `Malformed`
+/// naming `body`, its detail saying the body ended before the first boundary.
+///
+/// Planted breaks: `Multipart::from_call` deciding an empty body first, as `Option<Multipart>`
+/// does, which answers `Missing`; and the parts read without the item for an empty body, which
+/// leaves multer's `incomplete multipart stream` as the detail.
 #[tokio::test]
-async fn an_empty_multipart_body_is_missing() {
+async fn an_empty_body_reaches_a_bare_multipart_handler_and_fails_its_first_next_field_malformed() {
     let apps = Apps::start().await;
+    let multipart = |call: Call| call.header("content-type", "multipart/form-data; boundary=XB");
+    let path = "/upload-through";
+    type Framed = (&'static str, Box<dyn Fn() -> Call>);
+    let empties: [Framed; 4] = [
+        ("no body", Box::new(move || multipart(Call::new(Method::POST, path)))),
+        ("`Content-Length: 0`", Box::new(move || multipart(Call::new(Method::POST, path).header("content-length", "0")))),
+        ("no frames", Box::new(move || multipart(no_frames(path)()))),
+        ("one empty frame", Box::new(move || multipart(one_empty_frame(path)()))),
+    ];
+    let reason = apps.plain.app().redact(BoxError::from("the body ended before the first boundary, with no bytes"));
+    let expected = ExtractError::malformed("body", reason).to_string();
 
-    apps.fails(|| Call::new(Method::POST, "/upload").header("content-type", "multipart/form-data; boundary=XB"), BAD, "Missing|body").await;
+    for (framing, call) in empties {
+        let reply = apps.fails(&call, BAD, "Malformed|body").await;
+        assert_eq!(reply.json()["detail"].as_str(), Some(expected.as_str()), "{framing}");
+    }
+    apps.stop().await;
+}
+
+/// A refusal the request head decides is made at extraction and the handler never runs, an empty
+/// body included: a `Content-Type` that is not `multipart/form-data`, none, one without a
+/// `boundary`, and a declared length over the limit.
+///
+/// Planted break: `Multipart::from_call` reading no boundary from the head and leaving the parts
+/// to fail on the body, which runs the handler.
+#[tokio::test]
+async fn a_multipart_refusal_the_head_decides_is_made_before_the_handler_runs() {
+    let apps = Apps::start().await;
+    let counted = || Call::new(Method::POST, "/upload-counted");
+    let unsupported = "UnsupportedMediaType|body|multipart/form-data";
+
+    apps.fails(|| counted().header("content-type", "text/plain").body(UPLOAD), StatusCode::UNSUPPORTED_MEDIA_TYPE, unsupported).await;
+    apps.fails(|| counted().body(UPLOAD), StatusCode::UNSUPPORTED_MEDIA_TYPE, unsupported).await;
+    apps.fails(|| counted().header("content-type", "multipart/form-data").body(UPLOAD), StatusCode::UNSUPPORTED_MEDIA_TYPE, unsupported).await;
+    apps.fails(|| counted().header("content-type", "text/plain"), StatusCode::UNSUPPORTED_MEDIA_TYPE, unsupported).await;
+    apps.fails(|| counted().chunks(Vec::<&str>::new()), StatusCode::UNSUPPORTED_MEDIA_TYPE, unsupported).await;
+    apps.fails(
+        || counted().header("content-type", "multipart/form-data; boundary=XB").header("content-length", "4194304").body(UPLOAD),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "TooLarge|body|2097152",
+    )
+    .await;
+    assert_eq!(UPLOADS_RUN.load(Ordering::SeqCst), 0, "no refused call reached the handler");
+
+    apps.succeeds(|| counted().header("content-type", "multipart/form-data; boundary=XB").body(UPLOAD), "ran").await;
+    assert_eq!(UPLOADS_RUN.load(Ordering::SeqCst), 2, "a call that reaches the handler is counted, once on each app");
     apps.stop().await;
 }
 
@@ -779,13 +859,14 @@ fn one_empty_frame(path: &'static str) -> impl Fn() -> Call {
 }
 
 /// For a body extractor, absent is an empty body, decided before the media type: `Option<E>` is
-/// `None` for one whatever its `Content-Type`, a body of unknown length included. `Bytes` and
-/// `BodyStream` answer it through `from_call_optional`, and `Valid` calls `Upload`'s, which calls
-/// `Bytes`'s, so `Option<Valid<Upload>>` is `None` where `Option<Bytes>` is although `Upload`'s
-/// rule refuses an empty body.
+/// `None` for one whatever its `Content-Type`, a body of unknown length included. `Bytes`,
+/// `BodyStream` and `Multipart` answer it through `from_call_optional`, and `Valid` calls
+/// `Upload`'s, which calls `Bytes`'s, so `Option<Valid<Upload>>` is `None` where `Option<Bytes>` is
+/// although `Upload`'s rule refuses an empty body.
 ///
-/// Planted breaks: `Bytes`, `BodyStream` or `Valid` keeping the default `from_call_optional`,
-/// which reads an empty body as `Some` (`Bytes`, `BodyStream`) or validates it (`Valid`, 422).
+/// Planted breaks: `Bytes`, `BodyStream`, `Multipart` or `Valid` keeping the default
+/// `from_call_optional`, which reads an empty body as `Some` (`Bytes`, `BodyStream`), refuses its
+/// media type (`Multipart`, 415) or validates it (`Valid`, 422).
 #[tokio::test]
 async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_media_type_check() {
     let apps = Apps::start().await;
@@ -838,6 +919,26 @@ async fn an_option_of_bytes_or_a_body_stream_is_some_for_a_body_with_bytes() {
     apps.stop().await;
 }
 
+/// `Option<Multipart>` is `Some` for a body with bytes, and its parts are read from the first byte
+/// on, the frame read to find that byte included. A body with bytes that is not multipart is
+/// `Some` as well, and fails at `next_field`.
+///
+/// Planted breaks: the frame read to find the first byte dropped rather than handed on, which
+/// loses the first part's boundary; and `Option<Multipart>` answering `None` for a body whose first
+/// bytes are not its boundary.
+#[tokio::test]
+async fn an_option_of_multipart_is_some_for_a_body_with_bytes_its_first_part_intact() {
+    let apps = Apps::start().await;
+    let read = || Call::new(Method::POST, "/optional/upload-read").header("content-type", "multipart/form-data; boundary=XB");
+    let (first, rest) = UPLOAD.split_at(40);
+
+    apps.succeeds(|| read().body(UPLOAD), "some|Hello;contents").await;
+    apps.succeeds(move || read().chunks(["", first, "", rest]), "some|Hello;contents").await;
+    apps.succeeds(|| read().body("not multipart"), "some|incomplete multipart stream").await;
+    apps.succeeds(|| read().chunks(["", "--ZZ\r\nx\r\n"]), "some|incomplete multipart stream").await;
+    apps.stop().await;
+}
+
 /// `Valid` validates what `Option` reads as `Some` and only that: under `Option`, a body with
 /// bytes that fails `Upload`'s rule answers 422; bare, the empty body `Bytes` reads is a value and
 /// fails the rule, 422, where `Option<Valid<Upload>>` is `None` for it.
@@ -860,14 +961,14 @@ async fn valid_validates_a_present_value_under_option_and_the_value_bytes_reads_
     apps.stop().await;
 }
 
-/// A bare body extractor that parses its body fails an empty body `Missing` before it reads the
-/// media type, so a body of unknown length that turns out empty answers as one of
-/// `Content-Length: 0` does.
+/// A bare `Json` or `Form` reads the whole body before its handler runs and fails an empty body
+/// `Missing` before it reads the media type, so a body of unknown length that turns out empty
+/// answers as one of `Content-Length: 0` does.
 #[tokio::test]
-async fn a_bare_body_extractor_fails_an_empty_body_missing_before_the_media_type() {
+async fn a_bare_json_or_form_fails_an_empty_body_missing_before_the_media_type() {
     let apps = Apps::start().await;
 
-    for path in ["/json", "/form", "/upload"] {
+    for path in ["/json", "/form"] {
         apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain"), BAD, "Missing|body").await;
         apps.fails(move || Call::new(Method::POST, path).header("content-type", "text/plain").chunks(Vec::<&str>::new()), BAD, "Missing|body").await;
         apps.fails(move || Call::new(Method::POST, path).chunks([""]), BAD, "Missing|body").await;

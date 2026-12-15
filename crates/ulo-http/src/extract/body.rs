@@ -45,6 +45,9 @@ const BODY: &str = "body";
 /// in its place in the table. `Option<Json<T>>` is `None` for an empty body and fails as `Json<T>`
 /// for the rest. [`Valid<Json<T>>`](crate::Valid) adds 422 `Invalid` when `T`'s rules fail.
 ///
+/// The handler runs after the body has ended; a client that sends its body only after reading the
+/// response head cannot use this extractor.
+///
 /// JSON that does not fit `T` is a field missing or of the wrong type (RFC 9110 §15.5.21), and
 /// so is JSON the decoder refuses for what it holds whatever category serde_json files it under:
 /// a number past `f64`, a lone surrogate escape, nesting past 128. A failure's message is
@@ -147,6 +150,9 @@ impl<T: Validate> Validate for Json<T> {
 /// unset. Every byte sequence decodes as a form, so what fails after the read is the fit to `T`,
 /// named by field. `Option<Form<T>>` is `None` for an empty body, as the first row decides it,
 /// and fails as `Form<T>` for the rest.
+///
+/// The handler runs after the body has ended; a client that sends its body only after reading the
+/// response head cannot use this extractor.
 ///
 /// A name written more than once fills a `Vec` field with every value, in the order written; into
 /// a field that is not a sequence it is `Mismatched` naming the field, as [`Query`](crate::Query)
@@ -306,24 +312,39 @@ impl FromCall<Http> for BodyStream {
 /// most one body-consuming parameter, a second failing to compile, and the extractor runs where
 /// its parameter sits in the signature, after every guard.
 ///
-/// Extraction checks run in this order, the first that fails answering:
+/// Extraction reads the request head and none of the body. Its checks run in this order, the
+/// first that fails answering:
 ///
 /// | Condition | Error | Status |
 /// | --- | --- | --- |
 /// | a guard or interceptor took the body with [`HttpCx::take_body`] | `BodyTaken` | 500 |
-/// | the body is empty: none, `Content-Length: 0`, or a streamed body ending before its first byte, whatever the `Content-Type` | `Missing` | 400 |
 /// | not `multipart/form-data` with a `boundary` parameter | `UnsupportedMediaType` | 415 |
 /// | `Content-Length` over the route's limit | `TooLarge` | 413 |
 ///
 /// The limit is the route's [`MaxBody`](crate::MaxBody), else the server's `max_body`, 2 MiB
-/// unset. `Option<Multipart>` is `None` for an empty body. Extraction reads a streamed body up to
-/// its first byte to decide whether it is empty, and the parts are read from that byte on; a read
-/// failing there fails extraction after the rows above, `TooLarge` (413), `Cancelled` (499) or
-/// `Malformed` (400). A body that turns out longer than the limit while its parts are read fails
-/// that `next_field` call, or the read of the part under way, with a
-/// [`multipart::Error`](crate::multipart::Error); a handler that returns it unclaimed answers 413
-/// as well, and 499 for a caller that went away. Any other `multer::Error` a handler returns, such
-/// as a body that breaks the boundary, is `Malformed` (400) naming `body`.
+/// unset. The handler runs before the first byte of the body arrives, so a client that sends its
+/// body only after reading the response head is answered. What depends on the body is found by
+/// `next_field`, the first call included. An empty body, none, `Content-Length: 0` or a streamed
+/// body ending before its first byte, fails the first `next_field` with a
+/// [`multipart::Error`](crate::multipart::Error) whose source, an `ExtractError::Malformed` naming
+/// `body`, says the body ended before the first boundary; a handler that returns it unclaimed
+/// answers 400 with that reason. A body that turns out longer than the limit while its parts are
+/// read fails that `next_field` call, or the read of the part under way, and a handler that
+/// returns the error unclaimed answers 413, as a declared length over the limit does, and 499 for
+/// a caller that went away. Any other `multer::Error` a handler returns, such as a body that
+/// breaks the boundary, is `Malformed` (400) naming `body`.
+///
+/// Absent, for [`FromCall::from_call_optional`], is an empty body. `Option<Multipart>` tells an
+/// empty body from one with bytes by reading a body of unknown length up to its first byte, before
+/// the checks above: it is `None` when the body ends first, whatever its `Content-Type`, and
+/// otherwise `Some`, its parts read from that byte on, once the checks above pass. A body with
+/// bytes that is not valid multipart is `Some` and fails at `next_field`. A read failing on the
+/// first byte of a body of unknown length fails `Option<Multipart>` after the checks above,
+/// `TooLarge` (413), `Cancelled` (499) or `Malformed` (400); on a body of declared length it fails
+/// the first `next_field`, as it does for a bare `Multipart`. The wait runs under the bounds that
+/// already hold any read of the body, the route's [`Timeout`](crate::Timeout), the end of the
+/// drain and the caller going away, and sets no timer of its own; a handler serving a client that
+/// sends its body only after reading the response head takes a bare `Multipart`.
 pub struct Multipart {
     pub(crate) inner: multer::Multipart<'static>,
 }
@@ -333,23 +354,92 @@ impl Multipart {
     pub async fn next_field(&mut self) -> Result<Option<multer::Field<'static>>, multer::Error> {
         self.inner.next_field().await
     }
+
+    fn over(cx: &HttpCx, body: HttpBody, limit: u64, boundary: String) -> Self {
+        let parts = Parts { stream: BodyStream { body, limit, read: 0, app: cx.app().clone() }, read: PartsRead::Empty };
+        Multipart { inner: multer::Multipart::new(parts, boundary) }
+    }
 }
 
 impl FromCall<Http> for Multipart {
     const CONSUMES_BODY: bool = true;
 
     async fn from_call(cx: &HttpCx) -> Result<Self, ExtractError> {
-        let present = take_present::<Self>(cx).await?;
-        let boundary = cx
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| multer::parse_boundary(value).ok())
-            .ok_or(ExtractError::unsupported_media_type(BODY, "multipart/form-data"))?;
+        let body = take::<Self>(cx)?;
+        let boundary = boundary(cx)?;
         let limit = max_body(cx);
         refuse_declared_excess(cx, limit)?;
-        let body = present.body()?;
-        Ok(Multipart { inner: multer::Multipart::new(BodyStream { body, limit, read: 0, app: cx.app().clone() }, boundary) })
+        Ok(Multipart::over(cx, body, limit, boundary))
+    }
+
+    async fn from_call_optional(cx: &HttpCx) -> Result<Option<Self>, ExtractError> {
+        let present = match take_present::<Self>(cx).await {
+            Ok(present) => present,
+            Err(ExtractError::Missing { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let boundary = boundary(cx)?;
+        let limit = max_body(cx);
+        refuse_declared_excess(cx, limit)?;
+        Ok(Some(Multipart::over(cx, present.body()?, limit, boundary)))
+    }
+}
+
+/// The `boundary` parameter of a `multipart/form-data` `Content-Type`.
+fn boundary(cx: &HttpCx) -> Result<String, ExtractError> {
+    cx.headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| multer::parse_boundary(value).ok())
+        .ok_or(ExtractError::unsupported_media_type(BODY, "multipart/form-data"))
+}
+
+/// What a body that ends before its first byte says to `next_field`. multer's own error for it,
+/// `IncompleteStream`, is the one it gives a body with bytes and no boundary as well.
+const EMPTY_MULTIPART: &str = "the body ended before the first boundary, with no bytes";
+
+/// The body a [`Multipart`] parses: [`BodyStream`]'s chunks, and one `Malformed` item in place of
+/// the end when the body ends with no chunk holding a byte and no failed read.
+struct Parts {
+    stream: BodyStream,
+    read: PartsRead,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartsRead {
+    /// No chunk holding a byte and no failure yet.
+    Empty,
+    /// A chunk holding a byte, or a failure, has been read.
+    Begun,
+    /// The body has ended, and is not polled again.
+    Ended,
+}
+
+impl Stream for Parts {
+    type Item = Result<Bytes, BoxError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.read == PartsRead::Ended {
+            return Poll::Ready(None);
+        }
+        let item = ready!(Pin::new(&mut this.stream).poll_next(cx));
+        let was = this.read;
+        match item {
+            Some(Ok(chunk)) if chunk.is_empty() => Poll::Ready(Some(Ok(chunk))),
+            Some(item) => {
+                this.read = PartsRead::Begun;
+                Poll::Ready(Some(item))
+            }
+            None => {
+                this.read = PartsRead::Ended;
+                if was == PartsRead::Empty {
+                    let reason = this.stream.app.redact(BoxError::from(EMPTY_MULTIPART));
+                    return Poll::Ready(Some(Err(Box::new(ExtractError::malformed(BODY, reason)))));
+                }
+                Poll::Ready(None)
+            }
+        }
     }
 }
 
