@@ -176,7 +176,9 @@ macro_rules! startup_failed {
 /// `smol`). A runtime neither covers implements this trait itself. The stamped tests call
 /// [`block_on`](Self::block_on) or [`block_on_one_thread`](Self::block_on_one_thread) once per
 /// scenario from the test's thread, and the scenario calls [`runtime`](Self::runtime) from inside
-/// the future either one runs.
+/// the future either one runs. A scenario run through `block_on` may also call
+/// `block_on_one_thread` on a thread it spawns, for an app whose start can deadlock a one-thread
+/// runtime: the scenario's own runtime keeps the server and the scenario's wait running.
 pub trait Harness: Send + Sync + 'static {
     /// The app's runtime: every server and client a scenario starts runs on it, and the scenario's
     /// own sleeps, timeouts and tasks go through it.

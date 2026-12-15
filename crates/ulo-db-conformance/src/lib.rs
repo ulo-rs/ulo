@@ -19,7 +19,7 @@
 //! | --- | --- |
 //! | `a_connecting_create_is_retried_and_stops_on_permanent` | a host whose options make `Store::create_connects` true |
 //! | `lazy_readiness_waits_for_the_first_ping` | a host whose options make `Store::create_connects` false and whose module takes `.lazy()` |
-//! | `migrations_run_only_on_request`, `migrations_run_once_across_replicas` | a store offering `.migrate(..)` |
+//! | `migrations_run_only_on_request`, `migrations_run_once_across_replicas`, `migrations_complete_on_one_thread` | a store offering `.migrate(..)` |
 //! | every other | every store |
 //!
 //! A scenario asserts kinds, reasons and the bounds it waits within. It reads a message's text in
@@ -155,13 +155,13 @@ impl Capabilities {
         self.lazy_start
     }
 
-    /// The store offers `.migrate(..)`, and the two migration scenarios run.
+    /// The store offers `.migrate(..)`, and the three migration scenarios run.
     pub const fn migrations(&self) -> bool {
         self.migrations.is_none()
     }
 
     /// Declares `.migrate(..)` absent, with the reason a skip prints: the declaration of a store
-    /// with no migrator. Both migration scenarios skip.
+    /// with no migrator. The three migration scenarios skip.
     pub const fn without_migrations(self, reason: &'static str) -> Self {
         Capabilities { migrations: Some(reason), ..self }
     }
@@ -393,8 +393,10 @@ pub trait Host: Sized + Send + Sync + 'static {
 /// | `two_keyed_instances_stay_separate` | [`keyed::two_instances`](crate::cases::keyed::two_instances) |
 /// | `migrations_run_only_on_request` | [`migrate::only_on_request`](crate::cases::migrate::only_on_request) |
 /// | `migrations_run_once_across_replicas` | [`migrate::once_across_replicas`](crate::cases::migrate::once_across_replicas) |
+/// | `migrations_complete_on_one_thread` | [`migrate::on_one_thread`](crate::cases::migrate::on_one_thread), its app on one thread |
 ///
-/// "On one thread" marks the scenario run through [`Harness::block_on_one_thread`].
+/// "On one thread" marks the scenario run through [`Harness::block_on_one_thread`], and "its app on
+/// one thread" the scenario that runs its app through it on a thread of its own.
 ///
 /// A scenario that cannot apply to a store for a reason no [`Capabilities`] entry names is
 /// declared with its reason, and stamped `#[ignore = "<reason>"]`, so the report prints the reason
@@ -498,6 +500,7 @@ macro_rules! conformance_suite {
             two_keyed_instances_stay_separate => keyed::two_instances,
             migrations_run_only_on_request => migrate::only_on_request,
             migrations_run_once_across_replicas => migrate::once_across_replicas,
+            migrations_complete_on_one_thread => migrate::on_one_thread,
         );
     };
     (@cases $host:ty; $($name:ident => $module:ident :: $case:ident $([$runner:ident])?),* $(,)?) => {

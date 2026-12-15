@@ -17,7 +17,7 @@ pub mod health;
 pub mod keyed;
 /// Scenarios: a lazy start.
 pub mod lazy;
-/// Scenarios: migrations, on request and across replicas.
+/// Scenarios: migrations, on request, across replicas and on one thread.
 pub mod migrate;
 /// Scenarios: a runtime no store supports.
 pub mod runtime;

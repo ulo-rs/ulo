@@ -2,14 +2,15 @@
 
 The conformance suite every `ulo-db` store runs. A store is a database driver behind `ulo-db`'s
 `Store` trait: `ulo-db-sqlx`, `ulo-db-diesel`, `ulo-db-seaorm`, `ulo-db-redis`, `ulo-db-mongodb`,
-or one written outside the `ulo` repository. One macro stamps the suite's 13 scenarios as `#[test]`s
+or one written outside the `ulo` repository. One macro stamps the suite's 14 scenarios as `#[test]`s
 against the store: a malformed URL refused at `wire`, an unreachable database failing at the
 connect bound, bad credentials failing at once without a retry, the loop around a `create` that
 connects, a lazy start, health going down in an outage and recovering, a drain that finishes the
 queries in flight, a closed client refusing queries, a connect that does not stall the thread, an
-unsupported runtime refused, two keyed instances staying apart, and migrations run only on request
-and once across replicas. A store whose `tests/conformance.rs` passes keeps the same promises as
-the stores `ulo` ships, each of which runs the suite in CI.
+unsupported runtime refused, two keyed instances staying apart, and migrations run only on request,
+once across replicas and to completion on a one-thread runtime. A store whose
+`tests/conformance.rs` passes keeps the same promises as the stores `ulo` ships, each of which runs
+the suite in CI.
 
 ## Install
 
@@ -216,7 +217,7 @@ store.
 [`community-db`](https://github.com/ulo-rs/ulo/tree/master/crates/ulo-codegen-tests/fixtures/community-db)
 is a complete store written as a crate outside the workspace would write it, over an in-process
 database with a lock and a version table, against the public API of `ulo-db` alone. It passes all
-13 scenarios but the one above, with its `tests/conformance.rs` run in CI.
+14 scenarios but the one above, with its `tests/conformance.rs` run in CI.
 
 ## Will it work for me
 
@@ -232,8 +233,10 @@ database with a lock and a version table, against the public API of `ulo-db` alo
   store's answer lands within a margin of it and fails on a store that answers early or ignores
   the bound. A slow server raises what a scenario allows through `Host::budget`. An app the
   scenario starts is bounded: one that fails to wire or connect writes the cause to a file and
-  panics. `Host::start`, `cut` and `restore` are the host's own and run unbounded, so one that
-  never returns hangs its scenario.
+  panics. `migrations_complete_on_one_thread` reads an app that has not connected, migrated and
+  closed within 60 s as deadlocked, whatever the budget, and leaves its thread parked until the
+  test process exits. `Host::start`, `cut` and `restore` are the host's own and run unbounded, so
+  one that never returns hangs its scenario.
 - **The budget:** `Budget::new(boot, settle, recovery)` sets it, and this suite reads no `boot`.
   `settle`, 500 ms by default, is how long a health reading is given to turn, or watched not to,
   and how long the querying execution is held into the drain; `recovery`, 10 s, is how long after
