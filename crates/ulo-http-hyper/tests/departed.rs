@@ -128,7 +128,9 @@ fn seen() -> usize {
 /// Planted breaks: `caller_left` answering `false`, which files every cut below as `Malformed`
 /// and `BadRequest`; the multipart mapping reading only `TooLarge` out of the read's error, which
 /// files the multipart cut as `Malformed`; `Option<BodyStream>` dropping a failure met reading its
-/// first byte, which ends the stream with no error; and `Option<P>` reading `Cancelled` as `None`.
+/// first byte, which ends the stream with no error; `Option<P>` reading `Cancelled` as `None`; and
+/// a bare `Multipart` reading a failure before its first byte as an empty body, which files the
+/// chunked multipart cut as `Malformed`.
 #[tokio::test]
 async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_request() {
     let app = App::builder(Root)
@@ -160,6 +162,10 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
             "a multipart body cut short",
             format!("{}{multipart}", head("/multipart", "Content-Type: multipart/form-data; boundary=XB\r\nContent-Length: 400\r\n")),
         ),
+        (
+            "a chunked multipart body cut before its first byte",
+            head("/multipart", "Content-Type: multipart/form-data; boundary=XB\r\nTransfer-Encoding: chunked\r\n"),
+        ),
     ];
     for (case, raw) in cases {
         let before = seen();
@@ -175,6 +181,6 @@ async fn a_caller_leaving_mid_body_is_cancelled_and_a_broken_body_is_a_bad_reque
 
     let kinds: Vec<ErrorKind> = SEEN.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|&(kind, _)| kind).collect();
     let count = |kind| kinds.iter().filter(|&&seen| seen == kind).count();
-    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (7, 3), "the counter's tally: {kinds:?}");
+    assert_eq!((count(ErrorKind::Cancelled), count(ErrorKind::BadRequest)), (8, 3), "the counter's tally: {kinds:?}");
     serving.abort();
 }

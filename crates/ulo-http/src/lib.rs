@@ -55,7 +55,7 @@
 //! | [`Form<T>`] | consumes | 400 empty, 415 media type, 413 over the limit, 422 shape |
 //! | [`Bytes`] | consumes | 413 over the limit; an empty body is empty `Bytes` |
 //! | [`BodyStream`] | consumes | 413 on a declared length over the limit; later errors arrive as items, and an empty body is a stream that ends at once |
-//! | [`Multipart`] | consumes | 400 empty, 415 without `multipart/form-data` and a boundary, 413 |
+//! | [`Multipart`] | consumes | 415 without `multipart/form-data` and a boundary, 413 on a declared length over the limit; later errors arrive from `next_field`, an empty body among them |
 //! | [`Path<T>`] | none | 400 a value that does not parse or is not UTF-8; a shape the route lacks fails at startup |
 //! | [`Query<T>`] | none | 400 missing field or a value that does not parse |
 //! | [`Header<H>`] | none | 400 absent or unparsable |
@@ -67,11 +67,14 @@
 //! extractor the input is absent when the body is empty: no body, `Content-Length: 0`, or a
 //! streamed body that ends before its first byte. Absence is decided first, so an empty body is
 //! `None` whatever its `Content-Type`; a body with bytes then gets the extractor's checks in a fixed
-//! order, the media type before the content. Bare, [`Json<T>`], [`Form<T>`] and [`Multipart`] fail
-//! an empty body with `Missing` (400), and [`Bytes`] and [`BodyStream`] read it as a value, zero
-//! bytes and a stream that ends at once; their [`FromCall::from_call_optional`] answers `None`
-//! for it. A bare [`BodyStream`] reads none of the body before its handler runs, and
-//! `Option<BodyStream>` reads a body of unknown length up to its first byte. For a header
+//! order, the media type before the content. Bare, [`Json<T>`] and [`Form<T>`] fail an empty body
+//! with `Missing` (400), and [`Bytes`] and [`BodyStream`] read it as a value, zero bytes and a
+//! stream that ends at once. A bare [`Multipart`] reaches its handler with an empty body, and the
+//! first `next_field` fails, 400 `Malformed` when returned. [`Bytes`], [`BodyStream`] and
+//! [`Multipart`] answer `None` for an empty body through their [`FromCall::from_call_optional`].
+//! An extractor that hands its handler a stream, a bare [`BodyStream`] or [`Multipart`], reads none
+//! of the body before its handler runs, and its `Option` reads a body of unknown length up to its
+//! first byte. For a header
 //! extractor the input is absent when the header is missing. [`Valid<E>`] runs [`Validate`] on
 //! what `E` read, failing with 422, and `Option<Valid<E>>` is `None` where `Option<E>` is,
 //! validating only a value present.
