@@ -15,11 +15,42 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Line tables keep panic backtraces and drop the rest of the debuginfo, which is most of the
+# compile and cache size on the 2-vCPU runner.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
+  # A merge commit whose tree equals its pull request head's repeats a run that already passed, so
+  # every job the pull request ran is skipped. `broker integration` and `store conformance` never
+  # run on a pull request and are not gated. A merge that brings in other changes, a squash or
+  # rebase (no second parent), a direct push and a manual run all take the full run.
+  gate:
+    name: merge repeats a passed pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      same: ${{ steps.same.outputs.same }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: same
+        run: |
+          same=false
+          if [ "$GITHUB_EVENT_NAME" = push ] \
+            && git rev-parse -q --verify HEAD^2 >/dev/null \
+            && git diff --quiet HEAD^2 HEAD; then
+            same=true
+          fi
+          echo "same=$same" >> "$GITHUB_OUTPUT"
+          echo "merge repeats its pull request head: $same"
   check:
     name: check (all features, all targets)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,6 +82,8 @@ jobs:
     name: runtime levels
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -73,6 +106,8 @@ jobs:
     name: docs
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     env:
       # Broken intra-doc links are warnings by default and go unnoticed until a
       # reader follows one.
@@ -97,6 +132,8 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -152,6 +189,8 @@ jobs:
     name: smol
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -201,6 +240,8 @@ jobs:
     name: msrv matrix
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     outputs:
       versions: ${{ steps.read.outputs.versions }}
     steps:
@@ -246,6 +287,8 @@ jobs:
     name: macro diagnostics
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # Pinned on purpose, one of the pins in this file that are not read from a
@@ -269,6 +312,8 @@ jobs:
     name: compiler probes
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # The workspace's floor, pinned rather than read from a manifest: the probes watch what the
@@ -287,6 +332,8 @@ jobs:
     name: macro diagnostics on the floor
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # The workspace's floor, pinned as `compiler probes` pins it. The `tests/ui` cases run on it
@@ -304,6 +351,8 @@ jobs:
     name: generated code lints
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # Pinned to a stable release, so a lint a new clippy adds cannot turn this job red on a
@@ -325,6 +374,8 @@ jobs:
     name: workspace lints
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # The pin `generated code lints` holds, for the same reason and bumped in the same commit:
@@ -342,6 +393,8 @@ jobs:
     # The probe waits up to 25 minutes for the server to settle and up to two minutes per request;
     # a server that hangs fails the job here instead of holding a runner for six hours.
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # rust-analyzer as the pinned toolchain ships it, the pin the `generated code lints` job
@@ -368,6 +421,8 @@ jobs:
     # The suite's scenarios finish in seconds on this link; one that hangs fails the job here
     # instead of holding a runner for six hours.
     timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -406,6 +461,8 @@ jobs:
     # The suite's scenarios finish in seconds on this host; one that hangs fails the job here
     # instead of holding a runner for six hours.
     timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -444,6 +501,8 @@ jobs:
     # The suite's scenarios finish in seconds on this server; one that hangs fails the job here
     # instead of holding a runner for six hours.
     timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -483,6 +542,8 @@ jobs:
     # The suite's scenarios finish in seconds on this store; one that hangs fails the job here
     # instead of holding a runner for six hours.
     timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -521,6 +582,8 @@ jobs:
     name: public reach
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       # rustdoc's JSON output is unstable, so the job pins the nightly the miri job pins, and the
@@ -549,6 +612,8 @@ jobs:
     # of 17 runs, then two of 5, at 60 s each) so the script reports its reasons before the job is
     # cancelled.
     timeout-minutes: 55
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -613,6 +678,8 @@ jobs:
     name: bench build
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -630,6 +697,8 @@ jobs:
     # semver check and by the job's. A run that hangs fails here instead of holding a runner for
     # six hours.
     timeout-minutes: 90
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -661,6 +730,8 @@ jobs:
     name: miri
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     env:
       MIRI_TOOLCHAIN: nightly-2026-10-11
     steps:
@@ -802,6 +873,8 @@ jobs:
     name: template matrix plan
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: gate
+    if: needs.gate.outputs.same != 'true'
     outputs:
       run: ${{ steps.gate.outputs.run }}
       projects: ${{ steps.list.outputs.projects }}
