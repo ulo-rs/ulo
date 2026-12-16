@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use ulo::{App, AppHandle, BoxError, Module, ModuleDef, ModuleIdentity, Signal, controller, handlers};
 use ulo_http::multipart::Error as MultipartError;
-use ulo_http::{BodyStream, Bytes, HeaderMap, Multipart};
+use ulo_http::{BodyStream, Bytes, Form, HeaderMap, Json, Multipart};
 
 /// The longest any one exchange below lasts before it fails the test. A passing exchange ends as
 /// soon as the server answers; only a server that never answers meets it.
@@ -68,6 +68,16 @@ impl Bodies {
             seen.push(field.text().await?);
         }
         Ok(seen.join(";"))
+    }
+
+    #[ulo_http::post("/optional-json")]
+    async fn optional_json(&self, body: Option<Json<serde_json::Value>>) -> &'static str {
+        if body.is_some() { "some" } else { "none" }
+    }
+
+    #[ulo_http::post("/optional-form")]
+    async fn optional_form(&self, body: Option<Form<std::collections::HashMap<String, String>>>) -> &'static str {
+        if body.is_some() { "some" } else { "none" }
     }
 
     /// Answers `none`, or `some|` and the parts' text joined by `;`, or the read error that ended
@@ -309,6 +319,34 @@ async fn an_option_of_multipart_is_none_for_an_empty_body_chunked_or_over_h2() {
     assert_eq!(app.h2_as(path, Some(MULTIPART), H2End::Data(&[])).await, none, "HTTP/2 ending with an empty DATA frame");
     assert_eq!(app.h2_as(path, Some(MULTIPART), H2End::Data(&["", ""])).await, none, "HTTP/2 ending after two empty DATA frames");
     assert_eq!(app.h2_as(path, Some(MULTIPART), H2End::Trailers).await, none, "HTTP/2 ending with trailers");
+    app.stop().await;
+}
+
+/// Under `Option`, absence is decided before the `Content-Type` is read: an empty body is `None`
+/// whatever the header says, missing or wrong, however the body is framed, and the handler runs. A
+/// body with bytes and a `Content-Type` the extractor does not read is 415 and the handler does not
+/// run. `Json`, `Form` and `Multipart` follow the one rule.
+///
+/// Planted break: the absence test moved after the media-type check, which refuses each empty body
+/// below with 415.
+#[tokio::test]
+async fn an_option_of_json_form_or_multipart_decides_absence_before_the_content_type_chunked_or_over_h2() {
+    let app = Running::start().await;
+    let none = (200, "none".to_owned());
+
+    for path in ["/optional-json", "/optional-form", "/optional-multipart"] {
+        for content_type in [None, Some("text/plain")] {
+            assert_eq!(app.chunked_as(path, content_type, &[]).await, none, "{path}: HTTP/1.1 chunked with no chunks, {content_type:?}");
+            assert_eq!(app.h2_as(path, content_type, H2End::Headers).await, none, "{path}: HTTP/2 ending with its HEADERS, {content_type:?}");
+            assert_eq!(app.h2_as(path, content_type, H2End::Data(&[])).await, none, "{path}: HTTP/2 ending with an empty DATA frame, {content_type:?}");
+            assert_eq!(app.h2_as(path, content_type, H2End::Trailers).await, none, "{path}: HTTP/2 ending with trailers, {content_type:?}");
+
+            let (status, _) = app.chunked_as(path, content_type, &["x=1"]).await;
+            assert_eq!(status, 415, "{path}: HTTP/1.1 chunked with bytes, {content_type:?}");
+            let (status, _) = app.h2_as(path, content_type, H2End::Data(&["", "x=1"])).await;
+            assert_eq!(status, 415, "{path}: HTTP/2 with bytes, {content_type:?}");
+        }
+    }
     app.stop().await;
 }
 

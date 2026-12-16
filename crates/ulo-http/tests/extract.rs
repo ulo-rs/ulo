@@ -89,6 +89,7 @@ impl Validate for Upload {
 
 /// The calls that reached `/upload-counted`'s handler, on either app.
 static UPLOADS_RUN: AtomicUsize = AtomicUsize::new(0);
+static OPTIONALS_RUN: AtomicUsize = AtomicUsize::new(0);
 
 /// A type no module binds, read only by a parameter compiled out.
 #[expect(dead_code, reason = "named only by a parameter its `cfg` compiles out")]
@@ -337,6 +338,27 @@ impl Inputs {
         #[cfg(test)] Query(search): Query<Search>,
     ) -> String {
         format!("{}|{}", ids.id, search.page)
+    }
+
+    /// Count the calls that reach them: the `Option` of a body extractor decides absence first, so
+    /// an empty body runs the handler whatever its `Content-Type`, and a body with bytes and the
+    /// wrong one does not.
+    #[ulo_http::post("/optional-counted/json")]
+    fn optional_counted_json(&self, _note: Option<Json<Ids>>) -> &'static str {
+        OPTIONALS_RUN.fetch_add(1, Ordering::SeqCst);
+        "ran"
+    }
+
+    #[ulo_http::post("/optional-counted/form")]
+    fn optional_counted_form(&self, _login: Option<Form<Login>>) -> &'static str {
+        OPTIONALS_RUN.fetch_add(1, Ordering::SeqCst);
+        "ran"
+    }
+
+    #[ulo_http::post("/optional-counted/upload")]
+    fn optional_counted_upload(&self, _parts: Option<Multipart>) -> &'static str {
+        OPTIONALS_RUN.fetch_add(1, Ordering::SeqCst);
+        "ran"
     }
 
     #[ulo_http::post("/spelled/alias")]
@@ -880,6 +902,50 @@ async fn an_option_of_a_body_extractor_is_none_for_an_empty_body_before_any_medi
         apps.succeeds(move || Call::new(Method::POST, path).header("content-type", "application/json").chunks([""]), "none").await;
     }
     apps.stop().await;
+}
+
+/// Under `Option`, absence is decided before any other check, and a body that is present then gets
+/// the bare form's checks and answers. An empty body, whatever its `Content-Type`, is `None` and the
+/// handler runs; a body with bytes and a `Content-Type` the extractor does not read, or none, is
+/// refused 415 and the handler never runs. `Json`, `Form` and `Multipart` follow one rule.
+///
+/// Planted break: the media-type check removed from one extractor, which reads the body with bytes
+/// as present and runs the handler (`Multipart`) or fails it as malformed (`Json`, `Form`); and the
+/// check moved ahead of the absence test, which refuses the empty bodies below.
+#[tokio::test]
+async fn an_option_of_json_form_or_multipart_decides_absence_before_the_media_type() {
+    let apps = Apps::start().await;
+    let routes = [
+        ("/optional-counted/json", "application/json", "UnsupportedMediaType|body|application/json", "{\"id\":1}"),
+        ("/optional-counted/form", "application/x-www-form-urlencoded", "UnsupportedMediaType|body|application/x-www-form-urlencoded", "user=a&pw=b"),
+        ("/optional-counted/upload", "multipart/form-data; boundary=XB", "UnsupportedMediaType|body|multipart/form-data", UPLOAD),
+    ];
+    let before = OPTIONALS_RUN.load(Ordering::SeqCst);
+    let mut ran = 0;
+
+    for (path, _, report, body) in routes {
+        for wrong in [None, Some("text/plain")] {
+            apps.succeeds(move || typed(wrong, Call::new(Method::POST, path)), "ran").await;
+            apps.succeeds(move || typed(wrong, Call::new(Method::POST, path).header("content-length", "0")), "ran").await;
+            apps.succeeds(move || typed(wrong, Call::new(Method::POST, path).chunks(Vec::<&str>::new())), "ran").await;
+            ran += 6;
+            apps.fails(move || typed(wrong, Call::new(Method::POST, path).body(body)), StatusCode::UNSUPPORTED_MEDIA_TYPE, report).await;
+            apps.fails(move || typed(wrong, Call::new(Method::POST, path).chunks([body])), StatusCode::UNSUPPORTED_MEDIA_TYPE, report).await;
+        }
+    }
+    assert_eq!(OPTIONALS_RUN.load(Ordering::SeqCst) - before, ran, "only the empty bodies reached a handler, once on each app");
+
+    for (path, right, _, body) in routes {
+        apps.succeeds(move || Call::new(Method::POST, path).header("content-type", right).body(body), "ran").await;
+    }
+    apps.stop().await;
+}
+
+fn typed(content_type: Option<&'static str>, call: Call) -> Call {
+    match content_type {
+        Some(value) => call.header("content-type", value),
+        None => call,
+    }
 }
 
 /// An empty body is a value of a bare `Bytes` and `BodyStream`, whatever its `Content-Type` and
