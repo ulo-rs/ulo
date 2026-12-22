@@ -4,11 +4,11 @@
 //!
 //! Each process keeps its own connections' room membership and delivers to its own members, so
 //! nothing about membership is stored in Redis. Delivery is best effort: a broadcast published
-//! while a process's subscription is reconnecting is lost to that process. The broadcasts one
-//! task emits, each awaited before the next, reach each process in the order emitted: a process
-//! publishes on one connection and reads every channel on one subscription. `Rooms` and
-//! `Broadcast` are used exactly as with the in-memory adapter; only the module's `broadcast(..)`
-//! changes.
+//! while a process's subscription is reconnecting, a second at least after the connection is
+//! lost, is lost to that process. The broadcasts one task emits, each awaited before the next,
+//! reach each process in the order emitted: a process publishes on one connection and reads every
+//! channel on one subscription. `Rooms` and `Broadcast` are used as with the in-memory adapter;
+//! only the module's `broadcast(..)` changes.
 //!
 //! ```toml
 //! [dependencies]
@@ -44,7 +44,8 @@
 //!
 //! A server's `listen()` returns once Redis has confirmed the adapter's subscription, so a
 //! broadcast published after it reaches the process's own members as well as the other
-//! processes'. A subscription not confirmed within [`Redis::connect_within`] fails `listen()` as
+//! processes'. An HTTP server subscribes too in an application importing `WsModule` with no gateway
+//! on its port, so such a process also needs Redis to start. A subscription not confirmed within [`Redis::connect_within`] fails `listen()` as
 //! `Bind`, the last connection error as its cause. The bound and the reconnect delay run on the
 //! app's `Timer`, so the adapter's runtime needs no time driver.
 //!
@@ -378,9 +379,10 @@ impl BroadcastAdapter for Redis {
         settings.with("connect_within", self.connect_within)
     }
 
-    /// A failed publish drops the cached connection, so the next publish connects again. The
-    /// connection and the `PUBLISH` run on the adapter's runtime: redis times each answer on
-    /// tokio's clock.
+    /// A failed publish drops the cached connection and returns its error, so the next publish
+    /// connects again: a publish after Redis closed the connection fails once, and nothing retries
+    /// it. The connection and the `PUBLISH` run on the adapter's runtime: redis times each answer
+    /// on tokio's clock.
     fn publish(&self, target: Target, frame: Bytes) -> BoxFuture<'static, Result<(), BoxError>> {
         let runtime = self.runtime();
         let url = self.url.clone();

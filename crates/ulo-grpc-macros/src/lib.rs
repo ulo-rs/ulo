@@ -43,16 +43,23 @@ use proc_macro::TokenStream;
 ///   container injects (`FromContainer`): at most one body extractor, `Message<T>` or
 ///   `Request<T>` for a unary or server-streaming method and `Streaming<T>` for a
 ///   client-streaming or bidi one, `T` being the marker's `Request`; and any of `GrpcMetadata`,
-///   `GrpcCx`, `ExecutionRef`, `Dep<T>`, `Ext<T>`, and `Option<P>` or `Valid<P>` over one of
-///   those. Two body extractors fail to compile, naming both. A parameter that fails to extract
-///   answers the call before the handler runs.
+///   `GrpcCx`, `ExecutionRef`, `Dep<T>`, `Ext<T>`, and `Option<P>` over one of those. Two body
+///   extractors fail to compile, naming both. A parameter that fails to extract answers the call
+///   before the handler runs.
+/// - `Valid<P>` takes an extractor `P` implementing `Validate`. None of the body extractors does,
+///   so `Valid<Message<T>>` fails to compile, and a handler validates its message in its body.
+/// - `T` is not checked against the marker under `Option`: `Option<Message<T>>` compiles with any
+///   prost message and decodes the request as it.
 /// - The return type is, for a unary or client-streaming method, the marker's `Response` message
 ///   or `Response<Message>`, the reply metadata wrapper; for a server-streaming or bidi method, a
-///   `Stream` of `Result<Message, E>` or `Response<S>` around one. Either may be wrapped in
-///   `Result<_, E>`: an `E` that converts into a `CallError`, a `Classify` error among them, keeps
-///   its kind; a `tonic::Status` is sent with its code and metadata, its message and details
-///   redacted; any other error is read by `CallError::from_boxed`, which sends one it does not
-///   recognise as INTERNAL with its message withheld. The error handlers see each first.
+///   `Stream` of `Result<Message, E>` or `Response<S>` around one. A stream item's `E` converts
+///   into a `CallError`; a `tonic::Status` does not, and is wrapped as
+///   `ulo_grpc::from_status(status)`.
+/// - Either return type may be wrapped in `Result<_, E>`: an `E` that converts into a `CallError`,
+///   a `Classify` error among them, keeps its kind; a `tonic::Status` is sent with its code and
+///   metadata, its message and details redacted; any other error is read by
+///   `CallError::from_boxed`, which sends one it does not recognise as INTERNAL with its message
+///   withheld. The error handlers see each first.
 /// - A message type or shape that differs from the marker's fails to compile with E0599 on
 ///   `__ulo_matches` (a parameter) or `__ulo_checked` (the return type), whose type spells what
 ///   the handler declares beside what the marker requires:
@@ -67,8 +74,8 @@ use proc_macro::TokenStream;
 ///
 /// `#[handlers]` reads the method's `#[guards(..)]`, `#[interceptors(..)]`,
 /// `#[error_handlers(..)]` and `#[meta(..)]` as the method tier. The handler's name in reports is
-/// the method's identifier without `r#`, and the call span's `ulo.handler` field is
-/// `Controller::name`.
+/// the method's identifier without `r#`, and the call span's `ulo.handler` field reads
+/// `<Controller>::<name>`, `UsersGrpc::get_user`.
 ///
 /// # Generated
 ///

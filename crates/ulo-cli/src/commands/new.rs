@@ -73,16 +73,27 @@ pub enum Transport {
 /// `redis`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Db {
+    /// `ulo-db-sqlx` over PostgreSQL, injecting `sqlx::PgPool`
     SqlxPostgres,
+    /// `ulo-db-sqlx` over MySQL, injecting `sqlx::MySqlPool`
     SqlxMysql,
+    /// `ulo-db-sqlx` over SQLite, injecting `sqlx::SqlitePool`
     SqlxSqlite,
+    /// `ulo-db-seaorm` over PostgreSQL, injecting `sea_orm::DatabaseConnection`
     SeaormPostgres,
+    /// `ulo-db-seaorm` over MySQL, injecting `sea_orm::DatabaseConnection`
     SeaormMysql,
+    /// `ulo-db-seaorm` over SQLite, injecting `sea_orm::DatabaseConnection`
     SeaormSqlite,
+    /// `ulo-db-diesel` over PostgreSQL, injecting a deadpool `Pool` of diesel-async connections
     DieselPostgres,
+    /// `ulo-db-diesel` over MySQL, injecting a deadpool `Pool` of diesel-async connections
     DieselMysql,
+    /// `ulo-db-diesel` over SQLite, injecting a deadpool `Pool` of diesel-async connections
     DieselSqlite,
+    /// `ulo-db-mongodb`, injecting `mongodb::Client`
     Mongodb,
+    /// `ulo-db-redis`, injecting `redis::aio::ConnectionManager`
     Redis,
 }
 

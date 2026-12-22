@@ -74,9 +74,10 @@ pub struct Tcp {
 }
 
 impl Tcp {
-    /// The link on `endpoint`: text parsed in `prepare`, an `Endpoint`, or a `SocketAddr`. Text is
-    /// an IP address and port, `10.0.0.5:7000` or `[::1]:7000`, or a host name and port,
-    /// `billing:7000`. A server may also listen on an inherited socket.
+    /// The link on `endpoint`: text, an `Endpoint`, or a `SocketAddr`. Text is an IP address and
+    /// port, `10.0.0.5:7000` or `[::1]:7000`, or a host name and port, `billing:7000`; text that is
+    /// neither is refused in a server's `prepare` and where a client takes the link. A server may
+    /// also listen on an inherited socket.
     pub fn new(endpoint: impl Into<EndpointSpec>) -> Self {
         Tcp { core: Core::new(endpoint.into()), runtime: Tokio::try_current() }
     }
@@ -103,7 +104,9 @@ impl Tcp {
         self
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// The codec every frame is written in, JSON unless set. [`Codec::Cbor`] carries raw `Bytes`
+    /// payloads, which a JSON link refuses. A server and the clients that call it use the same
+    /// codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.core.set_codec(codec);
         self
@@ -117,9 +120,10 @@ impl Tcp {
     /// streamed reply's item also sending the server `cancel`, and the connection reads on; one
     /// naming no call ends the connection, failing every call on it `unavailable`. 1 MiB unset,
     /// which bounds the request frames a server holds at 1 GiB under its default `max_inflight`;
-    /// a value above the 4-byte prefix's range is bounded by it. Zero is refused in `prepare`, and
-    /// so is a value below the size of that answer, 246 bytes in JSON and 198 in CBOR at a
-    /// three-digit limit, which a server could not write.
+    /// a value above the 4-byte prefix's range is bounded by it. A server's
+    /// `prepare` refuses zero, and a value below the size of that answer, 246 bytes in JSON and 198
+    /// in CBOR at a three-digit limit, which it could not write. A client's value is not checked:
+    /// each call whose frame is larger fails.
     pub fn max_frame(mut self, bytes: u64) -> Self {
         self.core.set_max_frame(bytes);
         self

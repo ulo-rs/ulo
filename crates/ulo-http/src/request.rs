@@ -56,7 +56,10 @@ impl Request {
     ///
     /// A path without a leading `/` gets one, since an origin-form request target always starts
     /// with it (RFC 9112 §3.2.1). A path that is not a valid URI path fails and leaves the request
-    /// unchanged.
+    /// unchanged. `path` is taken as written and not percent-encoded: a `?` in it ends the path
+    /// and starts a query, onto whose end the request's own is written, so `/a?x=1` on a request for
+    /// `/b?y=2` leaves the path `/a` and the query `x=1?y=2`. A `#` drops what follows it, the
+    /// request's own query included. A caller rewriting to a path holding either encodes it first.
     pub fn set_path(&mut self, path: &str) -> Result<(), http::Error> {
         let slash = if path.starts_with('/') { "" } else { "/" };
         let path_and_query = match self.head.uri.query() {

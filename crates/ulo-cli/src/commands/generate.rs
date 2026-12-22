@@ -30,6 +30,7 @@ pub struct GenerateArgs {
     transport: Option<ControllerTransport>,
 }
 
+/// What `ulo generate` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Kind {
     /// A module: `src/<name>_module.rs`
@@ -44,9 +45,12 @@ enum Kind {
     Resolver,
 }
 
+/// The transport a generated controller serves; `Http` when `--transport` is left off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ControllerTransport {
+    /// HTTP routes, needing `ulo-http`
     Http,
+    /// RPC patterns, needing `ulo-rpc`
     Rpc,
 }
 
@@ -120,8 +124,8 @@ pub async fn execute(args: GenerateArgs) -> Result<()> {
 }
 
 /// The nearest directory from `start` upward holding a `Cargo.toml` beside a `src` directory, which
-/// is where `generate` writes however deep in the project it is run. A workspace's own root has no
-/// `src`, so the search passes it and finds nothing rather than writing beside the members.
+/// is where `generate` writes however deep in the project it is run. A virtual workspace's root has
+/// no `src`, so the search passes it rather than write beside the members.
 fn project_root(start: &Path) -> Option<PathBuf> {
     start.ancestors().find(|dir| dir.join("Cargo.toml").is_file() && dir.join("src").is_dir()).map(Path::to_path_buf)
 }

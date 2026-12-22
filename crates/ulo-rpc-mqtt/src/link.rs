@@ -236,13 +236,13 @@ impl Drop for State {
 
 impl Mqtt {
     /// The link on `url`: `mqtt://host:1883`, or `mqtts://host:8883` for TLS. `tcp://` reads as
-    /// `mqtt://` and `ssl://` as `mqtts://`; a url without a port takes 1883 or 8883 by its scheme,
-    /// and an IPv6 host is written in brackets. A user and password written before the host,
-    /// `mqtt://user:password@host`, are sent in the CONNECT percent-decoded, so a password holding
-    /// `/`, `?`, `#`, `:` or `@` is written `%2F`, `%3F`, `%23`, `%3A` or `%40`, and one holding
-    /// `%` is written `%25`. The credentials end at the last `@` of the host part, which ends at the
-    /// first `/`, `?` or `#`, and the user ends at the first `:` before it. A path, query or
-    /// fragment is ignored.
+    /// `mqtt://` and `ssl://` as `mqtts://`, each scheme in lower case; a url without a port takes
+    /// 1883 or 8883 by its scheme, and an IPv6 host is written in brackets. A user and password
+    /// written before the host, `mqtt://user:password@host`, are sent in the CONNECT
+    /// percent-decoded, so a password holding `/`, `?`, `#`, `:` or `@` is written `%2F`, `%3F`,
+    /// `%23`, `%3A` or `%40`, and one holding `%` is written `%25`. The credentials end at the last
+    /// `@` of the host part, which ends at the first `/`, `?` or `#`, and the user ends at the first
+    /// `:` before it. A path, query or fragment is ignored.
     ///
     /// Nothing is parsed or connected here. A url that does not parse is refused where the link is
     /// taken: by a server's `prepare`, failing `listen`, and by `RpcClient::new` as `UnusableLink`,
@@ -340,8 +340,10 @@ impl Mqtt {
 
     /// The QoS every publish and subscription uses, on both sides: [`QoS::AtLeastOnce`] unset. At
     /// [`QoS::AtMostOnce`] a request nothing subscribes is not reported and the caller sees its own
-    /// `Timeout`; at the other two the broker's reason code 0x10 answers it `Unavailable` with
-    /// `reason: "no_destination"`.
+    /// `Timeout`. At the other two it is answered `Unavailable` with `reason: "no_destination"`
+    /// where the broker sends reason code 0x10, and ends at the caller's own `Timeout` where it does
+    /// not: Mosquitto 2.0.18 sends the code at [`QoS::AtLeastOnce`] and not at
+    /// [`QoS::ExactlyOnce`].
     pub fn qos(mut self, qos: QoS) -> Self {
         self.qos = qos;
         self
@@ -404,7 +406,8 @@ pub enum QoS {
     /// QoS 1: each publish is acknowledged with a PUBACK. The default.
     #[default]
     AtLeastOnce,
-    /// QoS 2: each publish is acknowledged with a PUBREC.
+    /// QoS 2: each publish is acknowledged with a PUBREC. Mosquitto 2.0.18 does not report a request
+    /// nothing subscribes at this QoS, so its caller sees its own `Timeout`.
     ExactlyOnce,
 }
 

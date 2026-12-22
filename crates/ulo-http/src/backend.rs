@@ -1,6 +1,5 @@
-//! The backend SPI, written without macros. The `http` crate's types are
-//! the common language; actix and rocket convert at their edge. A backend crate is conversion
-//! plus the drain mapping.
+//! The backend SPI, written without macros. The `http` crate's types are the common language;
+//! actix and rocket convert at their edge. A backend crate is conversion plus the drain mapping.
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -19,6 +18,51 @@ use crate::service::AppService;
 /// One HTTP server implementation. `ulo_http::Server<B>` implements the core's `Server` over it:
 /// it prepares the route table, parses endpoints, loads TLS and checks [`limits`](Self::limits)
 /// before handing the backend bound listeners and the [`AppService`] it calls per request.
+///
+/// A backend accepts connections on the listeners it is handed, converts each request to a
+/// [`Request`](crate::Request), awaits [`AppService::call`] and writes the response. The server
+/// calls `bind` once, then `serve`, then `drain` and `close` at shutdown. A backend that serves
+/// nothing, which is all this skeleton does:
+///
+/// ```
+/// use std::sync::Arc;
+/// use ulo::BoxError;
+/// use ulo_http::{AppService, Backend, BackendLimits, HttpConfig};
+/// use ulo_net::BoundListener;
+/// use ulo_net::rustls::ServerConfig;
+///
+/// #[derive(Default)]
+/// struct Idle;
+///
+/// impl Backend for Idle {
+///     const NAME: &'static str = "idle";
+///
+///     fn limits(&self) -> BackendLimits {
+///         BackendLimits::NONE.without_tls("this backend accepts no connections")
+///     }
+///
+///     async fn bind(
+///         &mut self,
+///         _listeners: Vec<BoundListener>,
+///         _tls: Option<Arc<ServerConfig>>,
+///         _svc: AppService,
+///         _cfg: &HttpConfig,
+///     ) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+///
+///     async fn serve(&self) -> Result<(), BoxError> {
+///         // Returning here would shut the app down.
+///         std::future::pending().await
+///     }
+///
+///     async fn drain(&self) {}
+///
+///     async fn close(&self) -> Result<(), BoxError> {
+///         Ok(())
+///     }
+/// }
+/// ```
 pub trait Backend: Send + Sync + 'static {
     /// The backend's name, as a `Configure` error naming a limit prints it.
     const NAME: &'static str;
@@ -40,7 +84,9 @@ pub trait Backend: Send + Sync + 'static {
         cfg: &HttpConfig,
     ) -> impl Future<Output = Result<(), BoxError>> + Send;
 
-    /// Serves until drained, calling `svc` for every request. A response body dropped before its
+    /// Serves until drained, calling `svc` for every request. The core polls it until the shutdown
+    /// ends. Returning before a shutdown has begun, `Ok` included, shuts the app down, and
+    /// `App::serve` answers an error naming the transport. A response body dropped before its
     /// end is how a peer's reset or a closed connection reaches the execution, as
     /// `CancelReason::Disconnected`, so the backend drops it as soon as it observes either. An
     /// unread request body dropped is not a disconnect.
@@ -53,7 +99,8 @@ pub trait Backend: Send + Sync + 'static {
     /// still being written; the core drops a drain still running at its drain deadline.
     fn drain(&self) -> impl Future<Output = ()> + Send;
 
-    /// Closes every listener and connection left.
+    /// Closes every listener and connection left. Also called without a `serve` before it, when an
+    /// upgrade handler fails once `bind` has succeeded.
     fn close(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
 }
 

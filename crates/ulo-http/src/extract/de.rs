@@ -13,8 +13,9 @@
 //! the order its name first appears and its values in the order written: `?tag=a&tag=b` fills a
 //! `Vec<String>` field with `["a", "b"]`, and a name written once fills it with one element. A
 //! name written more than once into a field that is not a sequence fails naming the field, as
-//! `serde_html_form` refuses it, rather than keeping the first or the last value. A sequence at the
-//! top level, `Vec<(String, String)>`, takes every pair as written, repeats included.
+//! `serde_html_form` refuses it, rather than keeping the first or the last value. A tuple or an
+//! array field reads its first values and drops the rest. A sequence at the top level,
+//! `Vec<(String, String)>`, takes every pair as written, repeats included.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;

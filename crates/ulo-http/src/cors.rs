@@ -20,14 +20,19 @@ use crate::response::Response;
 /// A pre-dispatch middleware answering CORS: `m.meta::<PreDispatch>().apply_value(Cors::new()
 /// .allow_origin("https://app.example").allow_credentials(true))`.
 ///
-/// A preflight, `OPTIONS` with `Access-Control-Request-Method`, is answered with 204 and the
-/// `Access-Control-Allow-*` headers. An unscoped `Cors` (`apply_value`, `apply`) answers it before
-/// routing; a scoped one (`apply_for`) runs after routing, for a path its patterns match. Without
-/// a `Cors` that runs for its path, a preflight is answered as any `OPTIONS`, 204 with `Allow` and
-/// no CORS headers on a route's path, which a browser takes as a failed preflight. Every response
-/// it passes gets
-/// `Vary: Origin`. It never sends `*` together with credentials: the specification forbids the
-/// combination, so `prepare` refuses a `Cors` allowing any origin with credentials.
+/// A preflight, `OPTIONS` with `Origin` and `Access-Control-Request-Method`, is answered with 204
+/// and the `Access-Control-Allow-*` headers. From an origin that is not allowed it is a 204 with
+/// `Vary` and none of them, which a browser takes as a failed preflight. An unscoped `Cors`
+/// (`apply_value`, `apply`) answers it before routing; a scoped one (`apply_for`) runs after
+/// routing, for a path its patterns match. Without a `Cors` that runs for its path, a preflight is
+/// answered as any `OPTIONS`, 204 with `Allow` and no CORS headers on a route's path, which a
+/// browser takes as a failed preflight. Every response it passes gets `Vary: Origin`. It never
+/// sends `*` together with credentials: the specification forbids the combination, so `prepare`
+/// refuses a `Cors` allowing any origin with credentials.
+///
+/// Write it before the other unscoped entries. The answer or the failure of an entry written before
+/// it does not pass through it and carries no CORS headers, so a page cannot read an authentication
+/// layer's 401. Neither do the server's 503s for a full in-flight bound and for the drain.
 ///
 /// A preflight's `Access-Control-Allow-Methods` lists the methods the route matching its path
 /// declares, in declaration order, narrowed to those [`allow_methods`](Self::allow_methods) lists
@@ -82,7 +87,10 @@ impl Cors {
         Cors::default()
     }
 
-    /// One allowed origin, echoed back when it matches; repeatable.
+    /// One allowed origin, echoed back when it matches; repeatable. It is compared byte for byte
+    /// with the request's `Origin`, scheme, host and port, so `https://app.example/` with its
+    /// trailing slash matches nothing. After [`allow_any_origin`](Self::allow_any_origin) it
+    /// replaces that setting, and only the origins listed from then on are allowed.
     pub fn allow_origin(mut self, origin: impl Into<String>) -> Self {
         match &mut self.origins {
             Origins::List(list) => list.push(origin.into()),
@@ -91,15 +99,16 @@ impl Cors {
         self
     }
 
-    /// Any origin: `*`, refused in `prepare` together with credentials.
+    /// Any origin: `*`, refused in `prepare` together with credentials. Replaces the origins listed
+    /// before it.
     pub fn allow_any_origin(mut self) -> Self {
         self.origins = Origins::Any;
         self
     }
 
     /// The methods a preflight may advertise: the matched route's methods are narrowed to these,
-    /// and a path no route matches advertises these alone. Unset, a preflight advertises the
-    /// route's methods.
+    /// and a path no route matches advertises these alone. Repeatable, each call adding to the
+    /// list. Unset, a preflight advertises the route's methods.
     pub fn allow_methods(mut self, methods: impl IntoIterator<Item = Method>) -> Self {
         self.methods.extend(methods);
         self
@@ -136,7 +145,8 @@ impl Cors {
         self
     }
 
-    /// How long a preflight's answer may be cached, as `Access-Control-Max-Age`.
+    /// How long a preflight's answer may be cached, as `Access-Control-Max-Age` in whole seconds, a
+    /// fraction dropped.
     pub fn max_age(mut self, max_age: Duration) -> Self {
         self.max_age = Some(max_age);
         self

@@ -3,9 +3,9 @@
 //! stored is a [`Redacted`]. The scope is the error's origin, not a list of variants.
 //!
 //! The function replaces every `Secret<_>` registered with the graph and, as a backstop, strips
-//! the userinfo from anything shaped like a URL. On the `try_value` path the registry has
-//! nothing to replace, since the secret sits inside the configuration that failed to load; the
-//! strip is the only protection there, a backstop and not a guarantee.
+//! the userinfo from anything shaped like a URL. On the `try_value` path the registry may hold
+//! nothing to replace, since the secret can sit inside the configuration that failed to load; the
+//! strip is then the only protection, a backstop and not a guarantee.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -23,9 +23,9 @@ use crate::timer::BoxError;
 /// `source()` chain, a link whose message the text already holds and a `Permanent`'s label
 /// skipped, a panic's message for a caught panic, or a text the core wrote for it.
 /// Formatting writes that text and never the original; `source()` is `None`, so a reporter walking
-/// the chain stops at the text too. The original is reached through [`downcast_ref`](Self::downcast_ref) and
-/// [`original`](Self::original) alone, which is what lets an error handler map a constructor's
-/// domain error to a status.
+/// the chain stops at the text too. The original is reached through
+/// [`downcast_ref`](Self::downcast_ref) and [`original`](Self::original) alone, which is what lets
+/// an error handler map a constructor's domain error to a status.
 ///
 /// The failure of an execution-scoped build is cached for its execution, and every reader of it
 /// receives a `Redacted` sharing one original; both methods reach that original from each of
@@ -151,14 +151,13 @@ impl Error for Redacted {
 ///
 /// Under `Debug`, the framework's own types print no value the caller supplied: a request head, a
 /// header, a metadata map, a query string, an init payload and a GraphQL variable print their
-/// names or keys and no value. What names the call prints, its path and a GraphQL document among
-/// them. An extraction error of the framework's decoders names what did not fit by its path, the
+/// names or keys and no value. The path of a call and a GraphQL document print, since they name the
+/// call. An extraction error of the framework's decoders names what did not fit by its path, the
 /// kind of value found and what the type expected, and quotes no value under `Display` or `Debug`.
-/// A value the server wrote may print, a response header or a refusal's
-/// `WWW-Authenticate` or `Retry-After`. That line is no permission to print a secret the server
-/// holds: a `Secret` redacts itself wherever it appears. A body type generic over the
-/// application's own `T` prints the application's data, which ulo cannot classify; wrap a
-/// credential field in `Secret`.
+/// A value the server wrote may print, such as a response header or a refusal's
+/// `WWW-Authenticate` or `Retry-After`; a `Secret` among them still redacts itself. A body type
+/// generic over the application's own `T` prints the application's data, which ulo cannot
+/// classify; wrap a credential field in `Secret`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret<T> {
     value: T,
@@ -245,8 +244,10 @@ mod serde_impl {
     //! `Secret<T>: Deserialize` and the capture that feeds the collector `collect_secrets` opens.
     //!
     //! The capture wraps the deserializer `T` reads from and records the text of every scalar it
-    //! visits, so a `Secret<T>` is collected whatever `T` is, `Display` or not, and whatever
-    //! deserializer it meets, serde's buffered content under `flatten` and `untagged` included.
+    //! visits, so a `Secret<T>` is collected whatever `T` is, `Display` or not, from every
+    //! deserializer that answers `deserialize_newtype_struct` with `visit_newtype_struct`, serde's
+    //! buffered content under `flatten` and `untagged` included. A deserializer that hands the
+    //! visitor the bare value is not wrapped, and what it hands over is not recorded.
     //! It descends through `Some` and newtypes; it records nothing inside a sequence, a map or an
     //! enum, and nothing under a request for an `Option`, whose flattened form serde answers
     //! through a visitor method that is not public API. A `bool` and a unit are not recorded: as
@@ -268,10 +269,11 @@ mod serde_impl {
     /// `deserialize_newtype_struct` with `visit_newtype_struct` reads the inner value as if the
     /// wrapper were absent; one that forwards it to `deserialize_any`, as serde's own
     /// `IntoDeserializer` value deserializers do, hands the visitor the value itself, which the
-    /// visitor reads as `T` through serde's value deserializer for the value's type. While `ulo-config`'s collection is open on the thread, the
-    /// value's text is also recorded there, which is what registers a secret under
+    /// visitor reads as `T` through serde's value deserializer for the value's type. While
+    /// `ulo-config`'s collection is open on the thread, the text of a value read through
+    /// `visit_newtype_struct` is also recorded there, which is what registers a secret under
     /// `#[serde(flatten)]` and `#[serde(untagged)]`, where serde buffers the field and the name
-    /// never reaches the deserializer.
+    /// never reaches the deserializer. A bare value is read and not recorded.
     ///
     /// The limit: an error `T`'s own `Deserialize` raises through `Error::custom` carries `T`'s
     /// message, and such a message may quote its input. Outside `flatten` and `untagged`,

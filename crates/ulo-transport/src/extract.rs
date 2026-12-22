@@ -191,8 +191,8 @@ impl fmt::Debug for ParamNotes {
 /// way; the wrapper is for code generic over `FromCall`.
 ///
 /// A failed read is [`ExtractError::Dependency`] naming the type. An `Ext<T>` that nothing wrote
-/// earlier in the execution answers `Internal`, a 500 over HTTP, and is logged at `warn` the first time for each handler
-/// and parameter type, at `debug` after.
+/// earlier in the execution answers `Internal`, a 500 over HTTP. It is logged at `warn` the first
+/// time for each handler, registering module and parameter type, and at `debug` after.
 pub struct Injected<S>(pub S);
 
 impl<T, S> FromCall<T> for Injected<S>
@@ -234,8 +234,8 @@ static UNWRITTEN_SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(HashS
 
 /// Logs a handler parameter whose extension nothing wrote: at `warn` the first time for each
 /// handler, module registering its controller and parameter type in the process, at `debug`
-/// after. The call answers 500, a missing
-/// `Ext<T>` being a fault in the server rather than in the request. `extension` names the type
+/// after. The call answers 500, a missing `Ext<T>` being a fault in the server rather than in the
+/// request. `extension` names the type
 /// read, which differs from `param` when the read is a dependency's, an execution-scoped
 /// `Dep<CurrentUser>` built from an `Ext<Session>` among them.
 fn unwritten_extension(exec: &ExecutionRef, param: &'static str, extension: KeyName) {

@@ -13,8 +13,9 @@
 //! The watchdog runs on the test's own thread. It fails the case, naming the loop, when the
 //! ticker runs no turn for four [`Budget::settle`], and when the scenario has not ended within
 //! [`Budget::boot`] plus [`Budget::recovery`] plus the time the case [`allow`](Starvation::allow)s.
-//! Every wait a scenario makes goes through [`Probe::until`], which fails the same way, so no
-//! starvation case ends in a kill from the outside.
+//! A scenario's own waits go through the [`Probe`], [`until`](Probe::until) and
+//! [`within`](Probe::within) among them, which fail naming the loop too, so no starvation case ends
+//! in a kill from the outside.
 //!
 //! A [`Flood`] is the peer: a thread writing to a socket until it is dropped.
 //!

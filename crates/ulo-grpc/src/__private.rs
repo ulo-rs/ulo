@@ -64,8 +64,9 @@ impl<T> ParamCheck<T, T> {
 /// `(&&ParamProbe::<M, P>::new()).__ulo_body::<{ streams_request(M::SHAPE) }>().__ulo_matches()`,
 /// written once per parameter: `Message<T>` and `Request<T>` declare one message `T`,
 /// `Streaming<T>` a stream of `T`, each compared with `M::Request` and `M`'s request shape; any
-/// other parameter compares `()` with `()`. Ranked by autoref at the concrete parameter type, so
-/// an alias of `Message` is checked as one.
+/// other parameter compares `()` with `()`, `Option<Message<T>>` among them, so a body extractor
+/// under a wrapper is not checked against the marker. Ranked by autoref at the concrete parameter
+/// type, so an alias of `Message` is checked as one.
 pub struct ParamProbe<M, P>(PhantomData<fn() -> (M, P)>);
 
 impl<M, P> ParamProbe<M, P> {

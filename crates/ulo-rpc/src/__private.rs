@@ -86,7 +86,9 @@ pub struct StreamedReplyOnEvent {
 
 /// The first-ranked arm of the reply-shape probe: a `Result` whose `Ok` side is a stream.
 pub trait StreamsInResult {
+    /// `true`: the output streams its reply.
     fn __ulo_streams(&self) -> bool;
+    /// A [`StreamedReplyOnEvent`], which `#[event]`'s `let (): ()` refuses.
     fn __ulo_event_reply(&self) -> StreamedReplyOnEvent;
 }
 
@@ -102,7 +104,9 @@ impl<S: Stream, E> StreamsInResult for &&ReplyShapeProbe<Result<S, E>> {
 
 /// The second-ranked arm of the reply-shape probe: a bare stream.
 pub trait StreamsBare {
+    /// `true`: the output streams its reply.
     fn __ulo_streams(&self) -> bool;
+    /// A [`StreamedReplyOnEvent`], which `#[event]`'s `let (): ()` refuses.
     fn __ulo_event_reply(&self) -> StreamedReplyOnEvent;
 }
 
@@ -118,7 +122,9 @@ impl<S: Stream> StreamsBare for &ReplyShapeProbe<S> {
 
 /// The fallback arm of the reply-shape probe: any output that is no stream.
 pub trait StreamsNot {
+    /// `false`: the output does not stream.
     fn __ulo_streams(&self) -> bool;
+    /// `()`, which `#[event]`'s `let (): ()` accepts.
     fn __ulo_event_reply(&self);
 }
 
@@ -137,6 +143,7 @@ impl<R> StreamsNot for ReplyShapeProbe<R> {
 /// binary here, as `Payload<Option<Bytes>>` is on the request side; on a JSON link `RpcCx::reply`
 /// refuses one that writes raw bytes.
 pub trait BinaryValueInResult {
+    /// Whether the `Ok` side is `Bytes`.
     fn __ulo_binary_value(&self) -> bool;
 }
 
@@ -148,6 +155,7 @@ impl<V: 'static, E> BinaryValueInResult for &ReplyShapeProbe<Result<V, E>> {
 
 /// The fallback arm of the binary-value probe: an output that is not a `Result`.
 pub trait BinaryValueBare {
+    /// Whether the output is `Bytes`.
     fn __ulo_binary_value(&self) -> bool;
 }
 
@@ -160,6 +168,7 @@ impl<R: 'static> BinaryValueBare for ReplyShapeProbe<R> {
 /// `(&&&__ulo_reply).__ulo_binary_stream()`: whether a handler's output is a stream of `Bytes`
 /// items, bare or behind a `Result`, ranked as [`StreamsInResult`] ranks them.
 pub trait BinaryStreamInResult {
+    /// Whether the `Ok` side is a stream of `Bytes` items.
     fn __ulo_binary_stream(&self) -> bool;
 }
 
@@ -174,6 +183,7 @@ where
 
 /// The second-ranked arm of the binary-stream probe: a bare stream.
 pub trait BinaryStreamBare {
+    /// Whether the output is a stream of `Bytes` items.
     fn __ulo_binary_stream(&self) -> bool;
 }
 
@@ -188,6 +198,7 @@ where
 
 /// The fallback arm of the binary-stream probe: any output that is no stream.
 pub trait BinaryStreamNot {
+    /// `false`: the output is no stream.
     fn __ulo_binary_stream(&self) -> bool;
 }
 
@@ -229,16 +240,19 @@ impl<T, V> IntoReplyProbe<T, V> {
 /// The first-ranked arm of the reply probe: `Result<V, E>` with `E: Into<CallError>`, which keeps a
 /// classified error's kind.
 pub trait ViaCallError<M> {
+    /// The handler's output as the call's reply, an `Err` as a [`CallError`] keeping its kind.
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
 /// The second-ranked arm of the reply probe: `Result<V, E>` with `E: Into<BoxError>`.
 pub trait ViaBoxError<M> {
+    /// The handler's output as the call's reply, an `Err` boxed as it stands.
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
 /// The fallback arm of the reply probe: an output that is not a `Result`.
 pub trait ViaValue<M> {
+    /// The handler's output as the call's reply.
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>;
 }
 
@@ -267,6 +281,7 @@ impl<V: Answer<M>, E: Into<BoxError>, M> ViaBoxError<M> for &&&IntoReplyProbe<Rp
 /// ranks below both and above [`ViaValue`], which a `Serialize` `Result` would otherwise reach
 /// and answer as data. Calling it fails on `E: ErrSide`, which nothing satisfies.
 pub trait ViaRefused<M, E> {
+    /// Never callable: the `E: ErrSide` bound is met by no type, so the call fails to compile.
     fn __ulo_into_reply(&self, cx: &RpcCx) -> Result<Reply, BoxError>
     where
         E: ulo_transport::__private::ErrSide;

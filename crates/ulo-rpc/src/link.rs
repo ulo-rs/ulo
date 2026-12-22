@@ -124,10 +124,10 @@ pub trait Link: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// What the link refuses before any I/O and without an app: on a tokio-based link, being built
-    /// outside a runtime and given none; on the NATS, MQTT, Redis and Kafka links, a url that does
-    /// not parse; on the TCP link, a client endpoint that is neither an IP address and port nor a
-    /// host name and port. [`RpcClient::new`](crate::RpcClient::new) calls it and
+    /// What the link refuses before any I/O and without an app, such as a tokio-based link built
+    /// outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not parse, a
+    /// zero `connect_within`, or a TCP client endpoint that is neither an IP address and port nor a
+    /// host name and port. Each link's own `usable` lists what it refuses. [`RpcClient::new`](crate::RpcClient::new) calls it and
     /// refuses the client, and `RpcClientModule` calls it from its init hook, failing the app's
     /// `connect`, so a client's link that can never connect fails where it is set up rather than as
     /// each call's `Unavailable`. It runs when a client takes the link, not when the link is built,
@@ -285,15 +285,22 @@ impl fmt::Debug for ReplyPath {
 
 type Settle = Box<dyn FnOnce(bool) + Send>;
 
-/// How one delivery is settled: acknowledged, or rejected without requeue (an unhandled event, so
-/// it cannot loop on redelivery). A request or event is settled once its handler completes, and an
-/// `in`, `in_end` or `cancel` once the server has handed it to the call it names, a `cancel` after
-/// that call is cancelled. A request the server refuses without running its handler, over the
-/// in-flight limit, once the drain began or for its `deadline-ms`, is acknowledged once the
-/// refusal is sent and left unsettled when the send fails. AMQP and Kafka settle with their broker; a link can also keep a call its
-/// caller cancelled known until the `cancel` settles, its reason written by then. Dropped
-/// unsettled it sends nothing, and a broker redelivers the message once the consumer's channel
-/// closes.
+/// How one delivery is settled: acknowledged, or rejected without requeue.
+///
+/// - A request is acknowledged once its call ends. One the server refuses without running its
+///   handler, over the in-flight limit, once the drain began or for its `deadline-ms`, is
+///   acknowledged once the refusal is sent, and left unsettled when the send fails.
+/// - An event is acknowledged once its handler succeeds or an error handler recovers its failure.
+///   It is rejected when the failure stands, when its deadline passes unrecovered, when its
+///   `deadline-ms` is zero or cannot be read, and when nothing handles its pattern, so it cannot
+///   loop on redelivery. It is left unsettled when it arrives over the in-flight limit or once the
+///   drain has begun, and when its execution is cancelled for a reason other than its deadline.
+/// - An `in`, `in_end` or `cancel` is acknowledged once the server has handed it to the call it
+///   names, a `cancel` after that call is cancelled.
+///
+/// AMQP and Kafka settle with their broker. A link can also keep a call its caller cancelled known
+/// until the `cancel` settles, its reason written by then. Dropped unsettled it sends nothing, and
+/// a broker redelivers the message once the consumer's channel closes.
 pub struct Ack {
     settle: Mutex<Option<Settle>>,
 }
@@ -347,10 +354,12 @@ pub(crate) type SendFrame = Box<dyn Fn(Pattern, Frame, Option<ReplyTo>) -> BoxFu
 /// frame takes its place in the writer's queue when `send` is called, before the returned future
 /// is polled, so a streamed request's `in` items arrive in order with `in_end` last and a `cancel`
 /// follows the request it names. NATS and MQTT hand each frame to their client library's one
-/// command channel as the send is polled. No link writes through a task per frame. A streamed
-/// request's `in`, `in_end` and `cancel` on a broker are held until the server acknowledges the
-/// `open` and then sent in their own order, a `cancel` alone. The same holds for a server's
-/// [`ReplyPath`]s.
+/// command channel as the send is polled. No link writes through a task per frame. The same holds
+/// for a server's [`ReplyPath`]s.
+///
+/// On NATS, RabbitMQ, MQTT and Kafka a streamed request's `in`, `in_end` and `cancel` are held
+/// until the server acknowledges the `open` and then sent in their own order, a `cancel` alone.
+/// TCP and Redis send each at once. UDP carries no streamed request.
 pub struct Outbound {
     /// Publishes a frame on a pattern: called with the pattern, the frame, and the reply's
     /// correlation for a `req` or an `open`, `None` for every other frame.
@@ -649,10 +658,11 @@ impl Capabilities {
         self.unserved_hold
     }
 
-    /// The broker keeps a reply published while the client's connection is down, and the client
-    /// reads it once it reconnects: a Kafka reply topic. A call waiting when the client loses its
-    /// connection is then answered, rather than failed `Unavailable` as on a link whose replies
-    /// the outage loses.
+    /// The broker keeps a reply published while the client is cut off, and the client's consumer
+    /// reads it once it reaches the broker again. A call waiting through the outage is then
+    /// answered, rather than failed `Unavailable` as on a link whose replies the outage loses. On
+    /// Kafka this holds while the client library reconnects on its own. A connection the link opens
+    /// anew reads its reply topic from the end, and not the replies produced before it.
     pub const fn durable_replies(&self) -> bool {
         self.durable_replies.is_none()
     }
@@ -836,7 +846,8 @@ pub enum Ordering {
 
 /// A link's report that nothing listens on the pattern a request named: NATS no-responders, a
 /// Redis receiver count of zero, an AMQP `basic.return`, an MQTT PUBACK or PUBREC with reason
-/// 0x10. `RpcClient` answers it `Unavailable` with `reason: "no_destination"`.
+/// 0x10, or a Kafka topic that does not exist on a broker that creates none. `RpcClient` answers it
+/// `Unavailable` with `reason: "no_destination"`. Kafka alone reports it for an event too.
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct NoDestination {

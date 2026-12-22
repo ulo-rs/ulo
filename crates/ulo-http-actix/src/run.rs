@@ -15,10 +15,17 @@ use ulo::{App, BoxError, Shutdown, Signal};
 
 use crate::Handle;
 
+/// Serves the app and the actix-web server together until `signal` resolves, then shuts both down
+/// in the app's order.
+///
 /// Calls `server.disable_signals().shutdown_timeout(secs).run()`, the drain window from
 /// `AppHandle::drain_timeout()` rounded up to the second, and installs a future that awaits
 /// `handle.stopping()`, calls `ServerHandle::stop(true)`, then awaits the server; answers a future
-/// that awaits `app.serve(signal)`.
+/// that awaits `app.serve(signal)`. The crate root shows a complete call.
+///
+/// Dropping that future before it ends releases the app's servers without running their `close`, as
+/// dropping [`App::serve`]'s future does, and stops actix's workers with no drain: the listener and
+/// every open connection close, a response still streaming cut short.
 ///
 /// The builder work happens before `run` returns, since actix's `HttpServer` is `!Send` and the
 /// running server it yields is not, so the answered future is `Send` and can be spawned. Like

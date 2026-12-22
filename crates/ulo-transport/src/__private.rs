@@ -123,8 +123,8 @@ where
 /// (`ulo::__private`).
 ///
 /// Four arms, ranked by autoref: method lookup on `&&&IntoReplyProbe` tries the impl on
-/// `&&IntoReplyProbe` first, then `&&&IntoReplyProbe`, then `&IntoReplyProbe`, then the bare type, and the first
-/// whose impl where-clauses hold wins. The arms are not disjoint, a `CallError` being an `Error`;
+/// `&&IntoReplyProbe` first, then `&&&IntoReplyProbe`, then `&IntoReplyProbe`, then the bare type,
+/// and the first whose impl where-clauses hold wins. The arms are not disjoint, a `CallError` being an `Error`;
 /// the order decides. The transport is a parameter of the probe type rather than of the method,
 /// since lookup checks an impl's where-clauses and never a method's, and `V: IntoReply<T>` is one
 /// of them. The methods take `&self`, which the ranking needs, so the value sits in a `Cell`.

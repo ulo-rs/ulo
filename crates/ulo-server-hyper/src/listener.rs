@@ -70,7 +70,7 @@ pub trait Listener: Sized + Send + Sync + 'static {
 
     /// Adopts `listener`, a socket `ulo-net` bound or inherited, into the runtime, accepting TLS
     /// under `tls`, the configuration a server's `Tls::load` built, when there is one. Called from
-    /// a server's `bind`, inside the app's runtime; fails when the runtime cannot register the
+    /// a server's `bind`, on the thread polling the app's `listen`; fails when the runtime cannot register the
     /// socket, or when the listener's own runtime is not the one running. The [`Hold`] that
     /// [`BoundListener::into_std`] hands over lives as long as the adopted socket and drops after
     /// it, so an inherited socket returns to the activation table only once this listener has gone.
@@ -151,7 +151,7 @@ impl ReadCount {
 }
 
 /// The most a connection's first counted read takes: hyper's initial read buffer, 8 KiB
-/// (`hyper-1.11.1`, `proto/h1/io.rs:15`). A larger value costs stack on every first read; a
+/// (`hyper-1.12.0`, `proto/h1/io.rs:15`). A larger value costs stack on every first read; a
 /// smaller one splits hyper's first read in two.
 const FIRST_READ: usize = 8 * 1024;
 

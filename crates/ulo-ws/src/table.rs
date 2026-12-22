@@ -513,10 +513,14 @@ impl GatewayTable {
         self.inner.tracker.drain(token).await;
     }
 
-    /// Aborts every connection left and returns once their tasks have ended. Broadcast delivery
-    /// stops with the close of the last table [`start`](Self::start) started, so it goes on for
-    /// another server's gateways while that server serves. A clock that refuses the grace, its
-    /// runtime shut down, aborts the connections at once.
+    /// Aborts every connection left and returns once their tasks have ended. Once a
+    /// [`drain`](Self::drain) has begun, the connections first get half a second to end on their
+    /// own; a clock that refuses that wait, its runtime shut down, aborts them at once. With no
+    /// drain begun they are aborted at once, and their peers read the end of the stream with no
+    /// Close frame. An aborted connection gets no `on_disconnect`.
+    ///
+    /// Broadcast delivery stops with the close of the last table [`start`](Self::start) started, so
+    /// it goes on for another server's gateways while that server serves.
     pub async fn close(&self) {
         let grace = self.inner.runtime.try_sleep(CLOSE_GRACE);
         let grace = Box::pin(async move {

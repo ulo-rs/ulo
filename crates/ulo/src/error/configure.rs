@@ -96,8 +96,8 @@ impl ConfigureErrors {
 
     /// Each failure the `OnModuleDestroy` hooks run after the refusal recorded, in the order they
     /// ran: a `ShutdownFailure::Hook` that panicked, timed out, was skipped once
-    /// `shutdown_timeout` expired, or, for a closure hook, failed to read a parameter. Empty when
-    /// none failed. `Display` writes them after the entries.
+    /// `shutdown_timeout` expired, had its bound refused by the `Timer`, or, for a closure hook,
+    /// failed to read a parameter. Empty when none failed. `Display` writes them after the entries.
     pub fn teardown(&self) -> &[ShutdownFailure] {
         &self.teardown
     }
@@ -150,10 +150,10 @@ impl Error for ConfigureError {}
 type TextFn = Box<dyn Fn(&HashSet<TypeName>) -> String + Send + Sync>;
 
 /// A `prepare` error whose text names types, for a transport crate's `Server::prepare` to answer,
-/// boxed, so the startup report decides how each name prints. The report runs [`TypeName::colliding`] over the names of every
-/// server's `PrepareError` and every failing transport, and calls `text` with the result, so a
-/// type that prints alike with a different type another server names, or with a transport, is
-/// written with its full path.
+/// boxed, so the startup report decides how each name prints. The report runs
+/// [`TypeName::colliding`] over the names of every server's `PrepareError` and every failing
+/// transport, and calls `text` with the result, so a type that prints alike with a different type
+/// another server names, or with a transport, is written with its full path.
 ///
 /// `text` writes each name in `names` with `{:#}` when the set it receives holds it, and with
 /// `{}` otherwise. `Display` on a `PrepareError` alone collides its own names.

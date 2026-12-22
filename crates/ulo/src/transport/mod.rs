@@ -73,7 +73,9 @@ pub trait Transport: 'static {
     /// transport's name in [`HandlerInfo::transport`](crate::HandlerInfo::transport) and
     /// [`BoundAddr::transport`](crate::BoundAddr::transport). The shipped keys are `http`, `ws`,
     /// `ws_connect`, `rpc` and `grpc`; a key is a Rust identifier, unique among the transports an
-    /// application uses.
+    /// application uses. `ws_connect` is the connection phase of a WebSocket gateway, whose
+    /// handler `ulo-ws` mounts itself: no method carries the key, so no `#[guards(..)]` entry can
+    /// be scoped to it.
     ///
     /// A transport's handler attribute emits
     /// `const __ULO_KEY_<name>: &'static str = <Tr as Transport>::KEY;` beside each handler's mount

@@ -83,6 +83,9 @@ impl<T> ConfigModule<T> {
     /// Refuses the start at `connect`, instead of warning, when a key was supplied that no section
     /// read: the init hook fails with a [`ConfigError`] listing each such key with its origin.
     ///
+    /// A `T` with a `#[serde(flatten)]` field reads every key at that field's level, so a misspelt
+    /// key there is neither refused nor warned about.
+    ///
     /// Over a configuration with an [`Env::process()`](crate::Env::process) that has no prefix,
     /// `wire()` refuses the module instead: every process has variables nothing reads, so the start
     /// could not succeed. Give the `Env` a prefix.

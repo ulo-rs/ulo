@@ -223,9 +223,9 @@ impl MigrationProbe {
         MigrationProbe::default()
     }
 
-    /// Called by the host's migrations as a replica reaches them, before the real migrator runs;
-    /// returns how many replicas have arrived, this one included. The host holds the replica until
-    /// a second arrives, or briefly gives up, so that without a lock the two start together.
+    /// Counts a replica as having reached the migrations, and returns how many have, this one
+    /// included. [`rendezvous`](Self::rendezvous) calls it, so a host's migrations call it directly
+    /// only where they hold the replica in a way of their own; calling both counts a replica twice.
     pub fn arrive(&self) -> usize {
         self.arrivals.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -262,8 +262,7 @@ impl MigrationProbe {
     /// own client; the latest replaces the earlier. A migration scenario fails, naming this method,
     /// when no migration called it.
     ///
-    /// The reader is a [`Reader`] answering
-    /// how many rows the table holds, zero where it does not exist yet:
+    /// The [`Reader`] answers how many rows the table holds, zero where it does not exist yet:
     ///
     /// ```
     /// use std::sync::Arc;
@@ -302,6 +301,12 @@ impl MigrationProbe {
 /// [`restore`](Self::restore) only in the scenarios about an outage, and drops the environment when
 /// it returns. `start`, `cut` and `restore` run unbounded: one that never returns hangs its
 /// scenario. The README's first run implements it over an in-memory store.
+///
+/// A scenario may call the options methods more than once and in any order. The lazy scenario and
+/// the one for a `create` that connects read [`options`](Self::options) after [`cut`](Self::cut), so
+/// the options name an address that stays valid through an outage, a relay that keeps listening, and
+/// not one the cut removes. A scenario that cuts calls [`restore`](Self::restore) before it returns;
+/// one that fails first drops the environment still cut.
 pub trait Host: Sized + Send + Sync + 'static {
     /// The runtime the scenarios run on: `OnTokio`, behind the `tokio` feature.
     type Harness: Harness;
@@ -348,8 +353,11 @@ pub trait Host: Sized + Send + Sync + 'static {
     /// refuses `.lazy()` at registration; that host declares its capabilities without `lazy_start`.
     fn lazily(&self, module: StoreModule<Self::Store>) -> StoreModule<Self::Store>;
 
-    /// `module.migrate(..)` with the migrations the lock scenario runs, ordinary DDL that records
-    /// in `run` each time it is applied; a store without a migrator returns `module` unchanged.
+    /// `module.migrate(..)` with one migration, a plain `CREATE TABLE`, for the three migration
+    /// scenarios. Each run hands `run` a reader of the version table through
+    /// [`MigrationProbe::reads_with`] and waits at [`MigrationProbe::rendezvous`], then calls the
+    /// store's migrator. A store without a migrator returns `module` unchanged.
+    ///
     /// Every call answers the same migrations, so two apps given them against one server race to
     /// apply one set.
     fn migrating(&self, module: StoreModule<Self::Store>, run: MigrationProbe) -> StoreModule<Self::Store>;

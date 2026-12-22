@@ -51,12 +51,15 @@
 //! A server's Pub/Sub connection that drops is reconnected, an attempt every 500 ms until one
 //! succeeds, each attempt ending at [`connect_within`](Redis::connect_within) when Redis accepts
 //! the connection and does not answer, and its channels subscribed again; what was published
-//! meanwhile is lost. Its
-//! publisher connection is the redis crate's `ConnectionManager`, which reconnects after a lost
-//! connection. A client's reply channel is never subscribed again: when the client's Pub/Sub
-//! connection drops, every call waiting on it fails `Unavailable`, and the next call connects
-//! again under a new reply channel. A server's `listen` and a client's connect wait for Redis at
-//! most [`connect_within`](Redis::connect_within), 30 s unset, and fail with [`ConnectTimedOut`]
+//! meanwhile is lost. Each side publishes through the redis crate's `ConnectionManager`, which
+//! reconnects after a lost connection but does not retry the publish that found it lost: the first
+//! publish on a connection Redis has closed fails with the connection's error. After a Redis
+//! restart a server's first reply is lost and its caller waits out its own `Timeout`; a client's
+//! first publish after Redis closed its publisher connection fails the call `Unavailable`. A
+//! client's reply channel is never subscribed again: when the client's Pub/Sub connection drops,
+//! every call waiting on it fails `Unavailable`, and the next call connects again under a new reply
+//! channel. A server's `listen` and a client's connect wait for Redis at most
+//! [`connect_within`](Redis::connect_within), 30 s unset, and fail with [`ConnectTimedOut`]
 //! when it runs out.
 //!
 //! # A pattern nothing handles
@@ -70,10 +73,21 @@
 //!
 //! # Limits
 //!
-//! The link sets no frame limit of its own; Redis's limits on a command's argument and on a
-//! subscriber's output buffer apply. A server's inbound queue is unbounded, and a request over the
-//! server's `max_inflight` is refused `unavailable` with a `RetryAfter` detail rather than left in
-//! Redis.
+//! The link sets no frame limit of its own, and Redis's limits on a frame apply to both sides:
+//!
+//! - `proto-max-bulk-len`, 512 MiB by default. A `PUBLISH` over it is refused with a protocol
+//!   error and Redis closes the publisher's connection: the call that carried the frame fails
+//!   `Unavailable` naming the error, and the next publish on that connection fails once more
+//!   before the connection manager has reconnected. A reply over it is lost, and so is the next
+//!   reply published on that connection, their callers waiting out their own `Timeout`.
+//! - `client-output-buffer-limit` for `pubsub` clients, 32 MiB hard and 8 MiB over 60 s by
+//!   default. Redis closes a subscriber whose queued messages pass it. A client's reply
+//!   connection closed this way fails every call waiting on it `Unavailable` (the connection
+//!   drop above); a server's request connection closed this way loses every message queued for it
+//!   and whatever is published before the reconnect, whose callers wait out their own `Timeout`.
+//!
+//! A server's inbound queue is unbounded, and a request over the server's `max_inflight` is
+//! refused `unavailable` with a `RetryAfter` detail rather than left in Redis.
 //!
 //! # The wire
 //!

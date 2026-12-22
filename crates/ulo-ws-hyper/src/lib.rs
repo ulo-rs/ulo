@@ -166,14 +166,16 @@ impl<L: Listener> ServerOn<L> {
         self
     }
 
-    /// How long the upgrade request's head may take: 30 seconds at `Bound::Default`.
+    /// How long the upgrade request's head may take: 30 seconds at `Bound::Default`, no limit at
+    /// `Bound::Unbounded`.
     /// `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn header_timeout(mut self, timeout: Bound) -> Self {
         self.header_timeout = timeout;
         self
     }
 
-    /// How long a TLS handshake may take: 30 seconds at `Bound::Default`.
+    /// How long a TLS handshake may take: 30 seconds at `Bound::Default`, no limit at
+    /// `Bound::Unbounded`.
     /// `Bound::After(Duration::ZERO)` is refused in `prepare`.
     pub fn handshake_timeout(mut self, timeout: Bound) -> Self {
         self.handshake_timeout = timeout;

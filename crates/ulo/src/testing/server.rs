@@ -9,8 +9,8 @@ use crate::{BoundAddr, Servers};
 
 /// An app bound and serving, started by [`start_on`](Self::start_on). The runtime is the one the
 /// [`TestApp`] was given and the listener is the one the server names, so the core binds nothing
-/// itself: `ulo_runtime_tokio::testing::start` serves on tokio, and a smol test passes a smol
-/// server to `start_on`.
+/// itself. `ulo_runtime_tokio::testing::start` and `ulo_runtime_smol::testing::start` set the
+/// runtime and call `start_on`.
 ///
 /// Dropping it without [`close`](Self::close) aborts the serving task without running the app's
 /// shutdown. The listener is released when the runtime next runs the aborted task, not inside the
@@ -65,7 +65,10 @@ impl TestServer {
     /// # Errors
     ///
     /// What `wire`, `connect`, `bind` and `listen` report; an app without a runtime is refused by
-    /// `listen` as `StartupError::Bind` carrying [`RuntimeMissing`](crate::RuntimeMissing).
+    /// `listen` as `StartupError::Bind` carrying [`RuntimeMissing`](crate::RuntimeMissing). A
+    /// controller whose transport none of `servers` serves is refused as `StartupError::Configure`;
+    /// `TestApp` has no `unserved`, so bind a server for each transport the graph mounts, or
+    /// replace the module holding the controller.
     pub async fn start_on(app: impl Into<TestApp>, servers: impl Servers) -> Result<TestServer, StartupError> {
         let bound = servers.bind_to(app.into().connect().await?).listen().await?;
         let addresses = bound.addresses();

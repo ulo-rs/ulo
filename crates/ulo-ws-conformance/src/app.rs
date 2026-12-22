@@ -51,8 +51,8 @@ pub(crate) const AS_REFUSED: &str = "refused-code";
 /// The `RetryAfter` detail [`AS_RATE_LIMITED`] and [`AS_UNAVAILABLE`] carry.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The message every error [`RefusedByError`] fails with, which the connection's close reason
-/// carries.
+/// The message of every `CallError` [`RefusedByError`] fails with, which the connection's close
+/// reason carries. The `ConnectRefused` of [`AS_REFUSED`] carries [`OWN`]'s reason instead.
 pub(crate) const BY_ERROR: &str = "refused by the guard's error";
 
 /// The close code [`AS_OWN_CODE`]'s error sets through `WithCloseCode`.

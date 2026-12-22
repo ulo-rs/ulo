@@ -11,8 +11,9 @@ use crate::handler::HttpHandler;
 use crate::response::Response;
 
 /// The HTTP transport, key `"http"`: `#[guards(http = AuthGuard)]` scopes an entry to its
-/// handlers. Its inputs, [`RequestHead`] and [`ClientAddr`], are seeded into every request's
-/// execution and declared by the transport itself, so an application imports no module for them.
+/// handlers. Its inputs, [`RequestHead`] and [`ClientAddr`], are declared by the transport itself,
+/// so an application imports no module for them. `RequestHead` is seeded into every request's
+/// execution, `ClientAddr` into those whose backend or host reports a peer address.
 pub struct Http;
 
 impl Transport for Http {

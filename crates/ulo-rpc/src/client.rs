@@ -211,9 +211,10 @@ impl fmt::Display for ZeroBytes {
 
 impl Error for ZeroBytes {}
 
-/// A link a client cannot use, refused before any call: its [`Link::usable`] failed, a tokio-based
-/// link built outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not
-/// parse, or a TCP endpoint that is neither an IP address and port nor a host name and port.
+/// A link a client cannot use, refused before any call because its [`Link::usable`] failed. Among
+/// the causes: a tokio-based link built outside a runtime and given none, a NATS, MQTT, Redis or
+/// Kafka url that does not parse, a zero `connect_within`, or a TCP endpoint that is neither an IP
+/// address and port nor a host name and port.
 /// [`RpcClient::new`] answers it, and `RpcClientModule`'s init hook fails the app's `connect` with
 /// it.
 #[derive(Debug)]
@@ -431,9 +432,10 @@ impl RpcClient {
     /// ```
     ///
     /// A link that can never connect is refused here as [`UnusableLink`], where the mistake is
-    /// made, rather than failing each call `Unavailable`: [`Link::usable`] decides, a tokio-based
-    /// link built outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not
-    /// parse, or a TCP endpoint that is neither an IP address and port nor a host name and port.
+    /// made, rather than failing each call `Unavailable`. [`Link::usable`] decides. It refuses, for
+    /// example, a tokio-based link built outside a runtime and given none, a NATS, MQTT, Redis or
+    /// Kafka url that does not parse, a zero `connect_within`, and a TCP endpoint that is neither an
+    /// IP address and port nor a host name and port.
     /// Nothing else about the link is checked before its first call.
     ///
     /// The client owns the link. Once its last clone and the last call it made are dropped, it
@@ -600,8 +602,13 @@ impl RpcClient {
         (self.inner.link_close)().await
     }
 
-    /// A request answered by one reply. A `Res` of `Bytes` on a link that carries no binary
-    /// payload fails the call `binary_unsupported` before it connects, as a `Bytes` request does.
+    /// A request answered by one reply, sent when the returned [`Call`] is awaited. `pattern` is
+    /// used as written. A `Res` of `Bytes` on a link that carries no binary payload fails the call
+    /// `binary_unsupported` before it connects, as a `Bytes` request does.
+    ///
+    /// Awaiting it yields the reply decoded as `Res`, or an [`RpcError`]: the server's `err`, or
+    /// the client's or link's own failure, listed on [`RpcError`]. A reply that does not decode as
+    /// `Res` fails `Internal`.
     pub fn request<Req, Res>(&self, pattern: &str, req: &Req) -> Call<Res>
     where
         Req: Serialize + ?Sized,
@@ -611,10 +618,21 @@ impl RpcClient {
         Call { _res: PhantomData, spec: Spec::new(self, pattern, Shape::Unary, Request::One(payload)) }
     }
 
-    /// An event, answered by nothing. It reaches one of the server instances listening on
-    /// `pattern`, or each of them where the pattern's handler is declared `every_instance`
-    /// ([`Instances`](crate::Instances)): the servers decide, and the client publishes alike under
-    /// either.
+    /// An event, answered by nothing, published when the returned [`Emit`] is awaited. It reaches
+    /// one of the server instances listening on `pattern`, or each of them where the pattern's
+    /// handler is declared `every_instance` ([`Instances`](crate::Instances)): the servers decide,
+    /// and the client publishes alike under either. A `#[message]` handler on the pattern runs and
+    /// its reply is discarded, unless it takes a streamed request: the server then rejects the
+    /// event without running it and logs a `warn`.
+    ///
+    /// Awaiting it resolves once the link has accepted the frame, which says nothing of whether a
+    /// handler ran. It fails with an [`RpcError`] when the call is refused before it is sent, as
+    /// [`request`](Self::request)'s are, when the client is closed or cannot connect, when its
+    /// timeout passes, or when the link refuses the frame, such as one over its size limit.
+    ///
+    /// An event to a pattern nothing listens on is lost, and the await still answers `Ok`. Kafka is
+    /// the exception, on a broker that does not create topics: the publish fails with the reason
+    /// `"no_destination"`, or with `Timeout` when the call's timeout passes first.
     pub fn emit<T: Serialize + ?Sized>(&self, pattern: &str, data: &T) -> Emit {
         let payload = encode(self.inner.codec, data);
         Emit { spec: Spec::new(self, pattern, Shape::Unary, Request::One(payload)) }
@@ -1419,7 +1437,8 @@ fn cancellation(reason: Option<CancelReason>) -> RpcError {
     }
 }
 
-/// A call answered by one reply, sent when awaited.
+/// A call answered by one reply, sent when awaited. Dropping the awaited call before its reply
+/// arrives sends `cancel`, so the server stops the handler.
 #[must_use = "a call is sent when awaited"]
 pub struct Call<Res> {
     pub(crate) _res: PhantomData<fn() -> Res>,
@@ -1610,10 +1629,11 @@ impl<Res> StreamCall<Res> {
         self
     }
 
-    /// The longest silence the client tolerates between reply frames, the first counted from when
-    /// the call is awaited. A frame not arriving within it ends the stream with `Timeout`, and
-    /// dropping the stream then sends `cancel`. It is not sent to the server, and the client's
-    /// timeout does not apply to a stream.
+    /// The longest the client waits for the next reply frame, each wait counted from when the
+    /// stream is polled for it, so time the caller spends between two items does not count. Opening
+    /// the call, its connect included, is bounded by the same duration, counted from when the call
+    /// is awaited. A frame not arriving within it ends the stream with `Timeout` and sends `cancel`
+    /// at once. It is not sent to the server, and the client's timeout does not apply to a stream.
     ///
     /// `Bound::Default`, which a call that never sets it has, takes the client's
     /// [`idle_timeout`](RpcClient::idle_timeout), none unless the client set one;
@@ -1715,8 +1735,13 @@ fn replies<Res: DeserializeOwned + Send + 'static>(
     Box::pin(items)
 }
 
-/// A stream of replies: `item` frames decoded as `Res`, ending at `end`, or with one `Err` at an
-/// `err`. Dropped before its end, it sends `cancel`.
+/// A stream of replies: `item` frames decoded as `Res`, ending at `end`. A server that answers one
+/// `res` instead gives a stream of that one value. An `err`, a passed bound, a lost connection or
+/// an overflow yields one `Err`, and the stream ends after it.
+///
+/// An item that does not decode as `Res` yields an `Err` of kind `Internal` and does not end the
+/// stream: the items after it still arrive. A caller that stops at the first `Err` drops the
+/// stream, and a stream dropped before its end sends `cancel`.
 pub struct RpcStream<Res> {
     pub(crate) items: BoxStream<'static, Result<Res, RpcError>>,
 }
@@ -1737,7 +1762,7 @@ impl<Res> Stream for RpcStream<Res> {
 ///
 /// | Condition | Kind | Reason |
 /// | --- | --- | --- |
-/// | the call's timeout, deadline or idle timeout passed | `Timeout` | |
+/// | the call's timeout, deadline or idle timeout passed, or the deadline of the execution it was made `.within` | `Timeout` | |
 /// | a lost connection, a broker refusal, a link that could not connect, a cancelled calling execution, a server draining, a server whose link stopped delivering | `Unavailable` | |
 /// | a server over its in-flight limit, with a `RetryAfter` detail | `Unavailable` | |
 /// | a link that did not connect within its `connect_within` | `Unavailable` | `connect_timed_out` |
@@ -1752,6 +1777,9 @@ impl<Res> Stream for RpcStream<Res> {
 /// | a binary payload or reply type on a JSON link | `BadRequest` | `binary_unsupported` |
 /// | a handler answering raw bytes it did not declare, `Some(Bytes)` among them, on a JSON link | `Internal` | `binary_unsupported` |
 /// | a payload that does not serialize | `BadRequest` | |
+/// | a payload the server cannot parse, or, on a CBOR link, one that does not fit the handler's type | `BadRequest` | |
+/// | a JSON payload that parses and does not fit the handler's type, or one [`Valid`](crate::Valid) refuses | `Unprocessable` | |
+/// | one payload sent to a handler that takes a streamed request, or a streamed request to one that takes one payload | `BadRequest` | |
 /// | a zero timeout, deadline or idle timeout | `BadRequest` | `zero_timeout` |
 /// | a reserved header set with `.header` | `BadRequest` | `reserved_header` |
 /// | a `deadline-ms` the server cannot read | `BadRequest` | `bad_deadline` |
@@ -1759,6 +1787,7 @@ impl<Res> Stream for RpcStream<Res> {
 /// | a link refusing to connect as [`Misconfigured`] | `Internal` | `misconfigured_link` |
 /// | a handler that answered a stream where it declares one reply | `Internal` | `shape_mismatch` |
 /// | a request frame the link cannot encode, or a reply that does not decode | `Internal` | |
+/// | a reply frame the server's link cannot encode, or one over the server link's limit | `Internal` | |
 ///
 /// A pattern nothing handles answers `Timeout` on a link that signals no miss. A connect or a link
 /// task that panicked answers `Unavailable` holding the redacted panic as its `source()`, so
@@ -2243,8 +2272,9 @@ mod tests {
         assert_eq!(link.sent(), vec![("req", Some("1".to_owned())), ("req", Some(u64::MAX.to_string()))], "each stream's `deadline-ms`");
     }
 
-    /// `traceparent` is an ordinary header. A caller sets it with `.header` to propagate
-    /// trace context, and the client sends it as set on a request and a stream, refusing neither.
+    /// `traceparent` is an ordinary header on a call with no `.within`. A caller sets it with
+    /// `.header` to propagate trace context, and the client sends it as set on a request and a
+    /// stream, refusing neither.
     #[tokio::test]
     async fn a_caller_s_traceparent_is_sent_as_set() {
         const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -2833,7 +2863,7 @@ mod tests {
         assert!(waited.is_ok(), "{what} did not happen within 5s");
     }
 
-    /// M7: the item past a stream's limit sends the call's `cancel` before the caller has read
+    /// The item past a stream's limit sends the call's `cancel` before the caller has read
     /// anything, since the overflow error that follows the held items would otherwise reach a
     /// caller who, reading slowly, gives the server no signal until then. The caller reads the
     /// held items and then `Unavailable` with the reason `overflow`; what arrives afterwards is
@@ -3277,7 +3307,7 @@ mod tests {
         ulo_runtime_tokio::Tokio::from_handle(handle)
     }
 
-    /// N2: a call whose client's runtime has shut down cannot be timed, and fails `Unavailable`
+    /// A call whose client's runtime has shut down cannot be timed, and fails `Unavailable`
     /// naming the refusal rather than `Timeout`, a request and a stream's wait for a frame alike:
     /// no time passed. The stream's opening, written in its first poll, keeps its answer.
     #[tokio::test]

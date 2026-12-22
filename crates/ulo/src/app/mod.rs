@@ -52,16 +52,18 @@ use crate::type_name::TypeName;
 
 pub use handle::{AppHandle, Phase};
 
-/// Wired: the graph is built and every wiring error has been reported. Nothing is built yet.
-/// [`App::connect`] moves on; [`App::handlers`] reads the routes without building anything.
+/// Typestate of an [`App`] after [`AppBuilder::wire`]: the graph is built and validated, and
+/// nothing is constructed. [`App::connect`] moves on; [`App::handlers`] reads the routes without
+/// building anything.
 pub enum Wired {}
 
-/// Connected: singletons built, readiness checks passed, init and bootstrap hooks run. The app
-/// answers lookups and runs standalone executions here; [`App::bind`] queues a transport and
-/// [`App::listen`] binds them.
+/// Typestate of an [`App`] after [`App::connect`]: singletons built, readiness checks passed, init
+/// and bootstrap hooks run. The app answers lookups and runs standalone executions here;
+/// [`App::bind`] queues a transport and [`App::listen`] binds them.
 pub enum Connected {}
 
-/// Bound: every transport holds its sockets. [`App::serve`] consumes this state.
+/// Typestate of an [`App`] after [`App::listen`]: every queued transport holds its sockets.
+/// [`App::serve`] consumes this state. Not the timeout enum [`crate::Bound`].
 pub enum Bound {}
 
 /// A ulo application, in typestate `S`.
@@ -332,12 +334,13 @@ impl AppBuilder {
         self
     }
 
-    /// How long the shutdown waits for in-flight executions to end on their own, from the moment
-    /// the transports stop accepting; ten seconds unset, and zero on an app with no `Timer`, which
-    /// cannot take this knob. Those still alive when it ends are
-    /// cancelled, and those whose answer was not committed are counted in `Shutdown::abandoned`.
-    /// Zero cancels them at once. An earlier
-    /// [`shutdown_timeout`](Self::shutdown_timeout) expiry ends the drain too.
+    /// How long the shutdown waits for in-flight executions to end on their own, counted from the
+    /// moment the transports stop accepting. Ten seconds unset. An app with no `Timer` drains for
+    /// zero time, and `wire()` refuses this knob there as `WiringError::KnobWithoutTimer`.
+    /// Executions still alive when the window ends are cancelled,
+    /// and those whose answer was not committed are counted in `Shutdown::abandoned`. Zero cancels
+    /// them at once. An earlier [`shutdown_timeout`](Self::shutdown_timeout) expiry ends the drain
+    /// too.
     pub fn drain_timeout(mut self, d: Duration) -> Self {
         self.config.drain_timeout = Some(d);
         self
@@ -347,7 +350,11 @@ impl AppBuilder {
     /// leaves each step to its own bounds. Set it a few seconds under the orchestrator's grace
     /// period. When it expires, a hook mid-run is dropped as `TimedOut { limit: ShutdownCap }`,
     /// hooks not yet started are `Skipped`, an open drain ends, and each transport's `close` gets
-    /// one poll. It also caps the destroy hooks a failed `connect` runs. Zero is accepted.
+    /// one poll. It also caps the clean-up of a failed `connect`, `listen` or
+    /// [`load`](AppHandle::load), counted from that clean-up's start. Zero is accepted and expires
+    /// the cap at the trigger: every hook is `Skipped` and each `close` gets
+    /// one poll. An app with no `Timer` cannot take this knob; `wire()` refuses it as
+    /// `WiringError::KnobWithoutTimer`.
     pub fn shutdown_timeout(mut self, d: Duration) -> Self {
         self.config.shutdown_timeout = Some(d);
         self
@@ -401,8 +408,9 @@ impl AppBuilder {
     /// wherever it is served, so `unserved::<ulo_ws::Ws>()` passes gateways on the HTTP server's
     /// port and on their own alike, and `unserved::<ulo_http::Http>()` passes those on the HTTP
     /// server's port too, which no HTTP server is there to serve. A server bound for `T` still
-    /// serves its controllers. An app that never calls `listen()`, a job running `App::execute`
-    /// or a test through `TestApp`, needs none of this.
+    /// serves its controllers. An app that never calls `listen()`, or a job running
+    /// `App::execute`, needs none of this. A test through `TestApp` needs none either, but one
+    /// through `TestServer` or `testing::start` serves, so it does.
     pub fn unserved<T: Transport>(mut self) -> Self {
         self.config.unserved.push(TypeName::of::<T>());
         self
@@ -454,15 +462,14 @@ impl App<Wired> {
     /// constructions, checks or hooks run at once.
     ///
     /// Then, under `TraceMode::On`, resolves the `dyn TraceSource` the root module sees, if one is
-    /// bound, for [`AppHandle::trace_source`] to answer. A source that two exports answer or that
-    /// is bound per execution fails the connect as `ConnectError::TraceSource`, and one whose
-    /// construction fails as `ConnectError::Construct` naming it.
+    /// bound, for [`AppHandle::trace_source`] to answer. A source bound per execution fails the
+    /// connect as `ConnectError::TraceSource`, and one whose construction fails as
+    /// `ConnectError::Construct`. Two exports that both answer it are refused earlier, by `wire()`.
     ///
     /// Each construction, check and hook runs under its [`Bound`](crate::Bound) with panics caught.
     /// Dropping the returned future drops the app: the walk stops at its current await and no
-    /// destroy hook runs. A [`ModuleRef`] or handle a constructor kept then
-    /// answers `LookupError::Closed` and opens no execution, and the singletons built so far drop
-    /// with the last of them.
+    /// destroy hook runs. A [`ModuleRef`] a constructor kept then answers `LookupError::Closed` and
+    /// opens no execution, and the singletons built so far drop with the last of them.
     ///
     /// # Errors
     ///
@@ -529,6 +536,10 @@ impl App<Connected> {
 
     /// Prepares every queued transport, then binds them in the order they were queued.
     ///
+    /// An app a handle's `close` has already shut down is not refused: its transports bind and
+    /// `listen` answers `Ok`, [`serve`](App::serve) returns that shutdown's outcome at once, and the
+    /// servers drop without their `close`.
+    ///
     /// # Errors
     ///
     /// 1. `prepare` on every server: route tables, duplicate checks, TLS loading, CORS
@@ -557,12 +568,21 @@ impl App<Connected> {
     /// destroy step runs them, each under its bound and all under a `shutdown_timeout` cap that
     /// starts as the clean-up does. What they record is in `Bind`'s `teardown` or in
     /// [`ConfigureErrors::teardown`](crate::ConfigureErrors::teardown). No before-shutdown or
-    /// on-shutdown hook runs, the app never having served. The clean-up is the app's one shutdown: a
-    /// `close` on a handle taken earlier that arrives during it waits for it and runs no hook again,
-    /// and one arriving once `listen` has returned answers [`ShutdownFailure::Dropped`]. The
-    /// singletons drop with the app's shared state, at its last handle's drop. Dropping the returned
-    /// future drops the app and stops the clean-up at its current await: a `close` already called
-    /// on a handle resumes the shutdown, and without one the hooks not yet run never run.
+    /// on-shutdown hook runs, the app never having served.
+    ///
+    /// A `close` on a handle taken earlier may meet the clean-up. The app has one shutdown, and
+    /// which of the two runs the hooks depends on when the `close` is first polled:
+    /// - Before the destroy step has begun, which includes while the bound servers close: the
+    ///   `close` runs the whole shutdown, its before-shutdown and on-shutdown hooks included, and
+    ///   its outcome reports the hooks that failed. `listen` waits for it, and `teardown` holds the
+    ///   servers' `close` failures alone.
+    /// - During the destroy step: the `close` waits for it, runs no hook again and answers `Ok`,
+    ///   even when a destroy hook failed. That failure is in `listen`'s `teardown` alone.
+    /// - Called once `listen` has returned: it answers [`ShutdownFailure::Dropped`].
+    ///
+    /// The singletons drop with the app's shared state, at its last handle's drop. Dropping the
+    /// returned future drops the app and stops the clean-up at its current await: a `close` already
+    /// called on a handle resumes the shutdown, and without one the hooks not yet run never run.
     pub async fn listen(mut self) -> Result<App<Bound>, StartupError> {
         let mut queued = std::mem::take(&mut self.servers);
         if self.shared.config.runtime.is_none()

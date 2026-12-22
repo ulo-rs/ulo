@@ -72,12 +72,26 @@
 //! The driver derives a SCRAM key on the thread that polls the connect, and the store leaves it
 //! there. In a release build that holds the thread for single milliseconds. In a debug build it
 //! holds it for about 80 ms, so an application on a one-thread runtime in debug with
-//! authentication sees a stall of that length per connect: the driver's cost, not the store's.
+//! authentication sees a stall of that length: the driver's cost, not the store's. The driver
+//! keeps the key for the life of the process, so later connections with the same credentials do
+//! not derive it again.
+//!
+//! # An unreachable server
+//!
+//! One attempt lasts the driver's server selection timeout, 30 s unless the URI sets
+//! `serverSelectionTimeoutMS`. The default `connect_within` is 30 s too, so a server that is down
+//! gets one attempt; the driver looks for a server throughout it, so one that comes up in that time
+//! is found. The start error then names the bound alone. A shorter `serverSelectionTimeoutMS` with
+//! `.retries(..)` ends the start inside the bound, with the driver's reason.
 //!
 //! # TLS
 //!
-//! TLS is the driver's, set in the URI (`tls=true`, `tlsCAFile`). A TLS configuration the driver
-//! refuses is `Permanent`. No test exercises a TLS connection to MongoDB.
+//! TLS is the driver's, set in the URI: `tls=true` verifies the server against the webpki roots,
+//! and `tlsCAFile=<path>` against that file's certificates in their place. A `tlsCAFile` that
+//! cannot be read is `Permanent`. A server certificate the driver refuses is not: the driver reports
+//! it as a server selection timeout, so the start retries it to the `connect_within` bound, and a
+//! `tlsCAFile` holding no certificate fails the same way. No test of this crate exercises a TLS
+//! connection to MongoDB.
 
 // The SCRAM figures: against a Mongo 5.0.6 server with a root user and `--auth`, over ten runs of
 // the stall scenario (`connecting_does_not_stall_the_thread`, one-thread runtime, 5 ms ticker),

@@ -54,11 +54,11 @@
 //!
 //! # When nothing handles a pattern
 //!
-//! - At QoS 1 and 2, a broker answers a request on a topic nothing subscribes with PUBACK or
+//! - At QoS 1 and 2, a broker may answer a request on a topic nothing subscribes with PUBACK or
 //!   PUBREC reason 0x10, No Matching Subscribers, which the client reports as `Unavailable` with
-//!   `reason: "no_destination"`. MQTT 5 lets a broker send that code without requiring it;
-//!   Mosquitto, the broker the crate's suite runs against, sends it. A broker answering success
-//!   instead leaves the caller to its own `Timeout`.
+//!   `reason: "no_destination"`. MQTT 5 does not require a broker to send that code, and one
+//!   answering success instead leaves the caller to its own `Timeout`. Mosquitto 2.0.18 sends it at
+//!   QoS 1 and answers success at QoS 2.
 //! - At QoS 0 nothing is acknowledged, and the caller sees its own `Timeout`.
 //! - An event on such a topic is dropped at any QoS, and the emit succeeds.
 //! - A server routes by the exact topic. A handler pattern holding an MQTT wildcard, `+` or `#`,
@@ -94,10 +94,13 @@
 //!   and to `ulo/rpc/control`, and publishes to the callers' reply topics. A client's connection
 //!   publishes to the patterns' topics and `ulo/rpc/control`, and subscribes to
 //!   `ulo/rpc/reply/<client-id>`. Each connection's client id is `ulo-` and 16 hexadecimal
-//!   characters.
+//!   characters. The link does not report a publish the broker refuses to authorize: the caller of
+//!   a request sees its own `Timeout`, and an emit succeeds. Mosquitto 2.0.18 grants a subscription
+//!   its access list denies the messages of, so a server denied a pattern's topic still listens and
+//!   receives nothing on it.
 //! - Credentials, where the broker asks for them, written in the url as
-//!   `mqtt://user:password@host`, not percent-decoded. A password holding `/`, `?` or `#` cannot
-//!   be written there ([`Mqtt::url`]).
+//!   `mqtt://user:password@host` and percent-decoded, so a password holding `/`, `?`, `#`, `:` or
+//!   `@` is written `%2F`, `%3F`, `%23`, `%3A` or `%40` ([`Mqtt::url`]).
 //!
 //! The link announces a Receive Maximum of 65,535, MQTT 5's largest, so the broker holds back no
 //! publish for its flow control until that many are unacknowledged; Mosquitto otherwise applies its

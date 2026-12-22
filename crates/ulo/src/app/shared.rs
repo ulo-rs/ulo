@@ -131,8 +131,8 @@ impl AppShared {
     /// - an alias through its target, a coerced key through its source instance;
     /// - through an execution that has ended, `ExecutionEnded` whatever the binding's scope.
     ///
-    /// A build inside a call runs under `CONSTRUCT_TIMEOUT` with panics caught, and fails as
-    /// `LookupError::Construct` with the reason redacted.
+    /// A build inside a call runs under the binding's construction bound with panics caught, and
+    /// fails as `LookupError::Construct` with the reason redacted.
     ///
     /// The store and the execution cache hold an instance as its recipe built it, which is what
     /// a trait hook downcasts to. The answer is in the type of the binding's primary key: a

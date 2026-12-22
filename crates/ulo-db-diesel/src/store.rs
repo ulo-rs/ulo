@@ -297,7 +297,7 @@ mod postgres {
     /// rounds of HMAC-SHA-256 inside the connect future, which in an unoptimised build takes tens
     /// of milliseconds; polled on the runtime's own thread it stalls every other task there. The
     /// connection's driver task is spawned from inside the blocking task, which runs on the app's
-    /// runtime's blocking pool, so it lands on the app's runtime.
+    /// runtime's blocking pool, so it runs on the app's runtime.
     fn establish<'a>(given: &Given, url: &'a str) -> BoxFuture<'a, ConnectionResult<AsyncPgConnection>> {
         let given = given.clone();
         let url = url.to_owned();

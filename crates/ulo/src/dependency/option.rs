@@ -6,6 +6,10 @@ use crate::scope::{AllowedIn, Scope};
 /// `None` exactly when `S` would fail with `LookupError::NotFound`: a key no module binds, an
 /// extension no guard has written, an input this execution did not seed. Every other error
 /// propagates: a construction failure, `ExecutionRequired`, an ambiguous key or module.
+///
+/// The missing key may be a deeper one. A per-execution or transient `T` that reads an extension
+/// nobody wrote fails with that extension's `NotFound`, unchanged, and `Option<Dep<T>>` is `None`
+/// although `T` is bound.
 impl<S: FromContainer> FromContainer for Option<S> {
     fn describe(req: &mut Requirement) {
         req.optional::<S>();

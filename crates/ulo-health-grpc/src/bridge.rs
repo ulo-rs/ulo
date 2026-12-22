@@ -25,8 +25,9 @@ use crate::interval;
 ///
 /// `""` turns `NOT_SERVING` in the bridge's before-shutdown hook, which runs at `Stopping`, before
 /// the drain's GOAWAY, so a client polling health stops sending first. Without the bridge `""`
-/// stays `SERVING` until the drain unless the application writes it. The server's own drain write is a floor under it: with the
-/// hook skipped by a spent shutdown cap, `""` still reads `NOT_SERVING` once the drain begins.
+/// stays `SERVING` until the drain unless the application writes it. The server's own drain write
+/// is a floor under it: with the hook skipped by a spent shutdown cap, `""` still reads
+/// `NOT_SERVING` once the drain begins.
 ///
 /// ```
 /// use std::time::Duration;

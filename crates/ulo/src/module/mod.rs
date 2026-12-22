@@ -39,10 +39,10 @@ use crate::type_name::short_type_name;
 /// its own bindings, its direct imports' exports and the exports of every
 /// [`global`](ModuleDef::global) module.
 ///
-/// `register` returns `()` and never returns early. A value that may fail to build goes through
-/// [`ModuleDef::try_value`], which records the `Err` for `wire()` to report beside every other
-/// wiring error. Nothing is built during `register`: factories and constructors run at `connect`
-/// or inside an execution.
+/// `register` returns `()`, so it cannot report a failure itself. A value that may fail to build
+/// goes through [`ModuleDef::try_value`], which records the `Err` for `wire()` to report beside
+/// every other wiring error. Nothing is built during `register`: factories and constructors run at
+/// `connect` or inside an execution.
 ///
 /// ```
 /// use ulo::{App, Dep, Module, ModuleDef, ModuleIdentity, injectable};
@@ -169,10 +169,11 @@ impl ModuleIdentity {
         ModuleIdentity { label: Some(name), ..self }
     }
 
-    /// The identity of a module of type `O` configured by the value `config`, found by
-    /// `app.module::<O>()` and `app.module_keyed::<O, Q>()` and printed as `O`. A generic module
-    /// whose configuration is its own type's field, as a [`DynamicModule`](crate::DynamicModule)
-    /// is, names itself `O` and keeps `config` for equality. Two configurations of different
+    /// The identity of a module named by the type `O` and configured by the value `config`: found
+    /// by `app.module::<O>()` and `app.module_keyed::<O, Q>()`, printed as `O`, and equal to
+    /// another identity only when `O` and the value of `config` are. Use it where the module's
+    /// own type is not the name its users look it up by, as [`DynamicModule`](crate::DynamicModule)
+    /// does; [`of_value`](Self::of_value) is the case `O` = `C`. Two configurations of different
     /// types under one `O` are two modules.
     pub fn of_owner<O: 'static, C: Eq + Hash + Clone + Send + Sync + 'static>(config: &C) -> Self {
         // `DefaultHasher::new` is unkeyed: equal configurations hash alike in every map holding
@@ -235,13 +236,11 @@ impl Hash for ModuleIdentity {
 /// A wiring report prints the values after the graph's redaction function, which replaces a
 /// secret the graph registered and the userinfo of a URL; anything else is printed as written,
 /// and `WiringError::DifferingSettings` holds every value unredacted. A credential belongs in the
-/// identity, whose configuration is never printed. A URL the workspace's integration crates
-/// report as a setting is its scheme, host, port and path, never its userinfo, query or fragment,
-/// and a URL that does not read as a scheme and an authority is its scheme and `[unreadable]`.
-/// A credential written as RFC 3986 requires, its `/`, `?` and `#` percent-encoded, therefore
-/// never reaches the values, a secret only a refused registration declares, which the graph never
-/// registers, included. An unencoded `?` or `#` inside the userinfo leaves an `@` after the text
-/// the URL would keep, and such a URL is its scheme and `[unreadable]`.
+/// identity, whose configuration is never printed.
+///
+/// Record a URL as [`secrets::setting_url`](crate::secrets::setting_url) writes it, which leaves the
+/// userinfo, query and fragment out. The redaction above cannot be relied on for them: a second
+/// import that is refused never registers its secrets, so one in a query string prints as written.
 ///
 /// ```
 /// # use std::time::Duration;

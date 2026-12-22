@@ -135,8 +135,8 @@ impl Requirement {
     }
 
     /// Declares everything `S` reads, marked optional: a key no module binds is not a wiring
-    /// error, and the read answers `None` where `S` would fail with `LookupError::NotFound`. What
-    /// `Option<S>` describes.
+    /// error, and the read answers `None` where `S` would fail with `LookupError::NotFound`, one
+    /// raised by a binding below `S` included. What `Option<S>` describes.
     pub fn optional<S: FromContainer>(&mut self) {
         let start = self.reads.len();
         S::describe(self);

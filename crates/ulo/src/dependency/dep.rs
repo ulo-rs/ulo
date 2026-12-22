@@ -20,7 +20,9 @@ use crate::scope::{AllowedIn, Scope};
 /// `Q` is the qualifier, `()` by default: `Dep<Pool, Replica>` reads the binding registered
 /// `.qualified::<Replica>()` or exported by a module keyed `Replica`. The reading module must see
 /// the key, or `wire()` refuses the reader as
-/// [`WiringError::Missing`](crate::WiringError::Missing); `Option<Dep<T>>` reads `None` instead.
+/// [`WiringError::Missing`](crate::WiringError::Missing); `Option<Dep<T>>` reads `None` instead. It
+/// also reads `None` for a bound `T` built inside the execution whose own construction failed on a
+/// missing extension or input.
 /// A singleton reading a per-execution `T` is refused as
 /// [`WiringError::ScopeViolation`](crate::WiringError::ScopeViolation).
 ///

@@ -59,9 +59,9 @@ pub fn setting_url(url: &str) -> String {
 /// a list where only a later URL carries credentials; an element holding an `@` of its own is
 /// exempt. An element after any element holding a `?` or `#` is `[unreadable]` too, its scheme
 /// included, because a query or fragment value may hold a comma and what follows it may read as a
-/// scheme. The cost is every element after the first `?` or `#`. Beyond that, until an element opens with a
-/// scheme or `//`, an element is `[unreadable]` when a later one holds an `@`: what it keeps could
-/// be part of a userinfo.
+/// scheme. The cost is every element after the first `?` or `#`. Beyond that, until an element opens
+/// with a scheme or `//`, an element is `[unreadable]` when a later one holds an `@`: what it keeps
+/// could be part of a userinfo.
 ///
 /// Two readings still print text the list's writer may have meant as a secret. An element opening
 /// with a scheme token and `://` is reported under that scheme, as [`setting_url`] reads it, also
@@ -92,13 +92,18 @@ pub fn setting_url_list(list: &str) -> String {
 }
 
 /// Runs one synchronous deserialisation with the secret collector open on this thread, answering
-/// its value and every secret it produced. `ulo-config` installs it around each deserialisation it
-/// runs; `Secret<T>: Deserialize`, behind the `serde` feature, writes into
-/// it, under `#[serde(flatten)]` and `#[serde(untagged)]` too. A collection open around this one
-/// receives nothing of it. Without the `serde` feature nothing writes, and the answer is empty.
-/// What it collects is also recorded for the hook
+/// its value and the secrets it read, as [`CollectedSecrets`] records them. `ulo-config` installs
+/// it around each deserialisation it runs; `Secret<T>: Deserialize`, behind the `serde` feature,
+/// writes into it, under `#[serde(flatten)]` and `#[serde(untagged)]` too. A collection open around
+/// this one receives nothing of it. Without the `serde` feature nothing writes, and the answer is
+/// empty. What it collects is also recorded for the hook
 /// [`install_redacting_hook`](crate::panic::install_redacting_hook) installs, so a panic between
 /// the load and the app's `wire` prints redacted under it.
+///
+/// A deserializer that hands a `Secret` its bare value, in place of answering
+/// `deserialize_newtype_struct` with `visit_newtype_struct`, collects nothing: serde's
+/// `IntoDeserializer` value deserializers and `MapDeserializer` are such. A loader built on one
+/// registers each secret itself, with [`ModuleDef::secret`](crate::ModuleDef::secret).
 pub fn collect_secrets<R>(f: impl FnOnce() -> R) -> (R, CollectedSecrets) {
     let (answer, texts) = crate::redact::collecting(f);
     crate::redact::record_for_process(&texts);
@@ -108,7 +113,9 @@ pub fn collect_secrets<R>(f: impl FnOnce() -> R) -> (R, CollectedSecrets) {
 /// The secrets one [`collect_secrets`] call recorded: the text of each scalar a `Secret`'s inner
 /// value was read from, whatever its type, so a `Secret<T>` whose `T` is not `Display` is
 /// recorded by the text it was read from. A value read more than once is recorded once per read;
-/// the registry skips a repeat. `Debug` writes the count alone.
+/// the registry skips a repeat. A scalar inside a sequence, a map, an enum or an `Option` the
+/// `Secret` wraps is not recorded, nor is a `bool`, a unit or an empty text. `Debug` writes the
+/// count alone.
 #[derive(Clone, Default)]
 pub struct CollectedSecrets {
     texts: Vec<String>,

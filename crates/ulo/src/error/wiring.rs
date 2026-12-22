@@ -50,11 +50,11 @@ use crate::type_name::{TypeName, short_type_name};
 ///
 /// Type names are cut to their last path segment. Where the report would print two different
 /// types alike, `a::Config` and `b::Config`, whether as a key's type, as its qualifier or as a
-/// transport, it prints those types with their full paths, and the rest of each key short; two different
-/// modules printing alike, `billing::Module` and `users::Module`, print with their full paths. Which
-/// names an entry stores as values and which it carries in rendered text follows
-/// [`TypeName`]'s rule. A [`WiringError`] displayed on its own applies the same
-/// rule to the keys, transports and modules it names.
+/// transport, it prints those types with their full paths, and the rest of each key short; two
+/// different modules printing alike, `billing::Module` and `users::Module`, print with their full
+/// paths. Which names an entry stores as values and which it carries in rendered text follows
+/// [`TypeName`]'s rule. A [`WiringError`] displayed on its own applies the same rule to the keys,
+/// transports and modules it names.
 ///
 /// `Debug` writes the same report, so `main` returning `Box<dyn Error>` prints it.
 pub struct WiringErrors {
@@ -238,35 +238,38 @@ pub enum WiringError {
         /// Whether the module sees the key through an import, which leaves through `reexport`
         /// rather than `export`.
         imported: bool,
-        /// A key the module binds that is spelled the same up to a trailing `+ Send + Sync`, or by
-        /// its last path segment.
+        /// A key the module binds that is spelled the same up to trailing `Send` and `Sync` bounds
+        /// or in its last path segment, or that is the same type from another version of its crate.
         near: Option<KeyName>,
         /// The `export` call.
         at: &'static Location<'static>,
     },
 
-    /// A second single binding for a key in one module.
+    /// A second single binding for a key in one module, an execution input declared twice,
+    /// or an input a module declares and a single binding of any module also binds.
     #[non_exhaustive]
     DuplicateBinding {
         /// The key bound twice.
         key: KeyName,
-        /// The module binding it.
+        /// The module of the second registration.
         module: ModuleName,
-        /// The first registration.
+        /// The first registration; for an input that is also bound, the input's declaration.
         first: &'static Location<'static>,
         /// The second registration.
         second: &'static Location<'static>,
     },
-    /// `provide` and `contribute` under one key in one module.
+    /// One key bound both as a single binding and as a collection. A collection is one across the
+    /// application, so the binding and the contribution may sit in two modules. Reported once per
+    /// key.
     #[non_exhaustive]
     KindMix {
         /// The key.
         key: KeyName,
-        /// The module binding it.
+        /// The single binding's module; the contribution may be in another.
         module: ModuleName,
         /// The single binding's registration.
         single: &'static Location<'static>,
-        /// The contribution's registration.
+        /// The first contribution's registration.
         collection: &'static Location<'static>,
     },
     /// An alias whose target nothing visible binds.
@@ -368,7 +371,8 @@ pub enum WiringError {
         /// declaration, or a single binding.
         second: InputOrigin,
     },
-    /// A test's override that matches no binding.
+    /// A test's override that matches no binding, or that is scoped to a module the graph does not
+    /// hold.
     #[non_exhaustive]
     OverrideUnmatched {
         /// The overridden key.
@@ -487,15 +491,19 @@ pub enum WiringError {
         consumer: String,
         /// The module the reader belongs to.
         module: ModuleName,
-        /// A visible key spelled the same up to a trailing `+ Send + Sync`, or by its last path
-        /// segment, with the module exporting it.
+        /// A bound key spelled the same up to trailing `Send` and `Sync` bounds or in its last
+        /// path segment, or that is the same type from another version of its crate, with the
+        /// module binding it. A key the reader's module sees comes first; failing one, any binding
+        /// of the graph, which its module may not export.
         near: Option<(KeyName, ModuleName)>,
     },
     /// An injection point whose key the module sees from several sources. A module's own binding
     /// does not shadow an export it sees: a module that binds a key and imports another module
     /// exporting it, or sees a global module exporting it, sees two sources, and a read of the
     /// key is refused here. Resolve it by dropping one of the two, or by qualifying one of the
-    /// bindings (`.qualified::<Q>()`).
+    /// bindings (`.qualified::<Q>()`). A key the root module sees from several sources is refused
+    /// though nothing reads it, since a lookup naming no module reads the root's keys: `consumer`
+    /// is then `a lookup that names no module`.
     #[non_exhaustive]
     Ambiguous {
         /// The key read.
@@ -504,12 +512,15 @@ pub enum WiringError {
         consumer: String,
         /// The module the reader belongs to.
         module: ModuleName,
-        /// Each exporting module, with the registration of the binding it exports.
+        /// Each module the key is seen from, the reader's own when it binds the key, with the
+        /// binding's registration.
         sources: Vec<(ModuleName, &'static Location<'static>)>,
     },
-    /// A binding that is not a controller reads a controller's key, through its construction, a
-    /// hook, its readiness check or an alias. A controller is the edge of the application,
-    /// reached by its transport alone.
+    /// A controller's key read by something that is not a controller: a binding, through its
+    /// construction, a hook, its readiness check or an alias; a module's own hook; or a handler's
+    /// enhancer closure. A controller is the edge of the application, reached by its transport
+    /// alone. A controller reading another controller is not refused, nor is a handler's
+    /// parameter.
     #[non_exhaustive]
     ControllerRead {
         /// The controller read.
@@ -522,7 +533,8 @@ pub enum WiringError {
         controller_module: ModuleName,
     },
 
-    /// A dependency cycle among bindings.
+    /// A dependency cycle among bindings, through their constructions, readiness checks and
+    /// aliases. Bindings tangled in several cycles are reported by one shortest cycle.
     #[non_exhaustive]
     Cycle {
         /// The full path, as in `A → B → C → A`, each step with its module.
@@ -596,7 +608,7 @@ pub enum WiringError {
         transport: TypeName,
         /// The input read.
         input: KeyName,
-        /// The transport that seeds it.
+        /// A transport that seeds it, the first when several do.
         seeder: TypeName,
         /// The steps after the handler: each binding between it and the read, then the injection
         /// point. The report writes the handler and its `transport` ahead of them.

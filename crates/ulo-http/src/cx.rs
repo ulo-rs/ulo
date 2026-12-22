@@ -196,7 +196,9 @@ impl HttpCx {
         self.inner.exec.resolver().ext::<T>()
     }
 
-    /// The request body, once: a second take, or a take after a body extractor, is `None`.
+    /// The request body, once: a second take, or a take after a body extractor, is `None`. It is
+    /// `None` too in an error handler running for the route's timeout or for a pre-dispatch entry's
+    /// failure, whose context holds no body.
     ///
     /// A guard or interceptor that takes it leaves none for the handler, whose body extractor then
     /// fails with `ExtractError::BodyTaken`, answered 500 and logged at `warn` naming the
@@ -245,9 +247,9 @@ impl HttpCx {
     /// 7239) or [`ProxyHeader::XForwardedFor`](crate::ProxyHeader::XForwardedFor), are read, each
     /// field line in order as one list, and the other header is never read. The hops are walked
     /// from the right, the nearest first: a trusted hop is passed and the first untrusted one is
-    /// answered, so an address a client wrote at the left of the list is never reached through a
-    /// proxy that appends what it saw. When every hop is trusted the leftmost is answered, and a
-    /// request carrying no hop answers the peer.
+    /// answered, so an address a client wrote at the left of the list is not reached through a proxy
+    /// that appends what it saw, unless the client connects from a trusted range itself. When every
+    /// hop is trusted the leftmost is answered, and a request carrying no hop answers the peer.
     ///
     /// A hop naming no address ends the walk, and the answer is the last trusted hop passed, or
     /// the peer when none was: `unknown`, an obfuscated `_node`, a `Forwarded` element without

@@ -10,10 +10,18 @@ use ulo::{App, BoxError, BoxFuture, Shutdown, Signal};
 
 use crate::Handle;
 
+/// Serves the app and the rocket server together until `signal` resolves, then shuts both down in
+/// the app's order.
+///
 /// Sets `shutdown.ctrlc = false`, no shutdown signals, and `shutdown.grace`, the drain window from
 /// `AppHandle::drain_timeout()` rounded up to the second, before `ignite()`; takes the `Shutdown`
 /// handle from the ignited rocket, installs a future that notifies it on `handle.stopping()` then
-/// awaits `launch()`, and awaits `app.serve(signal)`.
+/// awaits `launch()`, and awaits `app.serve(signal)`. The crate root shows a complete call.
+///
+/// Dropping the future before it ends releases the app's servers without running their `close`, as
+/// dropping [`App::serve`]'s future does, and closes rocket's listener with no drain. A connection
+/// rocket had accepted runs in a task of its own and outlives the drop: a response already
+/// streaming goes on, and a later request on it is answered with the app's 503.
 ///
 /// A rocket that fails to ignite is installed as a host future failing at once, so the app shuts
 /// down naming the error rather than staying bound with nothing serving it.

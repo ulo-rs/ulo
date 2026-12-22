@@ -2,10 +2,10 @@
 //! `listen` with what `ActivationError::NotListening { index, endpoint }` writes, on each of the
 //! four servers that adopt an inherited socket: HTTP, WebSocket, RPC over TCP and gRPC. The child
 //! reads the variant and both fields from `Activation::unavailable`, the one constructor every
-//! server reports through, and the parent finds its text in each server's entry. The inheriting process is the test
-//! binary run again as the ignored test `child_listens_on_a_datagram_socket`, a datagram socket at
-//! descriptor 3 named `datagram`, `LISTEN_PID` set to its own process ID by the shell it is started
-//! through.
+//! server reports through, and the parent finds its text in each server's entry. The inheriting
+//! process is the test binary run again as the ignored test `child_listens_on_a_datagram_socket`,
+//! a datagram socket at descriptor 3 named `datagram`, `LISTEN_PID` set to its own process ID by
+//! the shell it is started through.
 #![cfg(unix)]
 
 use std::net::UdpSocket;

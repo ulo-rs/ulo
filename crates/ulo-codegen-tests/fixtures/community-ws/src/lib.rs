@@ -2,9 +2,10 @@
 //! socket, the accept loop and the HTTP/1.1 request heads, and `ulo-ws` decides each handshake and
 //! drives each upgraded connection.
 //!
-//! Everything here is `ulo`'s and `ulo-ws`'s public API: `Server` for the lifecycle, `GatewayTable`
-//! for the gateways the app declared `port = own`, its `handshake` for each request head and
-//! `Switch::serve` for the connection a 101 upgrades.
+//! It uses public API alone: `ulo`'s `Server` for the lifecycle; from `ulo-ws`, `GatewayTable` for
+//! the gateways the app declared `port = own`, its `handshake` for each request head and
+//! `Switch::serve` for the connection a 101 upgrades; `ulo-http`'s `Upgraded` for that connection's
+//! I/O; and `ulo-transport`'s `Failures` for what preparing the gateways refuses.
 
 use std::io;
 use std::net::SocketAddr;

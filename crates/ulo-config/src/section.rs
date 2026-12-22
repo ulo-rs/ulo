@@ -12,8 +12,10 @@ use crate::problems::Problems;
 /// is the full dotted path from the root, `database.pool` for the field `pool` of the section
 /// `database`. A failure is kept inside the value; [`register`](Self::register) hands it to
 /// `try_value`, so [`AppBuilder::wire`](ulo::AppBuilder::wire) reports it with every other wiring
-/// error. Two sections are equal when their paths and outcomes are, so a module holding one keeps
-/// its identity by value.
+/// error. Two sections are equal when their paths, their outcomes and the secrets they collected
+/// are, so a module holding one keeps its identity by value. A section from
+/// [`from_value`](Self::from_value) collected none and differs from one read with the same value
+/// when that value holds a [`Secret`].
 ///
 /// ```
 /// use serde::Deserialize;

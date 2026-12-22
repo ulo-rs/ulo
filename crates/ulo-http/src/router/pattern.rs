@@ -97,7 +97,8 @@ impl Pattern {
     }
 
     /// `matches` over a path already normalized and split, so the router splits a request path
-    /// once for every pattern it tries. A parameter or a rest never captures an empty segment.
+    /// once for every pattern it tries. A parameter never captures an empty segment, and a
+    /// rest never begins with one: `/files/{*rest}` takes `a//b` from `/files/a//b`.
     pub(crate) fn match_split(&self, path: &str, pieces: &[(usize, &str)]) -> Option<PathParams> {
         let mut params = PathParams::default();
         for (index, segment) in self.segments.iter().enumerate() {

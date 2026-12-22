@@ -47,7 +47,7 @@ impl Error for Lookup {}
 pub struct Item {
     #[validate(length(min = 1, max = 8))]
     pub name: String,
-    /// Absent and `null` told apart: the rules look through both layers.
+    /// A doubly optional field: the validation rules look through both layers.
     #[validate(length(max = 254), email)]
     pub contact: Option<Option<String>>,
 }

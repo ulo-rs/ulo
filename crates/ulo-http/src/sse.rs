@@ -29,7 +29,8 @@ use crate::transport::Http;
 /// Like every streaming body, it is wrapped in `Tracked` by the service, so an `on_stream_end`
 /// callback learns whether it completed or was cut off.
 ///
-/// A handler's stream that ends at the drain, `exec` the handler's `ExecutionRef` parameter:
+/// A stream a handler ends at the drain, `exec` being the `ExecutionRef` the handler takes as a
+/// parameter, with a comment every 15 seconds of idleness so a proxy keeps the connection:
 ///
 /// ```
 /// # use std::time::Duration;
@@ -67,9 +68,10 @@ impl<S> Sse<S> {
         Sse { keep_alive: Some(every).filter(|every| !every.is_zero()), ..self }
     }
 
-    /// A final event named `name`, with empty data, written when the stream returns `None`. SSE has
-    /// no end marker in its specification, so a client cannot tell a clean end from a cut-off
-    /// without one; off by default for that reason. A `name` that is not a valid event name fails
+    /// A final event named `name`, with empty data, written when the stream returns `None` or an
+    /// error handler ends it with `EndStream`, and not after an `error` event. SSE has no end
+    /// marker in its specification, so a client cannot tell a clean end from a cut-off without one;
+    /// off by default for that reason. A `name` that is not a valid event name fails
     /// the reply before anything is written.
     pub fn end_event(self, name: &'static str) -> Self {
         Sse { end_event: Some(name), ..self }
@@ -94,7 +96,12 @@ impl Event {
         Event { data: Some(data.into()), ..self }
     }
 
-    /// `data` as the JSON of `value`.
+    /// Sets `data` to the JSON of `value`, replacing any data set before.
+    ///
+    /// # Errors
+    ///
+    /// The `serde_json::Error` when `value` does not serialize, such as a map whose keys are
+    /// tuples or structs. Number and boolean keys are written as strings.
     pub fn json<T: Serialize>(self, value: &T) -> Result<Self, serde_json::Error> {
         Ok(Event { data: Some(serde_json::to_string(value)?), ..self })
     }
@@ -110,7 +117,9 @@ impl Event {
         Event { event: Some(name), ..self }
     }
 
-    /// The reconnection time a client should use, written in whole milliseconds.
+    /// The reconnection time a client should use, written in whole milliseconds. A fraction is
+    /// dropped, so any duration under one millisecond is written as `retry: 0`, which asks for a
+    /// reconnection with no delay.
     pub fn retry(self, after: Duration) -> Self {
         Event { retry: Some(after), ..self }
     }
@@ -493,7 +502,7 @@ mod tests {
     /// The polls after which a keep-alive still asking is taken to spin.
     const TURNS: usize = 3;
 
-    /// N3: a `Timer` that refuses the period, its runtime shut down, ends the keep-alive: no poll
+    /// A `Timer` that refuses the period, its runtime shut down, ends the keep-alive: no poll
     /// after the refusal is due or asks the clock again, a write's restart included.
     #[test]
     fn a_refused_period_ends_the_keep_alive() {

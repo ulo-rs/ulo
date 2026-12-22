@@ -1,6 +1,5 @@
-//! Keys an `into K: [..]` list accepts: the metadata check `#[module]` writes before the list
-//! must pass a trait-object key and a role key. The refusals for a metadata key are the
-//! `into_module_metadata_*` cases in `tests/ui`.
+//! A trait-object key in an `into K: [..]` list passes the metadata check `#[module]` writes before
+//! the list. The refusals for a metadata key are the `into_module_metadata_*` cases in `tests/ui`.
 
 use ulo::{App, Connected, ExecOptions, injectable, module};
 

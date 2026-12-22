@@ -63,15 +63,17 @@ pub trait UpgradeHandler: Send + Sync + 'static {
         let _ = addrs;
     }
 
-    /// The drain: idle connections closed with 1001 at once, busy ones stop reading, finish their
-    /// messages, then close with 1001. A connection's cleanup opens with
-    /// `Execution::open_terminal(&token, ..)`.
+    /// The drain, run concurrently with the backend's or the host's. A WebSocket gateway closes
+    /// idle connections with 1001 at once, and busy ones stop reading, finish their messages, then
+    /// close with 1001. A connection's cleanup opens with `Execution::open_terminal(&token, ..)`.
+    /// The default does nothing.
     fn drain(&self, token: DrainToken) -> BoxFuture<'_, ()> {
         let _ = token;
         Box::pin(async {})
     }
 
-    /// Closes every connection left.
+    /// Closes every connection left, run concurrently with the backend's or the host's `close`.
+    /// The default does nothing.
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }

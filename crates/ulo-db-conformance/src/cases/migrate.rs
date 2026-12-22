@@ -80,10 +80,10 @@ pub async fn only_on_request<H: Host>() {
 /// `CREATE TABLE`, which the server refuses to repeat, so a second application fails that
 /// replica's start.
 ///
-/// For sqlx the lock-removal break stays green: sqlx's own migrator takes a lock of its own, which
-/// makes ulo's redundant there, so this scenario cannot prove ulo's lock on sqlx and the ordering
-/// break (the lock released before the migrations run) is the evidence for sqlx. Lock removal is
-/// the evidence for SeaORM and Diesel, whose migrators take none.
+/// On sqlx over Postgres and MySQL both breaks stay green: sqlx's own migrator takes a lock of its
+/// own there, so this scenario cannot prove ulo's. Over SQLite sqlx's takes none, and either break
+/// fails only a run in which the two replicas' transactions overlap. The evidence for ulo's lock is
+/// SeaORM and Diesel, whose migrators take none.
 pub async fn once_across_replicas<H: Host>() {
     let host = H::start().await;
     if !runs_migrations(&host, "migrations_run_once_across_replicas") {

@@ -1,9 +1,9 @@
 //! `ulo __exec -- <child> <args>`: the trampoline `ulo dev` starts each child through when it holds
-//! a socket. `LISTEN_PID` must equal the child's process ID, and between
-//! fork and exec only async-signal-safe calls are allowed, which `setenv` is not. The trampoline
-//! runs after an exec, with an ordinary allocator, sets `LISTEN_PID` to its own pid and execs the
-//! child, which keeps the pid. Descriptor 3 reaches the child because `ulo dev` cleared its
-//! `FD_CLOEXEC` and nothing here opens or closes a descriptor. Hidden from `--help`.
+//! a socket. `LISTEN_PID` must equal the child's process ID, and between fork and exec only
+//! async-signal-safe calls are allowed, which `setenv` is not. The trampoline runs after an exec,
+//! with an ordinary allocator, sets `LISTEN_PID` to its own pid and execs the child, which keeps
+//! the pid. Descriptor 3 reaches the child because `ulo dev` cleared its `FD_CLOEXEC` and nothing
+//! here opens or closes a descriptor. Hidden from `--help`.
 
 use std::ffi::OsString;
 

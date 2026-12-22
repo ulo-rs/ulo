@@ -12,6 +12,10 @@ use crate::options::{SeaOrmOptions, password_texts, scrub};
 /// The SeaORM store; the client is `sea_orm::DatabaseConnection`, configured by
 /// [`SeaOrmOptions`].
 ///
+/// The engine is the URL's scheme: `postgres://` or `postgresql://`, `mysql://` and `sqlite:`,
+/// each needing its cargo feature. The first ping is a round trip on the connection, and on SQLite
+/// also refuses a library older than 3.35. The migration lock is `ulo-db-sqlx`'s for the engine.
+///
 /// Errors are classified through the SQLx error SeaORM carries, as `ulo-db-sqlx`'s table does.
 pub struct SeaOrm;
 

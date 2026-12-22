@@ -1,7 +1,7 @@
-//! A bound is named `max_<thing>`: no crate source, example, README or design document spells the
-//! retired names of the HTTP body bound, its metadata type and the WebSocket message bound, so
-//! neither an alias, a macro key nor a doc keeps one reachable. The dated records beside the
-//! designs keep the names they were written with.
+//! A bound is named `max_<thing>`: none of the earlier names of the HTTP body bound, its metadata
+//! type and the WebSocket message bound appears in a `.rs`, `.md`, `.toml` or `.stderr` file under
+//! `crates/` or `examples/`, in the root `README.md` or in the four design documents `DESIGNS`
+//! lists, so neither an alias, a macro key nor a doc keeps one reachable. Other files are not read.
 
 use std::fs;
 use std::path::{Path, PathBuf};

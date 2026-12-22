@@ -32,6 +32,10 @@ struct Ticks {
 /// elsewhere fails rather than hiding a stall. A store doing blocking work on the thread polling its
 /// creation or its ping stalls the ticker with it: a trust-store read, a DNS lookup, a synchronous
 /// connect.
+///
+/// With `ULO_CONF_REPORT_STALL` set to any value, a run writes the longest gap it measured to
+/// stderr, passing or not; libtest shows a passing run's only under `--nocapture` or
+/// `--show-output`.
 pub async fn connecting_does_not_stall_the_thread<H: Host>() {
     let host = H::start().await;
     let bound = host.budget().stall;

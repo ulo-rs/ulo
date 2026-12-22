@@ -90,7 +90,7 @@ pub struct HttpHandler {
 impl HttpHandler {
     /// The handler answering `method` with `call`. A `multer::Error` the call returns reaches the
     /// error handlers as the `ExtractError` it is: `TooLarge` when the read passed the route's
-    /// body limit, `Malformed` otherwise.
+    /// body limit, `Cancelled` when the caller went away mid-body, `Malformed` otherwise.
     pub fn new<F, Fut>(method: Method, call: F) -> Self
     where
         F: Fn(HttpCx) -> Fut + Send + Sync + 'static,
@@ -106,8 +106,9 @@ impl HttpHandler {
 
     /// Declares that the call reads [`Path<T>`](crate::Path), so `T` is checked against the route
     /// when the server prepares, as an attribute checks each `Path<T>` parameter: a struct field
-    /// the route does not name, a tuple of the wrong length or a scalar on a route with other than
-    /// one parameter is a startup error rather than the first request's.
+    /// the route does not name, a route parameter the struct has no field for, a tuple of the wrong
+    /// length or a scalar on a route with other than one parameter is a startup error rather than
+    /// the first request's.
     pub fn reads_path<T: DeserializeOwned + 'static>(mut self) -> Self {
         self.path_checks.push(PathCheck::of::<T>());
         self

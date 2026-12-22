@@ -60,8 +60,8 @@ impl Reader<'_> {
                 }
             },
             DeValue::Boolean(flag) => Value::Bool(*flag),
-            // A date or time is read as the text TOML wrote it, which `String`, `chrono` and `time`
-            // parse alike.
+            // `Datetime`'s `Display` normalises what the file wrote: a `T` between date and time, no
+            // trailing zeros in the fraction.
             DeValue::Datetime(moment) => Value::String(moment.to_string()),
             DeValue::Array(items) => Value::Array(items.iter().map(|item| self.node(item)).collect()),
             DeValue::Table(table) => Value::Table(self.table(table)),

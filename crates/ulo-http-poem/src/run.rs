@@ -9,9 +9,17 @@ use ulo::{App, BoxError, Shutdown, Signal};
 
 use crate::Handle;
 
+/// Serves the app and the poem server together until `signal` resolves, then shuts both down in
+/// the app's order.
+///
 /// Calls `server.run_with_graceful_shutdown(endpoint, handle.stopping(), Some(drain))`, the drain
 /// read from `AppHandle::drain_timeout()`, installs it with `Handle::host`, and awaits
-/// `app.serve(signal)`.
+/// `app.serve(signal)`. The crate root shows a complete call.
+///
+/// Dropping the future before it ends releases the app's servers without running their `close`, as
+/// dropping [`App::serve`]'s future does, and closes poem's listener with no drain. A connection
+/// poem had accepted runs in a task of its own and outlives the drop: a response already
+/// streaming goes on, and a later request on it is answered with the app's 503.
 ///
 /// The bounds are the ones poem puts on `run_with_graceful_shutdown`, with the endpoint `Send`
 /// since the host's future is.

@@ -74,10 +74,9 @@
 //! [`Multipart`] answer `None` for an empty body through their [`FromCall::from_call_optional`].
 //! An extractor that hands its handler a stream, a bare [`BodyStream`] or [`Multipart`], reads none
 //! of the body before its handler runs, and its `Option` reads a body of unknown length up to its
-//! first byte. For a header
-//! extractor the input is absent when the header is missing. [`Valid<E>`] runs [`Validate`] on
-//! what `E` read, failing with 422, and `Option<Valid<E>>` is `None` where `Option<E>` is,
-//! validating only a value present.
+//! first byte. For a header extractor the input is absent when the header is missing.
+//! [`Valid<E>`] runs [`Validate`] on what `E` read, failing with 422, and `Option<Valid<E>>` is
+//! `None` where `Option<E>` is, validating only a value present.
 //!
 //! A path parameter that is not UTF-8 once percent-decoded fails the call with 400 after the
 //! guards and interceptors admit, whatever the handler reads.

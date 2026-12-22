@@ -111,7 +111,9 @@ use proc_macro::TokenStream;
 ///
 /// The generated `Construct::hooks` registers the lifecycle hooks the type implements:
 /// `OnModuleInit`, `OnApplicationBootstrap`, `OnModuleDestroy`, `BeforeApplicationShutdown` and
-/// `OnApplicationShutdown`.
+/// `OnApplicationShutdown`. A hook runs on a singleton alone: implementing one of those traits for
+/// an `execution` or `transient` type fails to compile, and `wire()` refuses an `Auto` type with a
+/// hook that comes out per execution.
 ///
 /// A type whose handlers a transport calls is a controller and takes `#[controller]` instead. An
 /// `#[injectable]` type is not a `Controller`, so `#[handlers]` on it and `#[module]`'s
@@ -483,11 +485,12 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// A method is taken for a handler when it carries an attribute other than `doc`, `allow`,
 /// `warn`, `deny`, `forbid`, `expect`, `cfg`, `inline`, `must_use`, `deprecated`, `track_caller`,
 /// `cold`, `target_feature`, `no_mangle`, `export_name`, `link_section`, an unsafe attribute
-/// (`#[unsafe(no_mangle)]`), `instrument`, a tool attribute (`rustfmt::skip`, `clippy::..`),
-/// `#[construct]` and the markers below, read through `cfg_attr`. A method
-/// carrying none stays a plain method. A helper carrying any other attribute, one of a crate this
-/// macro does not know, is taken for a transport's and fails to compile with an error that no
-/// transport attribute read it; it goes in a separate impl block.
+/// (`#[unsafe(no_mangle)]`), `instrument`, a path under one of the tools `rustfmt`, `clippy`,
+/// `rustc`, `rustdoc`, `rust_analyzer`, `miri` or `diagnostic` (`rustfmt::skip`, `clippy::..`),
+/// `#[construct]` and the markers below, read through `cfg_attr`. A method carrying none stays a
+/// plain method. A helper carrying any other attribute, `#[tokio::test]` among them, is taken for a
+/// transport's and fails to compile with "no transport attribute read this handler's enhancers"
+/// and errors naming `__ulo_mount_<method>`; it goes in a separate impl block.
 ///
 /// # Enhancers and metadata
 ///
@@ -597,7 +600,7 @@ pub fn handlers(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// | `value = expr` | the value, built once: on a handler when it mounts, on the impl by `Handlers::mount` and shared by every handler it applies to |
 /// | `with = \|p: Ty, ..\| expr` | the closure's output, its parameters injection points, in `Auto` scope |
 /// | `with(singleton) = ..`, `with(execution) = ..`, `with(transient) = ..` | the same in the scope written |
-/// | `key = Type`, `key(value = ..)`, `key(with = ..)`, `key(with(<scope>) = ..)` | one of the above for the handlers of the transport whose key is `key`: `http`, `ws`, `ws_connect`, `rpc` or `grpc` |
+/// | `key = Type`, `key(value = ..)`, `key(with = ..)`, `key(with(<scope>) = ..)` | one of the above for the handlers of the transport whose key is `key`: `http`, `ws`, `rpc` or `grpc` (`ws_connect`, a gateway's connection phase, is carried by no method, so no entry names it) |
 ///
 /// Each of a closure's parameters has its type written. A synchronous body is wrapped in
 /// `async move`, and an `async` closure is kept. `with = ..` declares `Auto`: built once and
@@ -812,12 +815,13 @@ pub fn error_handlers(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// a guard, an interceptor or an error handler reads to decide what to do for that handler.
 ///
 /// `#[meta(expr, ..)]` takes a comma list of expressions, each a `Send + Sync + 'static` value,
-/// evaluated once when the handler mounts. An enhancer reads them through the call's execution,
-/// `cx.exec().handler()`, which answers `Some` of the handler's `ulo::HandlerInfo` inside a
-/// dispatched call: `meta::<T>()` gives the
-/// handler's declaration of `T` when it has one and the impl's otherwise, and `meta_all::<T>()`
-/// every declaration, the handler's first. Several values of one type are kept, the first written
-/// answering `meta::<T>()`.
+/// evaluated once per handler as the handler mounts. One written on the impl is evaluated for each
+/// handler too, so each has its own value; state the handlers share goes in an impl-level
+/// `#[guards(value = ..)]` or a provider. An enhancer reads the values through the call's
+/// execution, `cx.exec().handler()`, which answers `Some` of the handler's `ulo::HandlerInfo`
+/// inside a dispatched call: `meta::<T>()` gives the handler's declaration of `T` when it has one
+/// and the impl's otherwise, and `meta_all::<T>()` every declaration, the handler's first. Several
+/// values of one type are kept, the first written answering `meta::<T>()`.
 ///
 /// A type implementing `ulo::TransportMetadata` means something on one transport alone, such as
 /// `ulo_http::Timeout`; written on a handler of another transport it fails to compile at the
@@ -889,8 +893,8 @@ pub fn __handler(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Called by a transport attribute's generated mount function, through
 /// `ulo::__private::__enhancer_specs!`, with the transport type, its key, the name of the mount
 /// function's `shared` parameter and the tokens `__handler` carried: expands to the handler's two
-/// `EnhancerSpec`s, controller tier then method tier, with one role assertion per entry naming
-/// the handler.
+/// `EnhancerSpec`s, controller tier then method tier, with one role assertion naming the handler
+/// per entry. An impl-level `value` entry has none here: its role is the mount function's bound.
 #[doc(hidden)]
 #[proc_macro]
 pub fn __enhancer_specs(input: TokenStream) -> TokenStream {

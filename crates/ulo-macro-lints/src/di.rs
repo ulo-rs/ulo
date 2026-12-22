@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ulo::{BoxError, Dep, OnModuleInit, Runtime, Timer, injectable};
 
-/// A struct-form injectable with no dependency.
+/// A struct-form injectable with no dependency and a lifecycle hook.
 #[injectable(singleton)]
 pub struct Clock;
 
@@ -18,8 +18,7 @@ pub struct Store {
     pub hits: u64,
 }
 
-/// An impl-form injectable whose constructor is `new`, `async` and fallible, with a timeout and a
-/// lifecycle hook.
+/// An impl-form injectable whose constructor is `new`, `async` and fallible, with a timeout.
 pub struct Named {
     pub name: String,
 }

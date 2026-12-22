@@ -1,7 +1,7 @@
-//! The scenarios that need HTTP/2 without TLS, run against a host serving HTTP/1.1 alone, fail
-//! before their first request with a message naming the scenario to declare not applicable. The
-//! host is the hyper backend with h2c off, which closes a connection opening with the HTTP/2
-//! preface.
+//! `drain_goaway` and `reset_before_head`, two scenarios that need HTTP/2 without TLS, fail against
+//! a host serving HTTP/1.1 alone before their first request, with a message naming the scenario to
+//! declare not applicable. The host is the hyper backend with h2c off, which closes a connection
+//! opening with the HTTP/2 preface.
 
 use std::any::Any;
 use std::future::Future;

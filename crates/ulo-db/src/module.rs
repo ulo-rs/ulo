@@ -126,6 +126,10 @@ impl<S: Store> StoreModule<S> {
     /// migrations have a bound of their own, [`migrate_within`](Self::migrate_within). A runtime
     /// that refuses the loop's bound or the lock's, having shut down, fails the start with
     /// `ulo::RuntimeShutDown` inside `ulo::Permanent`, in place of the bound passing.
+    ///
+    /// A start the bound ends reports the bound and not the last attempt's error, so a refused
+    /// connection and a server that wants TLS read alike. [`retries`](Self::retries) with a count
+    /// that runs out before the bound ends the start with that error.
     pub fn connect_within(mut self, d: Duration) -> Self {
         self.connect_within = d;
         self

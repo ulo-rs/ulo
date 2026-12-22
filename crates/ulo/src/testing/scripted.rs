@@ -14,6 +14,11 @@ use crate::timer::{BoxFuture, Refused, Timer};
 /// by its length, so a test asks whether the code under test is waiting on a deadline of a given
 /// length ([`live`](Self::live)) and whether it stopped waiting. A length named to
 /// [`refuse`](Self::refuse) is timed as a runtime that has shut down times it.
+///
+/// Every clone is the same clock, so a test hands one to the app with
+/// [`TestApp::timer`](crate::testing::TestApp::timer) and advances the other. Asking for
+/// a sleep that would end past `Duration::MAX` on the clock panics, as `Duration::MAX` does once
+/// the clock has moved.
 #[derive(Clone)]
 pub struct ScriptedTimer(Arc<Mutex<Script>>);
 
@@ -39,8 +44,12 @@ impl ScriptedTimer {
         ScriptedTimer(Arc::new(Mutex::new(Script { base: Instant::now(), at: Duration::ZERO, live: HashMap::new(), pending_at: HashMap::new(), refusing: HashMap::new(), waiting: Vec::new() })))
     }
 
-    /// Moves the clock forward and wakes every sleep waiting on it; one whose deadline is now
-    /// behind the clock ends on its next poll.
+    /// Moves the clock forward by `by` and wakes every task that polled a sleep since the last
+    /// advance; a sleep whose deadline the clock has now reached ends on its next poll.
+    ///
+    /// # Panics
+    ///
+    /// When the clock would pass `Duration::MAX`.
     pub fn advance(&self, by: Duration) {
         let waiting = {
             let mut script = self.lock();

@@ -20,8 +20,8 @@ use ulo_http::HttpBody;
 /// The request's payload as the app's body. A request carrying none answers an empty body without
 /// a pump.
 ///
-/// The pump runs on the worker that owns the payload and holds one chunk of queue, which is how far
-/// ahead of the app it reads. It stops at the payload's end, at its first error, which the body
+/// The pump runs on the worker that owns the payload. It reads at most two chunks ahead of the app:
+/// one queued and one waiting for the queue's place. It stops at the payload's end, at its first error, which the body
 /// yields, or when the app drops the body, whichever comes first.
 pub(crate) fn request_body(payload: Payload) -> HttpBody {
     if matches!(payload, Payload::None) {

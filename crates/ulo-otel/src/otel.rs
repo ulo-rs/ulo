@@ -26,7 +26,12 @@ const SCOPE: &str = "ulo-otel";
 /// processor's own timeout, so a bound equal to it would expire on a flush that is about to report.
 const HOOK_MARGIN: Duration = Duration::from_secs(1);
 
-/// The tracer provider, built in `main` before the application's subscriber is installed.
+/// The tracer provider and the options it was built from, built in `main` before the application's
+/// subscriber is installed.
+///
+/// [`layer`](Self::layer) feeds the subscriber and [`module`](Self::module) binds the trace source
+/// and the shutdown flush. A clone shares the provider with the original, so the layer and the
+/// module can be taken from any of them.
 #[derive(Clone)]
 pub struct Otel {
     pub(crate) provider: SdkTracerProvider,
@@ -71,9 +76,9 @@ impl Otel {
     ///
     /// It exports every span the subscriber passes it, the transports' and the application's
     /// own; a span the subscriber filters out is not exported and gets no OpenTelemetry IDs.
-    /// Put a level filter ahead of it: h2 and hyper open trace-level spans, and a request through
-    /// the HTTP server exports a hundred and more of them under an unfiltered subscriber. The
-    /// crate documentation shows the subscriber with `LevelFilter::INFO`.
+    /// Put a level filter ahead of it: h2 opens a debug-level span per connection and trace-level
+    /// spans per frame, so an HTTP/2 or gRPC request exports dozens of them under an unfiltered
+    /// subscriber. The crate documentation shows the subscriber with `LevelFilter::INFO`.
     pub fn layer<S>(&self) -> OpenTelemetryLayer<S, SdkTracer>
     where
         S: Subscriber + for<'span> LookupSpan<'span>,

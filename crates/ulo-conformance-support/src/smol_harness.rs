@@ -19,7 +19,8 @@ const WORKERS: usize = 3;
 ///
 /// [`runtime`](Harness::runtime) panics outside [`block_on`](Harness::block_on) and
 /// [`block_on_one_thread`](Harness::block_on_one_thread), on a thread running no scenario's
-/// executor.
+/// executor. [`block_on`](Harness::block_on) also panics when the OS refuses one of its worker
+/// threads; [`block_on_one_thread`](Harness::block_on_one_thread) starts none.
 pub struct OnSmol;
 
 impl Harness for OnSmol {

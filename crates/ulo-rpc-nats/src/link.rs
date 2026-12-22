@@ -222,13 +222,19 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 
 impl Nats {
     /// The link on `url`: `nats://host:4222`, or `tls://host:4222` to require TLS. A server written
-    /// without a scheme is read as `nats://`, and one without a port as port 4222. Several servers
-    /// are written comma-separated; async-nats tries them in a random order and reconnects to any
-    /// of them. A login written before a host, `nats://user:password@host` for a user and password
-    /// or `nats://token@host` for a token, is percent-decoded, so a `,`, `@`, `:` or `/` in it is
+    /// without a scheme is read as `nats://`, and one without a port as port 4222. These two
+    /// schemes are the ones the link supports. `ws://` and `wss://` are not refused, but the crate
+    /// builds async-nats without its websocket transport, so the link speaks plain NATS over TCP to
+    /// that address, `wss://` without TLS, and against a websocket listener the connect fails with
+    /// [`ConnectTimedOut`]. Several servers are written comma-separated; async-nats tries them in a
+    /// random order and reconnects to any of them.
+    ///
+    /// A login written before a host, `nats://user:password@host` for a user and password or
+    /// `nats://token@host` for a token, is percent-decoded, so a `,`, `@`, `:` or `/` in it is
     /// written `%2C`, `%40`, `%3A` or `%2F`, and the first server's that writes one is sent to every
-    /// server; [`auth`](Self::auth) sets one in code, and a link given both is refused where it is
-    /// taken.
+    /// server. A password with no user before it, `nats://:password@host`, is ignored and the link
+    /// connects with no login. [`auth`](Self::auth) sets a login in code, and a link given both is
+    /// refused where it is taken.
     ///
     /// Nothing is parsed or connected here. A url that does not parse, or names no server, is
     /// refused where the link is taken: by a server's `prepare`, failing `listen`, and by

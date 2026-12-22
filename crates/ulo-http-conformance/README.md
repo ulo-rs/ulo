@@ -8,9 +8,10 @@ each in two modes, the app nested under a prefix and as the host's fallback: rou
 `Set-Cookie` lines, a refused `\r\n` in a header, a missing or doubled `Host`), reshaped and
 recovered errors, a pre-dispatch entry answering a preflight, server-sent events delivered as
 produced, a client that disconnects mid-stream or before the head, an upgrade, values the host
-passes to the app, and a drain on HTTP/1.1 and HTTP/2. Wherever no declared limit applies, an answer is compared byte for
-byte with the hyper backend's on the same runtime. A host whose `tests/conformance.rs` passes keeps the same
-promises as the hosts `ulo` ships, each of which runs the suite in CI.
+passes to the app, and a drain on HTTP/1.1 and HTTP/2. The routing, extraction, error,
+pre-dispatch and server-sent-event scenarios also compare the answer's status, body and app-set
+headers with the hyper backend's on the same runtime. A host whose `tests/conformance.rs` passes
+keeps the same promises as the hosts `ulo` ships, each of which runs the suite in CI.
 
 ## Install
 

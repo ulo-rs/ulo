@@ -14,11 +14,19 @@ use ulo_http::embed::{HostListener, ListenersClosed, Stopping};
 
 use crate::Handle;
 
+/// Serves the app and the salvo server together until `signal` resolves, then shuts both down in
+/// the app's order.
+///
 /// Serves `service` on `server` with `try_serve`. Once `handle.stopping()` resolves, the server's
 /// [`Closing`] acceptor drops the acceptor it wraps, closing its listener, and reports that through
 /// `handle`; then `stop_graceful(Some(drain))` is called on the server's handle, the drain read
 /// from `AppHandle::drain_timeout()`. Installs that with `Handle::host`, and awaits
 /// `app.serve(signal)`.
+///
+/// Dropping the future before it ends releases the app's servers without running their `close`, as
+/// dropping [`App::serve`]'s future does, and closes salvo's listener with no drain. A connection
+/// salvo had accepted runs in a task of its own and outlives the drop: a response already
+/// streaming goes on, and a later request on it is answered with the app's 503.
 ///
 /// The server is the caller's, built over `Closing::new(&handle, acceptor)`, so its
 /// `with_http_builder`, `http1_mut`, `http2_mut` and `fuse_factory` settings are kept. When no

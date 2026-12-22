@@ -21,7 +21,7 @@
 //! // `exporter` is `ulo_otel_otlp::OtlpExporter::http()` against a collector.
 //! fn install(exporter: impl Exporter) -> Result<Otel, ulo::BoxError> {
 //!     let otel = Otel::new(OtelOptions::from_env(&Env::process())?, exporter)?;
-//!     // h2 and hyper open trace-level spans; the filter keeps them out of the export.
+//!     // h2 opens debug- and trace-level spans; the filter keeps them out of the export.
 //!     tracing_subscriber::registry().with(LevelFilter::INFO).with(otel.layer()).try_init()?;
 //!     Ok(otel)
 //! }

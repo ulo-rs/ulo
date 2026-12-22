@@ -54,7 +54,7 @@ pub async fn mid_stream<H: Host>(mode: Mode) {
 
 /// A client closing its HTTP/1.1 connection while `GET /held` waits, before any of the response
 /// is produced: on a host declaring `pending_close` the call is dropped with the execution
-/// cancelled `Disconnected`.
+/// cancelled `Disconnected`, and on any other the call is still held 300 ms later.
 pub async fn before_head<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let mut raw = host.raw().await;
@@ -68,8 +68,9 @@ pub async fn before_head<H: Host>(mode: Mode) {
 
 /// An HTTP/2 client resetting its stream with `CANCEL` while `GET /held` waits, the connection
 /// left open: on a host declaring `pending_reset` the call is dropped with the execution
-/// cancelled `Disconnected`. On a host serving no HTTP/2 without TLS it fails before any request,
-/// naming `reset_before_head` to declare not applicable.
+/// cancelled `Disconnected`, and on any other the call is still held 300 ms later. On a host
+/// serving no HTTP/2 without TLS it fails before any request, naming `reset_before_head` to
+/// declare not applicable.
 pub async fn reset_before_head<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let send = h2_connect(&host, "reset_before_head").await;

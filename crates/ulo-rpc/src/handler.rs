@@ -42,7 +42,7 @@ pub(crate) enum Kind {
 /// The call runs once per call, after every guard admits, and inside the interceptors. It reads
 /// its parameters through [`FromCall`](crate::FromCall), its controller through
 /// `cx.exec().get::<C>()`, and answers a [`Reply`]: [`RpcCx::reply`] encodes one value with the
-/// link's codec, [`RpcCx::reply_stream`] a stream of them, and `Reply::None` answers nothing. An
+/// link's codec, [`RpcCx::reply_stream`] a stream of them, and `Reply::None` answers an empty `res`. An
 /// error that classifies itself is converted with [`CallError::from`](crate::CallError) first, as
 /// the attributes do, since a `BoxError` carries no kind of its own.
 ///
@@ -106,7 +106,9 @@ impl RpcHandler {
     }
 
     /// A fire-and-forget handler, as `#[ulo_rpc::event]` declares one: one payload in, nothing
-    /// answered, whatever the call returns.
+    /// answered, whatever the call returns. A caller that sends the pattern as a request instead of
+    /// an event still gets an answer: an empty `res` once the handler succeeded, or the `err` of
+    /// its failure.
     pub fn event<F, Fut>(call: F) -> Self
     where
         F: Fn(RpcCx) -> Fut + Send + Sync + 'static,

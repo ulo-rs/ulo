@@ -24,7 +24,8 @@
 //! ```
 //!
 //! One file is written per protobuf package, `$OUT_DIR/<package>.rs`, which
-//! `ulo_grpc::include_proto!("<package>")` includes. For `service UserService` with the method
+//! `ulo_grpc::include_proto!("<package>")` includes. Files with no `package` share `_.rs`, included
+//! as `include_proto!("_")`. For `service UserService` with the method
 //! `GetUser` in the package `users.v1` it holds the messages, the client module
 //! `user_service_client` with `UserServiceClient`, and the marker module `user_service`:
 //!
@@ -84,8 +85,8 @@ pub fn configure() -> Builder {
 }
 
 impl Builder {
-    /// Where the generated files go: `OUT_DIR` unset. `ulo_grpc::include_proto!` reads `OUT_DIR`,
-    /// so code written elsewhere is included with `include!` by path.
+    /// Where the generated files go; `OUT_DIR` unless set. `ulo_grpc::include_proto!` reads
+    /// `OUT_DIR`, so code written elsewhere is included with `include!` by path.
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.out_dir = Some(dir.as_ref().to_owned());
         self
@@ -101,7 +102,7 @@ impl Builder {
         self
     }
 
-    /// Whether a client is generated per service: `true` unset. A client gets the
+    /// Whether a client is generated per service; `true` unless set. A client gets the
     /// `ulo_grpc::GrpcClient` impl `GrpcClientModule` builds it through. The markers are written
     /// either way.
     pub fn build_client(mut self, enabled: bool) -> Self {
@@ -113,12 +114,17 @@ impl Builder {
     /// the method markers. With `vendored-protoc` and no `PROTOC`, the well-known types' directory
     /// is added to `includes`.
     ///
+    /// It prints no `cargo::rerun-if-changed` line, so cargo reruns the build script whenever any
+    /// file of the package changes; the script prints its own for the proto directory to narrow
+    /// that.
+    ///
     /// # Errors
     ///
     /// An [`io::Error`] when no output directory is set and `OUT_DIR` is not, outside a build
     /// script; when the vendored `protoc` is not available for the host; when the current
-    /// directory cannot be read to resolve a relative descriptor set path; and when `protoc` fails,
-    /// a syntax error or an import not found among `includes`, its message in the error.
+    /// directory cannot be read to resolve a relative descriptor set path; when `protoc` cannot be
+    /// run or fails, a syntax error or an import not found among `includes`, its message in the
+    /// error; and when a generated file cannot be written.
     pub fn compile(self, protos: &[impl AsRef<Path>], includes: &[impl AsRef<Path>]) -> io::Result<()> {
         let out_dir = match self.out_dir {
             Some(dir) => dir,

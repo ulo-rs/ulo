@@ -244,7 +244,13 @@ impl<'a> Resolver<'a> {
 
     /// The single binding `T @ ()` visible from this module, or the execution input under that
     /// key. A per-execution binding is built once per execution and a transient one on every
-    /// read. See the type's `# Errors` for what fails.
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// A [`LookupError`], by the list on [`Resolver`]: `NotFound` or `Ambiguous` for the key,
+    /// `WrongKind` for a collection key, `ExecutionRequired` for an execution-scoped binding with
+    /// no execution, and `Construct` when building the binding fails.
     pub async fn dep<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         self.dep_qualified::<T, ()>().await
     }
@@ -258,6 +264,11 @@ impl<'a> Resolver<'a> {
 
     /// Every contribution to `T`, constructed now, one after another in collection order. The
     /// first construction that fails fails the read, and no later contribution is started.
+    ///
+    /// # Errors
+    ///
+    /// The [`LookupError`] of the first contribution that fails to build, or `WrongKind` when this
+    /// module sees a single binding or an input under the key and nothing contributes to it.
     pub async fn many<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Many<T>, LookupError> {
         self.many_qualified::<T, ()>().await
     }
@@ -321,8 +332,8 @@ impl<'a> Resolver<'a> {
     ///
     /// # Errors
     ///
-    /// `ExecutionRequired` with no execution, `ExecutionEnded` after it. A standalone execution
-    /// that did not seed it answers `NotFound` with [`LookupKind::Input`].
+    /// `ExecutionRequired` with no execution, `ExecutionEnded` after it. An execution that was not
+    /// seeded with it, a standalone one included, answers `NotFound` with [`LookupKind::Input`].
     pub fn input<T: Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         let key = Key::of::<T, ()>();
         self.declared(Wanted::Single(key))?;
@@ -354,7 +365,11 @@ impl<'a> Resolver<'a> {
     /// The binding under an erased `key`, asked for as `T`. The one lookup that can ask for a
     /// `T` the key does not hold, answered with `LookupError::WrongType` before anything is built.
     /// `T` must be the key's own type: a key reached through `also_as` is asked for under that
-    /// key.
+    /// key. A key this module does not see answers `NotFound` before the type is compared.
+    ///
+    /// # Errors
+    ///
+    /// As [`dep`](Self::dep), and `WrongType` for a `T` other than the key's type.
     pub async fn by_key<T: ?Sized + Send + Sync + 'static>(&self, key: Key) -> Result<Arc<T>, LookupError> {
         self.single::<T>(key).await
     }

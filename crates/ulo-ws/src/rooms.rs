@@ -227,6 +227,10 @@ fn addressed(target: &Target, id: ConnId, member: &Member) -> bool {
 /// every process sharing the adapter. A connection joins a room through
 /// [`Connection::join`](crate::Connection::join).
 ///
+/// A connection is addressed from before its connect guards run until its `on_disconnect` has
+/// returned. What a broadcast queues for it during the connection phase is written once it is
+/// admitted, ahead of any answer, and is discarded when it is refused.
+///
 /// ```
 /// use serde::Serialize;
 /// use ulo_ws::{BroadcastError, ConnId, Rooms};
@@ -277,7 +281,9 @@ impl Rooms {
         broadcast(&self.adapter, &[], Audience::Room(room.into()))
     }
 
-    /// The connection `id`, on whichever process holds it.
+    /// The connection `id`, on whichever process holds it. A connection that has ended receives
+    /// nothing, and [`Broadcast::emit`] still answers `Ok`: whether anyone was reached is not
+    /// reported.
     pub fn to_client(&self, id: ConnId) -> Broadcast {
         broadcast(&self.adapter, &[], Audience::Client(id))
     }
@@ -311,7 +317,8 @@ impl RoomsIn {
         broadcast(&self.adapter, &self.gateways, Audience::Room(room.into()))
     }
 
-    /// The connection `id`, when it is on one of these gateways.
+    /// The connection `id`, when it is on one of these gateways. One on another gateway, or one
+    /// that has ended, receives nothing, and [`Broadcast::emit`] still answers `Ok`.
     pub fn to_client(&self, id: ConnId) -> Broadcast {
         broadcast(&self.adapter, &self.gateways, Audience::Client(id))
     }
@@ -338,10 +345,11 @@ impl Broadcast {
 
     /// Sends `{"event": event, "data": data}` without an `id` to every addressed connection,
     /// encoded by each gateway's codec, under each gateway's event field, through the broadcast
-    /// adapter. Returns once the adapter has published it; delivery is best effort, and a
-    /// connection whose outbound queue is full meets its gateway's `overflow`: under
-    /// [`Overflow::DropOldest`](crate::Overflow::DropOldest) the broadcast is lossy, dropped from
-    /// a slow connection's queue to make room for a later frame, an answer or another push.
+    /// adapter. Returns once the adapter has published it, `Ok` for a broadcast that addresses no
+    /// connection too; delivery is best effort, and a connection whose outbound queue is full meets
+    /// its gateway's `overflow`: under [`Overflow::DropOldest`](crate::Overflow::DropOldest) the
+    /// broadcast is lossy, dropped from a slow connection's queue to make room for a later frame,
+    /// an answer or another push.
     ///
     /// The adapter carries it as JSON, so a MessagePack gateway receives the data as the
     /// MessagePack form of its JSON value: a byte string arrives as an array of numbers.

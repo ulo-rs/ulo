@@ -255,10 +255,10 @@ pub async fn version<H: Host>() {
 /// half the request head, the server's count shows it has read from that connection, the drain
 /// begins, which an idle WebSocket connection's 1001 shows, and the rest of the head follows. A
 /// standalone server answers with the handshake's own 503 and `Retry-After`, and the HTTP server's
-/// port with the HTTP server's own. The server's count is what shows the request in progress, since a server
-/// stops accepting at its drain and drops what it has not accepted, and hyper closes as idle a
-/// connection it has read nothing from; no accept order is assumed. A host whose server cannot
-/// count fails here, and declares the scenario not applicable.
+/// port with the HTTP server's own. The server's count is what shows the request in progress, since
+/// a server stops accepting at its drain and drops what it has not accepted, and hyper closes as
+/// idle a connection it has read nothing from; no accept order is assumed. A host whose server
+/// cannot count fails here, and declares the scenario not applicable.
 ///
 /// A connection idle between requests when the drain begins, one whose request for a path no
 /// gateway serves was answered 404, is closed by a host declaring [`Host::CLOSES_IDLE_AT_DRAIN`],

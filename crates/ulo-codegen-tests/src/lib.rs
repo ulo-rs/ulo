@@ -1,8 +1,13 @@
-//! The proto `build.rs` compiles through `ulo-build`, for the tests beside it: its messages, its
-//! client, its method markers and its file descriptor set.
+//! The generated code of the protos `build.rs` compiles through `ulo-build`: messages, clients,
+//! the method markers `#[ulo_grpc::method]` names, and a file descriptor set the reflection tests
+//! read.
 //!
-//! The tests in `tests/` serve and call it. `tests/ui` holds the programs the attributes must
-//! refuse to compile.
+//! The tests in `tests/` are the integration suite of the attribute macros and the transports they
+//! generate for: gRPC calls served and made through this generated code, and the same handler
+//! forms on HTTP, WebSocket and RPC. `tests/ui` holds the programs the attributes must refuse to
+//! compile, run by `tests/compile_fail.rs`. `fixtures/` holds the `community-*` crates, each
+//! written as an outside user writes one and tested as its own workspace in CI, and `editor`, the
+//! crate `scripts/editor_probe.py` opens in rust-analyzer.
 //!
 //! The crate is never published. It is a crate of its own because the library is the generated
 //! code alone: its manifest lists no `prost`, `prost-types`, `tonic` or `tonic-prost`, so it

@@ -344,7 +344,8 @@ impl Kafka {
     /// each consumer of the server's own. A `listen` still running at the bound fails as `Bind`
     /// with [`ConnectTimedOut`] naming the link and its brokers; a
     /// `Timer` whose runtime has shut down fails it as `Permanent` `RuntimeShutDown`. A zero bound
-    /// is refused by `prepare`. A client's connect is not bounded by it.
+    /// is refused by `prepare`. A client ignores the bound, a zero one included: its connect is
+    /// bounded by the call's own timeout.
     pub fn connect_within(mut self, bound: Duration) -> Self {
         self.connect_within = bound;
         self
@@ -457,8 +458,8 @@ fn named(what: &'static str, name: &str) -> Result<(), BoxError> {
 }
 
 /// A client's `reply_topic(..)` refused as a pattern is, and refused where it collides with the
-/// link's control topic, which every server creates and the reply topic's consumer group would
-/// then read.
+/// link's control topic, which every server creates and the client's reply consumer would then
+/// read.
 fn reply_topic_of(topic: &str) -> Result<(), BoxError> {
     named("reply topic", topic)?;
     if collision_key(topic) == collision_key(CONTROL) {
@@ -2046,8 +2047,8 @@ impl ClientSide {
         lock(&self.producer).clone().ok_or_else(|| CLOSED.into())
     }
 
-    /// Stops the reply router and waits for it to end, the reply consumer leaving its group while
-    /// the broker is still there to answer, then drops the producer, closing its connections. The
+    /// Stops the reply router and waits for it to end, the reply consumer closing while the broker is
+    /// still there to answer, then drops the producer, closing its connections. The
     /// `RpcClient` keeps the connection's send half until its next call replaces it, so the
     /// producer is taken out of it here.
     async fn close(&self) {
@@ -3010,9 +3011,9 @@ mod tests {
         /// A client's `connect` that fails after its reply consumer exists drops the consumer
         /// on a thread of its own. Polled on one thread beside a task ticking every tenth of the
         /// suite's [`Budget::stall`], three connects whose producer the test refuses each create
-        /// the reply topic, create and subscribe the consumer and fail; the longest gap between two
-        /// ticks stays under the bound. A consumer dropped on the thread polling the connect leaves
-        /// its group there, which librdkafka confirms only after polling.
+        /// the reply topic, create and assign the consumer and fail; the longest gap between two
+        /// ticks stays under the bound. A consumer dropped on the thread polling the connect closes
+        /// there, which librdkafka confirms only after polling.
         #[test]
         fn a_connect_failing_after_its_reply_consumer_does_not_stall_the_thread() {
             OnTokio::block_on_one_thread(async {

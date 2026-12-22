@@ -26,12 +26,14 @@ use ulo::HandlerInfo;
 #[non_exhaustive]
 #[derive(Clone)]
 pub enum Routing {
-    /// A handler answered. `route` is its pattern as the host sees it, the embedding's
-    /// `.nested_at` prefix and the controller's prefix applied: `/api/users/{id}`.
+    /// The request was routed to `handler`, whatever answered it: the handler, or a guard, a scoped
+    /// pre-dispatch entry, a failed extraction or the route's timeout. `route` is its pattern as
+    /// the host sees it, the embedding's `.nested_at` prefix and the controller's prefix applied:
+    /// `/api/users/{id}`.
     Matched {
         /// The pattern, prefixes applied.
         route: Arc<str>,
-        /// The handler that answered: its controller and method.
+        /// The matched handler: its controller and method.
         handler: Arc<HandlerInfo>,
     },
     /// An `OPTIONS` on a path whose route has no `OPTIONS` handler, answered by the router with
@@ -46,8 +48,10 @@ pub enum Routing {
     /// a 405 with `Allow`.
     MethodNotAllowed,
     /// The app answered without routing the request: a load-shedding or drain refusal, the
-    /// embedding's refusal before `listen()` or after `close`, an unscoped pre-dispatch entry
-    /// answering without `next` or failing, and an upgrade request an upgrade handler took.
+    /// embedding's refusal before `listen()` or after `close`, the 400 of a head two readers could
+    /// read differently or of a path holding a `.` or `..` segment or a `\`, an unscoped
+    /// pre-dispatch entry answering without `next` or failing, and an upgrade request an upgrade
+    /// handler took.
     Unrouted,
     /// A route matches the path, and no route answers the method: a 501.
     MethodNotImplemented,

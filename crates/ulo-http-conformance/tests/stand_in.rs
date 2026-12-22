@@ -3,8 +3,8 @@
 //!
 //! Over loopback the client writes its five frames before a host's close can reach it, so a
 //! real socket meets the failed write only some of the time. [`Refused`] is the client's
-//! connection with that order fixed: after the frame carrying the over-limit chunk, every write
-//! fails with a broken pipe, as it does once the host has closed.
+//! connection with that order fixed: after the frame carrying the over-limit body's first chunk,
+//! every write fails with a broken pipe, as it does once the host has closed.
 
 use std::future::Future;
 use std::io::{self, Read, Write};
@@ -80,7 +80,8 @@ struct StandIn<O, N = OnTokio> {
     _over: PhantomData<fn() -> (O, N)>,
 }
 
-/// [`OnTokio`] with a client connection whose writes fail once the over-limit chunk is written.
+/// [`OnTokio`] with a client connection whose writes fail once the over-limit body's first chunk is
+/// written.
 struct Refused;
 
 impl Harness for Refused {
@@ -204,8 +205,8 @@ fn run<O: Over>() {
     <OnTokio as Harness>::block_on(chunked_over_the_limit::<StandIn<O>>(Mode::Fallback));
 }
 
-/// The write after the over-limit chunk fails on every run, so a scenario that does not tolerate
-/// the failed write fails here every time.
+/// The write after the over-limit body's first chunk fails on every run, so a scenario that does
+/// not tolerate the failed write fails here every time.
 #[test]
 fn a_write_failing_after_the_host_refused_is_tolerated() {
     <Refused as Harness>::block_on(chunked_over_the_limit::<StandIn<Refuses, Refused>>(Mode::Fallback));

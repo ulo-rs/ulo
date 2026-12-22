@@ -39,7 +39,10 @@
 //! it, so a provider takes `Dep<T>`. [`Section<T>`](Section) reads one dotted path as `T`, which is
 //! how an integration's `from_config(&config, "database")` reads its own options without knowing
 //! the application's type. Both read through serde: `T` is any `DeserializeOwned` type, and
-//! `#[serde(default)]`, `rename`, `flatten` and `untagged` mean what they mean elsewhere.
+//! `#[serde(default)]`, `rename`, `flatten` and `untagged` mean what they mean elsewhere. serde
+//! buffers what `flatten` and `untagged` read, which has two effects here: a number or boolean from
+//! [`Env`] or [`DotEnv`], which is text, is refused by a typed field behind them, and a `flatten`
+//! field counts every key at its level as read, a misspelt one included.
 //!
 //! ```
 //! use serde::Deserialize;
@@ -99,11 +102,12 @@
 //! of a [`Secret`](ulo::Secret), where only the path and kind are printed. Under `flatten` or
 //! `untagged` a `Secret` is still registered, and no path is known to be a secret's, so a message
 //! its inner type raises is checked afterwards against the text of every secret the section
-//! collected: a message containing one is replaced by `invalid value`. That holds only for a
-//! secret whose inner type read its input as a scalar before it failed. The same pass reads the
-//! messages of failed sources, which a parser may write with the offending line quoted. A secret
-//! shorter than four characters is registered but matched against no message, these or the
-//! graph's: a text that short is contained in most of them.
+//! collected: a message containing one is replaced by `invalid value`. The match is on the exact
+//! text, so a message that quotes the secret lowercased or otherwise transformed is printed as
+//! written. It holds only for a secret whose inner type read its input as a scalar before it
+//! failed. The same pass reads the messages of failed sources, which a parser may write with the
+//! offending line quoted. A secret shorter than four characters is registered but matched against
+//! no message, these or the graph's: a text that short is contained in most of them.
 //!
 //! Under `flatten` serde gives an error in the buffered content no key. Such a problem is reported
 //! at the path and origin of the struct that holds the `flatten`, never at a sibling field's, and
@@ -159,7 +163,8 @@
 //!
 //! A failed source belongs to the whole [`Config`], not to a path: every section read reports
 //! every source failure, whatever path it reads. Two modules reading two sections of a config whose
-//! file did not parse each report that file's failure.
+//! file did not parse each report that file's failure. A failed source supplies no value, so a
+//! required value only it held is also reported as missing.
 
 #![warn(missing_docs)]
 

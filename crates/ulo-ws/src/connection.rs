@@ -674,7 +674,8 @@ impl Switch {
     /// its `poll_close`, which over TLS sends `close_notify`, and drops it when that close
     /// completes or at the shorter of what is left of the close handshake's `pong_timeout`, a whole
     /// `pong_timeout` for a connection that ended with no close handshake under way, and half a
-    /// second. Then `on_disconnect` runs for a connection whose `OnConnect` ran.
+    /// second. Then `on_disconnect` runs for a connection the connection phase admitted, and for
+    /// no refused one, whether or not its `OnConnect` ran before the refusal.
     ///
     /// `upgraded` may resolve only once the 101 has been written, as hyper's upgrade does; a
     /// server holding the stream already passes `async move { Ok(io) }`. An `Err` ends the
@@ -779,7 +780,8 @@ fn refusal(refused: ConnectRefused, answers: &HandshakeAnswers) -> Refusal {
 }
 
 /// The connection after its 101: the connection phase unless the handshake ran it, the read
-/// loop, the transport's close, then `on_disconnect` for a connection whose `OnConnect` ran.
+/// loop, the transport's close, then `on_disconnect` for a connection the connection phase
+/// admitted.
 async fn run<Io, U>(
     accept: Accept,
     head: Arc<Parts>,
@@ -1038,9 +1040,8 @@ struct Admitted {
 }
 
 impl Admitted {
-    /// `on_disconnect` with `why`, then out of the rooms, then the slot freed: how every admitted
-    /// connection ends, served or not, so a connection that ran `OnConnect` always gets
-    /// `on_disconnect`.
+    /// `on_disconnect` with `why`, then out of the rooms, then the slot freed: how an admitted
+    /// connection ends, served or not, unless the table's close or its drop aborts its task first.
     async fn end(self, accept: &Accept, why: DisconnectReason) {
         disconnect(&self.conn, why, accept).await;
         drop(self);

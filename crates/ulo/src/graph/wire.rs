@@ -262,7 +262,8 @@ fn add_timer_module(registry: &mut Registry, env: &WireEnv, timer: &Arc<dyn Time
 /// reports self-imports and setting names a module writes twice (step 1) and, for step 2, the
 /// `try_value` failures (redacted), a replacement's missing exports, a replacement whose original
 /// nothing imports, a second replacement of one original, the test plan's overrides as it applies
-/// them, and qualified contributions and single bindings under a role key. `load` numbers the modules of a lazy load.
+/// them, and qualified contributions and single bindings under a role key. `load` numbers the
+/// modules of a lazy load.
 ///
 /// A binding's role is decided here: `controller`, a contribution under a role key once every
 /// handler is mounted (`scopes::mark_role_contributions`), or a provider. `scopes::assign_roles`
@@ -892,9 +893,9 @@ fn check_modules(graph: &Graph, declared: &Declared, errors: &mut Vec<WiringErro
 }
 
 /// Step 2: duplicate single bindings, single/collection mixes, controllers registered as providers,
-/// aliases pointing at nothing, two readiness checks on one binding, an execution input declared by two modules or also bound,
-/// and an input a transport declares that a module declares with another seeder, another
-/// transport also declares, or a module binds.
+/// aliases pointing at nothing, two readiness checks on one binding, an execution input declared
+/// by two modules or also bound, and an input a transport declares that a module declares with
+/// another seeder, another transport also declares, or a module binds.
 fn check_bindings(graph: &Graph, declared: &Declared, errors: &mut Vec<WiringError>) {
     for module in graph.modules.iter().skip(declared.first_module) {
         let mut first: HashMap<Key, BindingId> = HashMap::new();
@@ -1047,7 +1048,7 @@ fn check_bindings(graph: &Graph, declared: &Declared, errors: &mut Vec<WiringErr
     }
 
     // A transport's declaration and a module's naming one of its seeders are one declaration, as
-    // are two transports' declarations with equal seeder sets (X19); with another seeder or set,
+    // are two transports' declarations with equal seeder sets; with another seeder or set,
     // or beside a single binding, the input has two sources and a handler of one of the
     // transports would read it unseeded.
     for (index, input) in declared.transport_inputs.iter().enumerate() {

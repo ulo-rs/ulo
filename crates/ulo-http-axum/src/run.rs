@@ -13,10 +13,19 @@ use ulo::{App, BoxError, Shutdown, Signal};
 
 use crate::Handle;
 
+/// Serves the app and the axum server together until `signal` resolves, then shuts both down in
+/// the app's order.
+///
 /// Attaches `with_graceful_shutdown(handle.stopping())` to `serve`, installs it with
 /// `Handle::host`, and awaits `app.serve(signal)`. It takes `axum::serve::Serve` rather than a
 /// `WithGracefulShutdown`, since a second shutdown signal would be a second owner of the trigger.
 /// axum's drain has no bound of its own; the app's `close` bound contains it.
+///
+/// Dropping the future before it ends releases the app's servers without running their `close`, as
+/// dropping [`App::serve`]'s future does, and closes axum's listener with no drain. A connection
+/// axum had accepted runs in a task of its own and outlives the drop: a response already
+/// streaming goes on, and a later request on it is answered with the app's 503. The crate root
+/// shows a complete call.
 ///
 /// The bounds are the ones axum puts on awaiting a `WithGracefulShutdown`.
 ///

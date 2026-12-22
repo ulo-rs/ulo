@@ -3,9 +3,9 @@
 //! items are always ready ends at its next item. The drain's cancellation ends the stream with
 //! UNAVAILABLE and the shutdown phrase in its trailers, a passed deadline with DEADLINE_EXCEEDED.
 //!
-//! Each stream that is cancelled writes the drain's reason itself, or the test fires the deadline
-//! through the app's clock, which fixes the poll the cancellation is observed in. The calls go through a
-//! plain HTTP/2 client, which leaves the deadline to the server.
+//! The poll the cancellation is observed in is fixed: a stream cancels its own execution, the test
+//! cancels one held at a gate, or the test fires the deadline through the app's clock. The calls go
+//! through a plain HTTP/2 client, which leaves the deadline to the server.
 
 mod support;
 

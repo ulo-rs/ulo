@@ -151,7 +151,7 @@ type SchemaMarker<Q, M, Sub> = PhantomData<fn() -> (Q, M, Sub)>;
 /// [`RequestFault::Validation`], juniper reporting them alike, and so is a mutation or subscription
 /// beside `EmptyMutation` or `EmptySubscription`, which juniper's own validation passes. Variables
 /// that are not a GraphQL value at all are [`RequestFault::Coercion`]. The playground is juniper's
-/// GraphiQL page.
+/// GraphiQL page, which the browser loads from `unpkg.com`.
 ///
 /// A subscription answers one response per event of its root field, and sent to `execute` it is
 /// [`RequestFault::Operation`]; a query or mutation sent to `subscribe` answers one response.

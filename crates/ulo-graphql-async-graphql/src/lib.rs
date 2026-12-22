@@ -133,7 +133,13 @@ use ulo_graphql::{BoxStream, Engine, GqlError, GqlRequest, GqlResponse, Location
 /// context to reach validation would run the schema's extensions and its `visible` callbacks,
 /// which may read the context and assume it is there.
 ///
-/// The playground is async-graphql's GraphiQL page. The crate documentation has an example.
+/// The document is parsed before the schema's extensions run, so an extension that supplies the
+/// document has no effect: under `ApolloPersistedQueries` a request with an empty `query` and only
+/// the hash answers [`RequestFault::Syntax`]. A subscription sent to `execute` answers
+/// [`RequestFault::Validation`], where `ulo-graphql-juniper` answers [`RequestFault::Operation`].
+///
+/// The playground is async-graphql's GraphiQL page, which the browser loads from `unpkg.com`. The
+/// crate documentation has an example.
 pub struct AsyncGraphql<S, C> {
     pub(crate) schema: Dep<S>,
     pub(crate) _context: PhantomData<fn() -> C>,

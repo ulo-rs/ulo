@@ -23,20 +23,34 @@ use ulo_db_conformance::{MigrationProbe, report, startup_failed};
 static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
 /// A server in a container of its own, reached through a relay.
+///
+/// Dropping the value removes the container and stops the relay. With
+/// `TESTCONTAINERS_COMMAND=keep` set, testcontainers leaves the container running.
 pub struct Server {
+    /// The container's published port on `127.0.0.1`, which a connection reaches without the relay.
     pub direct: SocketAddr,
+    /// The relay in front of [`direct`](Self::direct), which [`cut`](Self::cut) severs. The
+    /// options a host answers name `relay.addr()`.
     pub relay: Relay,
     _container: ContainerAsync<GenericImage>,
 }
 
 /// What starts a server.
 pub struct Recipe {
+    /// Names the container (`ulo-conf-<label>-<pid>-<n>`) and the server in a failure.
     pub label: &'static str,
+    /// The image repository.
     pub image: &'static str,
+    /// The image tag.
     pub tag: &'static str,
+    /// The port the server listens on inside the container.
     pub port: u16,
+    /// Environment variables the container starts with.
     pub env: &'static [(&'static str, &'static str)],
+    /// The container's command, when the image's own is not wanted; empty keeps the image's, unless
+    /// [`Extras::args`] holds any, which are then the whole command.
     pub cmd: &'static [&'static str],
+    /// What to wait for in the container's output before the server counts as started.
     pub ready: fn() -> WaitFor,
 }
 
@@ -44,15 +58,23 @@ pub struct Recipe {
 /// arguments appended to the recipe's own.
 #[derive(Clone, Default)]
 pub struct Extras {
+    /// Container path and contents of each file copied in before the server starts.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Arguments appended to the recipe's `cmd`.
     pub args: Vec<String>,
 }
 
 impl Server {
+    /// [`start_with`](Self::start_with) with no extras.
     pub async fn start(recipe: &Recipe) -> Server {
         Server::start_with(recipe, &Extras::default()).await
     }
 
+    /// Starts `recipe`'s container and waits for it to report ready and 1.5 s more, 120 s at most
+    /// from its start, an image pull not counted. Then waits up to 30 s for its published port to
+    /// accept a connection. A start that fails
+    /// ends the test through `startup_failed!`. A start whose published port another listener on
+    /// the host shadows is retried, through `relay::unshadowed`.
     pub async fn start_with(recipe: &Recipe, extras: &Extras) -> Server {
         let (container, addrs) = unshadowed(recipe.label, || async {
             let name = format!(
@@ -94,21 +116,29 @@ impl Server {
         Server { direct, relay: Relay::start(direct).await, _container: container }
     }
 
+    /// Begins an outage: closes every connection through the relay, and for an hour, longer than any
+    /// scenario, closes each new one as it is accepted.
     pub async fn cut(&self) {
         self.relay.cut_for(Duration::from_secs(3600)).await;
     }
 
+    /// Ends the outage: from when this returns, the relay forwards new connections again.
     pub async fn restore(&self) {
         self.relay.cut_for(Duration::ZERO).await;
     }
 }
 
-/// A loopback port that refuses connections for as long as the test runs.
+/// A loopback port that refuses connections for as long as the process runs: the port of
+/// `relay::refusing_addr`.
 pub fn dead_port() -> u16 {
     refusing_addr().port()
 }
 
 /// Options read the way a configuration section is: from a map of fields.
+///
+/// # Panics
+///
+/// When `fields` do not deserialize into `T`.
 pub fn options<T: DeserializeOwned>(fields: serde_json::Value) -> T {
     serde_json::from_value(fields).expect("the test's options deserialize")
 }
@@ -119,8 +149,11 @@ pub fn options<T: DeserializeOwned>(fields: serde_json::Value) -> T {
 /// rows the migrator's version table holds, zero while it does not exist; the scenario reads it once
 /// after both replicas have finished.
 pub struct Counted<S: Store> {
+    /// The store's real migrations.
     pub inner: Arc<dyn Migrations<S>>,
+    /// The suite's probe, which each run hands a reader of the version table.
     pub probe: MigrationProbe,
+    /// Counts the rows of the store's version table through one replica's client.
     pub count: fn(&S::Client) -> BoxFuture<'static, usize>,
 }
 
@@ -243,6 +276,11 @@ pub fn mysql_tls_for(ca: &ulo_test_certs::Ca, names: &[&str]) -> Extras {
 pub struct Scratch(pub std::path::PathBuf);
 
 impl Scratch {
+    /// Creates `ulo-conf-<label>-<pid>-<n>` under the temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// When the directory cannot be created.
     pub fn new(label: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
             "ulo-conf-{label}-{}-{}",

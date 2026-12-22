@@ -33,12 +33,13 @@
 //! Shutdown has one owner, the app's `serve(signal)`. The host's server future goes into the
 //! handle's slot ([`Handle::host`]) and `Embedded::serve` polls it, so no task is spawned. When the
 //! app stops accepting, `Embedded::drain` resolves [`Handle::stopping`], to which an adapter's
-//! `run` wires the host's graceful shutdown, and returns at once: the host's lingering connections
-//! are `close`'s business, since an embedding cannot cut them. `Embedded::close` waits for the
-//! host's future to end, bounded by the core's close bound. A host future that ends before the shutdown began is an
-//! error, and the app shuts down naming the transport. A host that keeps its listener until its
-//! connections end registers it with [`Handle::register_listener`], and its adapter's `run` stops the host
-//! once [`Handle::listeners_closed`] resolves.
+//! `run` wires the host's graceful shutdown, and returns once the upgrade handlers have drained,
+//! without waiting for the host: its lingering connections are `close`'s business, since an
+//! embedding cannot cut them. `Embedded::close` waits for the
+//! host's future to end, bounded by the core's close bound. A host future that ends before the
+//! shutdown began is an error, and the app shuts down naming the transport. A host that keeps its
+//! listener until its connections end registers it with [`Handle::register_listener`], and its
+//! adapter's `run` stops the host once [`Handle::listeners_closed`] resolves.
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -434,8 +435,8 @@ pub enum Miss {
     /// among them: a forwardable miss is the host's, and the host protects its own paths. A path
     /// holding a `\` or a dot segment, which the app refuses with 400 before any entry, is the
     /// app's to refuse only when a route or an upgrade path of the app matches it as received; any
-    /// other is
-    /// answered forwardable, before any entry runs, and reaches the host as the client sent it.
+    /// other is answered forwardable, before any entry runs, and reaches the host as the client
+    /// sent it.
     Forward,
 }
 
@@ -476,9 +477,10 @@ impl From<&http::Uri> for OriginalPath {
 /// The HTTP transport's `Server` for an app running inside host `A`: it binds nothing, and the
 /// host reaches the app through [`handle`](Self::handle)'s [`Service`].
 ///
-/// Its settings are the app's: the five below, where the app is mounted, whether the host
-/// supplies the peer address, which host values are copied in, and what a miss does. Each adapter
-/// crate exports an alias, `ulo_http_axum::Embedded`.
+/// Its settings are the app's: the body limit, in-flight bound, `Retry-After`, challenge, timeout
+/// grace and trusted proxies a backend's server takes, and four an embedding adds: where the app is
+/// mounted, whether the host supplies the peer address, which host values are copied in, and what
+/// a miss does. Each adapter crate exports an alias, `ulo_http_axum::Embedded`.
 ///
 /// The host reads the wire, so its rules for what it reads stand: an HTTP/1.1 request without
 /// `Host` reaches the app on every host that admits one, where `ulo_http_hyper::Server` answers it
@@ -717,18 +719,17 @@ impl<A: Embed> Embedded<A> {
         }
     }
 
-    /// On a host declared without `host_extensions`, for `reason`: every `Host<T>` a handler reads and every pre-dispatch
-    /// `adopt::<T>()`, each against the supplies that reach it. A `forward` copy reaches
-    /// everything, being in place before any entry runs. A `PreDispatch::supplies` after an
-    /// unscoped entry reaches every handler and the `adopt` entries after it in stage order,
-    /// whatever its `exclude`, which a later rewrite can make miss or match; one after a scoped
-    /// entry, the handlers of the routes that entry runs on for every request reaching them. An
-    /// exclusion counts against a route only where a request can reach the route through it: a
+    /// On a host declared without `host_extensions`, for `reason`: every `Host<T>` a handler reads
+    /// and every pre-dispatch `adopt::<T>()`, each against the supplies that reach it. A `forward`
+    /// copy reaches everything, being in place before any entry runs. A `PreDispatch::supplies`
+    /// after an unscoped entry reaches every handler and the `adopt` entries after it in stage
+    /// order, whatever its `exclude`, which a later rewrite can make miss or match; one after a
+    /// scoped entry, the handlers of the routes that entry runs on for every request reaching them.
+    /// An exclusion counts against a route only where a request can reach the route through it: a
     /// path a route of higher precedence matches is answered there, by its handler, a 405 or a 501,
     /// so `/admin/health` excluded from `/admin/*` leaves `/admin/{page}` covered when the route
-    /// `/admin/health` exists. `service` is
-    /// `None` when the stage or the route table failed, and the handlers are then not checked,
-    /// since which routes a scoped entry covers is unknown.
+    /// `/admin/health` exists. `service` is `None` when the stage or the route table failed, and
+    /// the handlers are then not checked, since which routes a scoped entry covers is unknown.
     fn check_host_values(&self, mounted: &Mounted<'_, Http>, service: Option<&AppService>, reason: &'static str, failures: &mut Failures) {
         let host = A::NAME;
         let metas = mounted.module_meta::<PreDispatch>();

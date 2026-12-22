@@ -43,9 +43,9 @@ impl fmt::Display for NoRoute {
 impl Error for NoRoute {}
 
 /// A path that matches with no handler for the request's method, a method another route answers:
-/// the source of the `BadRequest` the global error handlers receive. Unclaimed, and while the error is still of kind
-/// `BadRequest`, it renders 405 with [`allow`](Self::allow) as `Allow`, which RFC 9110 requires;
-/// an error handler that reshapes it to another kind is rendered by that kind.
+/// the source of the `BadRequest` the global error handlers receive. Unclaimed, and while the error
+/// is still of kind `BadRequest`, it renders 405 with [`allow`](Self::allow) as `Allow`, which RFC
+/// 9110 requires; an error handler that reshapes it to another kind is rendered by that kind.
 ///
 /// No `ErrorKind` is 405, the status being HTTP's alone. The kind is `BadRequest`, as for an
 /// extractor's 413 and 415, so an error handler that renders every error by its kind answers a

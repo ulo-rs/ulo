@@ -7,7 +7,8 @@ use std::fmt;
 
 use tonic::metadata::{Ascii, Binary, MetadataKey, MetadataMap, MetadataValue};
 
-/// The names a reply's metadata never sets besides the `grpc-` family: the three the reply writes,
+/// The names a reply's metadata never sets besides the `grpc-` family: `content-type`, which the
+/// reply writes; `te`, a request header, and `content-length`, neither of which a reply carries;
 /// and the connection-specific names HTTP/2 forbids in a message (RFC 9113 §8.2.2), which hyper
 /// strips from a reply's headers and h2 refuses in its trailers by resetting the stream.
 const HTTP_OWNED: [&str; 8] = ["te", "content-type", "content-length", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"];
@@ -27,9 +28,10 @@ pub(crate) fn reserved(name: &str) -> bool {
 /// Each constructor refuses, as a [`MetadataError`]:
 /// - a key off gRPC's grammar, which is one or more of `0`-`9`, `a`-`z`, `_`, `-` and `.`, an
 ///   uppercase ASCII letter being read as its lowercase;
-/// - a key gRPC over HTTP/2 reserves, any beginning `grpc-`, and `te`, `content-type` and
-///   `content-length`, which the reply writes, and `connection`, `keep-alive`,
-///   `proxy-connection`, `transfer-encoding` and `upgrade`, which HTTP/2 forbids in a message;
+/// - a key gRPC over HTTP/2 reserves, any beginning `grpc-`; `content-type`, which the reply
+///   writes; `te` and `content-length`, which a gRPC reply does not carry; and `connection`,
+///   `keep-alive`, `proxy-connection`, `transfer-encoding` and `upgrade`, which HTTP/2 forbids in a
+///   message;
 /// - an ASCII value under a key ending `-bin`, and a binary value under any other key;
 /// - an ASCII value holding a byte outside `0x20` to `0x7E`.
 ///

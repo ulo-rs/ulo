@@ -144,6 +144,10 @@ impl Relay {
     /// A relay on a loopback port of its own whose upstream is not yet bound, as a server on port 0
     /// is not until it listens; [`forward_to`](Self::forward_to) names it. A connection accepted
     /// before that is closed at once, as a refused connect would fail it.
+    ///
+    /// # Panics
+    ///
+    /// As [`start`](Self::start).
     pub async fn without_upstream() -> Relay {
         Relay::accepting(Relay::bind().await, OnceLock::new())
     }
@@ -245,7 +249,9 @@ impl Relay {
         connections.len()
     }
 
-    /// The last [`cut_for`](Self::cut_for)'s outage, observed: `None` before any cut.
+    /// The last [`cut_for`](Self::cut_for)'s outage, observed. `None` before the first cut, and
+    /// while a cut waits for its connections to end: its outage replaces the one before it as it
+    /// begins.
     pub fn last_outage(&self) -> Option<Outage> {
         let window = self.window();
         Some(Outage { shut: window.shut?, reopened: window.reopened })
@@ -321,15 +327,17 @@ where
     crate::startup_failed!("{what} was published on a port another listener on this host holds at each of {SHADOW_ATTEMPTS} starts: {collisions:?}")
 }
 
-/// Waits until `addr` accepts a TCP connection, failing the scenario after `within`. A container's
-/// forwarded port can refuse connections for a moment after the broker inside reports ready. The
-/// attempts run on a thread of their own, 50 ms apart, which answers through a channel, so the
-/// wait needs no runtime.
+/// Waits until `addr` accepts a TCP connection, failing the scenario once `within` has passed. A
+/// container's forwarded port can refuse connections for a moment after the broker inside reports
+/// ready. The attempts run on a thread of their own, 50 ms apart, which answers through a channel,
+/// so the wait needs no runtime.
+///
+/// One attempt may take `within` itself, so an address that refuses connects at first and then
+/// leaves one unanswered can hold the wait for about twice `within`.
 ///
 /// # Panics
 ///
-/// Through [`startup_failed!`](macro@crate::startup_failed) when no connect succeeds within
-/// `within`.
+/// Through [`startup_failed!`](macro@crate::startup_failed) when the last attempt fails.
 pub async fn reachable(addr: SocketAddr, within: Duration) {
     let (answer, answered) = oneshot::channel();
     thread::spawn(move || {

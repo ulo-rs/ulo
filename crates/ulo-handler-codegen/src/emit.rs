@@ -7,7 +7,7 @@
 //! ```text
 //! async fn get(&self, id: Path<u64>, user: Ext<CurrentUser>) -> Result<Json<User>, UserError> { .. }
 //!
-//! #[doc(hidden)] #[allow(non_upper_case_globals)]
+//! #[doc(hidden)] #[allow(non_upper_case_globals, dead_code)]
 //! const __ULO_KEY_get: &'static str = <::ulo_http::Http as ::ulo::Transport>::KEY;
 //!
 //! #[doc(hidden)] #[allow(non_upper_case_globals)]

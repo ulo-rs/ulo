@@ -1,10 +1,12 @@
-//! Per-delivery execution: one execution per call, `deadline-ms` as its
-//! deadline, a `deadline-ms` the server cannot read refused before any execution opens, a spent
-//! one, zero, answered `timeout` before any execution opens and with no error handler offered it,
-//! `cancel` as `ClientCancelled`, a link's `in_too_large` as the byte bound's refusal, the four
-//! shapes, `dispatch_late` for an item's error,
-//! and the split per `Capabilities` between the whole frame and the payload with native
-//! correlation. `Server::serve` runs it for every delivery the link's inbound stream yields.
+//! Per-delivery execution: one execution per call, with `deadline-ms` as its deadline.
+//! `Server::serve` runs it for every delivery the link's inbound stream yields.
+//!
+//! A `deadline-ms` the server cannot read is refused before any execution opens. A spent one,
+//! zero, is answered `timeout` before any execution opens and with no error handler offered it.
+//! A `cancel` cancels the call's execution, `ClientCancelled` when it arrives with a reply path and
+//! `Disconnected` when the link delivers it with none, having lost the caller. A link's
+//! `in_too_large` ends a streamed request as the byte bound's refusal. The four call shapes are handled here, with
+//! `dispatch_late` taking an item's error once a reply stream has begun.
 //!
 //! A deadline that passes before the call answers drops the pipeline at its await, cancels the
 //! execution with `CancelReason::Deadline`, and offers the error handlers, the handler's tiers then

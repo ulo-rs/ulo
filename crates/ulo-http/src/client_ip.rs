@@ -1,6 +1,6 @@
-//! The client's address behind reverse proxies: `behind_proxy`, the
-//! forwarding header a server's proxies write and the CIDR ranges it trusts to write it, and the
-//! walk over that header that [`HttpCx::client_ip`](crate::HttpCx::client_ip) runs.
+//! The client's address behind reverse proxies: `behind_proxy`, the forwarding header a server's
+//! proxies write and the CIDR ranges it trusts to write it, and the walk over that header that
+//! [`HttpCx::client_ip`](crate::HttpCx::client_ip) runs.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -51,8 +51,9 @@ pub enum ProxyHeader {
     /// `X-Forwarded-For`, a comma-separated list of addresses, with `X-Forwarded-Host` the host a
     /// WebSocket handshake addressed. nginx appends the address it saw to what the client sent
     /// with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, and the walk from the
-    /// right never reaches the client's part of the list; `proxy_set_header X-Forwarded-Host
-    /// $http_host;` replaces the host with the `Host` the client sent, its port kept.
+    /// right stops at that address, short of the client's part of the list, unless the address is
+    /// itself in a trusted range. `proxy_set_header X-Forwarded-Host $http_host;` replaces the host
+    /// with the `Host` the client sent, its port kept.
     XForwardedFor,
 }
 

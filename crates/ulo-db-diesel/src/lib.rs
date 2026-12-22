@@ -140,9 +140,13 @@
 //! a Postgres URL that does not name `sslmode=disable`: `prefer` and an unset `sslmode`, which
 //! reads as `prefer`, would connect in plain text even to a server that offers TLS. Write
 //! `sslmode=disable` if plain text is intended. It also refuses a MySQL URL with
-//! `require_ssl=true`. mysql_async reads no `ssl-mode` and refuses it as an unknown parameter. Use
-//! a network path that is private or encrypted outside the connection, or a store that negotiates
-//! TLS, such as `ulo-db-sqlx`.
+//! `require_ssl=true`. mysql_async reads no `ssl-mode` and refuses it as an unknown parameter.
+//!
+//! The server's side is not refused at registration. A MySQL server started with
+//! `require_secure_transport=ON` answers a plain connection with "Connections using insecure
+//! transport are prohibited", which is not on the permanent list, so the start retries it to the
+//! `connect_within` bound and then fails. Use a network path that is private or encrypted outside
+//! the connection, or a store that negotiates TLS, such as `ulo-db-sqlx`.
 
 #![warn(missing_docs)]
 

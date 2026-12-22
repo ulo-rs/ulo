@@ -1,16 +1,18 @@
 //! Framework overhead: `GET /` answering a fixed body, served by bare hyper and by ulo's hyper
 //! backend, each driven over loopback by the same load loop.
 //!
-//! Both servers run HTTP/1.1 on a multi-thread tokio runtime of the same size, behind the same
-//! `http1::Builder` settings, and answer the same status, headers and body; the harness checks
-//! that before it measures. Each round starts a fresh server per target and alternates which
-//! target goes first. Every figure reported is the median over the rounds; the `ulo / bare` row is
-//! the median of each round's ratio, so a machine that slows during the run moves both targets of
-//! a round together.
+//! Both servers run HTTP/1.1 on a multi-thread tokio runtime of the same size, each through an
+//! `http1::Builder` with a timer and a 30-second header-read timeout, serving with upgrades, and
+//! answer the same status, headers and body; the harness checks that before it measures. Each
+//! round starts a fresh server per target and alternates which target goes first. Every figure in
+//! the closing table is the median over the rounds, the higher of the two middle values when their
+//! count is even. The `ulo / bare` row is the median of each round's ratio, so a machine that slows
+//! during the run moves both targets of a round together.
 //!
 //! Settings come from the environment: `ULO_BENCH_WORKERS` (server and client worker threads, 4),
 //! `ULO_BENCH_CONNECTIONS` (keep-alive connections, 64), `ULO_BENCH_SECONDS` (measured seconds per
-//! round, 5) and `ULO_BENCH_ROUNDS` (rounds, 5). Warm-up is one second per round.
+//! round, 5) and `ULO_BENCH_ROUNDS` (rounds, 5), each at least 1: a zero panics. Warm-up is
+//! one second for each server a round starts.
 //!
 //! The crate holds this one benchmark and is never published. `cargo bench -p ulo-bench-overhead`
 //! runs it and prints each round, then a table of medians.

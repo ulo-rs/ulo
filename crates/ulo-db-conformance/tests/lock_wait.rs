@@ -185,7 +185,8 @@ fn a_lock_that_never_frees_fails_retryably_at_the_bound() {
     waited_to_the_bound("held");
 }
 
-/// Planted break: `LockTimedOut` not recognised down the lock error's chain.
+/// Planted break: a lock wait the store timed out classified as not retryable. A `LockTimedOut` not
+/// recognised at all passes here, as another retryable failure of the lock step.
 #[test]
 fn a_lock_wait_that_expires_in_the_store_fails_retryably() {
     let (error, took) = connect("expires", BOUND);
@@ -202,7 +203,8 @@ fn a_lock_step_the_store_does_not_call_permanent_is_retryable() {
     assert_eq!(took, Duration::ZERO, "failed after {took:?}: the error waited");
 }
 
-/// Planted break: a lock-step error treated as retryable whatever the store marked.
+/// `is_permanent` finds the store's own `Permanent` down the start's error, so this holds even where
+/// `MigrationFailed::is_retryable` reads the failure as retryable.
 #[test]
 fn a_lock_step_the_store_calls_permanent_is_permanent() {
     let (error, took) = connect("refused", BOUND);
