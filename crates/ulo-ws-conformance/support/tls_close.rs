@@ -31,6 +31,7 @@ use ulo_net::rustls::pki_types::ServerName;
 use ulo_net::rustls::{self, ClientConfig};
 use ulo_ws::{ConnectCx, Port, WsConnect, WsModule};
 
+/// The longest any one wait lasts before it fails its scenario.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The code `/kick` closes with.
@@ -51,8 +52,8 @@ pub trait TlsHost: Sized + 'static {
     fn serve(self, app: App<Bound>) -> impl Future<Output = (SocketAddr, BoxFuture<'static, ()>)>;
 }
 
-/// The address `App<Bound>::addresses()` reports first and `App::serve` until a close: what
-/// [`TlsHost::serve`] answers for a server the app binds.
+/// The first address the listening app reports, and a future that serves the app until it closes:
+/// what [`TlsHost::serve`] answers for a server the app binds itself.
 pub fn serve_bound(app: App<Bound>) -> (SocketAddr, BoxFuture<'static, ()>) {
     let addr = app.addresses().first().expect("the server bound an address").addr;
     (addr, Box::pin(async move {
@@ -249,6 +250,7 @@ async fn answer_close(socket: &mut Wss) -> (Option<u16>, End) {
     (frame.map(|frame| u16::from(frame.code)), end_of(socket).await)
 }
 
+/// A Close from the gateway (`/kick`, code 4000) ends the TLS stream with `close_notify`.
 pub async fn a_close_the_server_sends<H: TlsHost>() {
     let running = start::<H>().await;
     let mut socket = running.wss("/kick").await;
@@ -259,6 +261,8 @@ pub async fn a_close_the_server_sends<H: TlsHost>() {
     running.stop().await;
 }
 
+/// A Close from the client, carrying no code, is answered and ends the TLS stream with
+/// `close_notify`.
 pub async fn a_close_the_client_sends<H: TlsHost>() {
     let running = start::<H>().await;
     let mut socket = running.wss("/kick").await;
@@ -269,6 +273,7 @@ pub async fn a_close_the_client_sends<H: TlsHost>() {
     running.stop().await;
 }
 
+/// The drain's Close, code 1001, ends the TLS stream with `close_notify`.
 pub async fn the_drain<H: TlsHost>() {
     let running = start::<H>().await;
     let mut socket = running.wss("/kick").await;
@@ -296,7 +301,8 @@ pub async fn a_protocol_error<H: TlsHost>() {
     running.stop().await;
 }
 
-/// A client that reads nothing answers no Ping, and the server gives it up as lost.
+/// A client that reads the raw stream and so answers no Ping is given up as lost, and its TLS
+/// stream ends with `close_notify`.
 pub async fn a_peer_lost_to_keep_alive<H: TlsHost>() {
     let running = start::<H>().await;
     let mut socket = running.wss("/silent").await;
@@ -304,6 +310,8 @@ pub async fn a_peer_lost_to_keep_alive<H: TlsHost>() {
     running.stop().await;
 }
 
+/// A connection a connect guard refuses after its 101 is closed with 3003 and ends with
+/// `close_notify`.
 pub async fn a_connection_refused_after_its_101<H: TlsHost>() {
     let running = start::<H>().await;
     let mut socket = running.wss("/refused").await;

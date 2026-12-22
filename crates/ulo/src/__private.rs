@@ -126,9 +126,9 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// The impl-level `value` entries of one `#[handlers]` impl, each built once by the generated
 /// `Handlers::mount` into an `Arc` and handed to every handler's mount function, which
-/// `ulo-handler-codegen` writes. `T` is a tuple `(Arc<V0>, Arc<V1>, ..)`, one element per `value` entry in the
-/// order written across the impl's three enhancer attributes, entries scoped to other transports
-/// included; `()` when the impl has none.
+/// `ulo-handler-codegen` writes. `T` is a tuple `(Arc<V0>, Arc<V1>, ..)`, one element per `value`
+/// entry in the order written across the impl's three enhancer attributes, entries scoped to other
+/// transports included; `()` when the impl has none.
 ///
 /// A handler's mount function takes `&Shared<(Arc<V0>, ..)>` with one type parameter per entry,
 /// bounding by its transport's role only the entries that apply to it, and registers each with
@@ -327,8 +327,8 @@ pub mod hooks {
 
 /// The autoref probe `#[module]` writes at a factory's call site, for a closure entry of a
 /// providers list and for a `with` entry of an `into` list: a closure whose future outputs a
-/// `Result` reaches the `try_` registration, any other the plain one. The value API keeps two methods
-/// because one method cannot serve both outputs.
+/// `Result` reaches the `try_` registration, any other the plain one. The value API keeps two
+/// methods because one method cannot serve both outputs.
 ///
 /// `Args` is a parameter of `Probe` rather than of the methods: method probing checks an impl's
 /// where-clauses, which is what lets the ranking fall through, and it never checks a method's.

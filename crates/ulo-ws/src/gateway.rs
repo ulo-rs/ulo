@@ -144,7 +144,8 @@ pub trait Gateway: GatewayConfig {
 
     /// Runs once a connection the connect phase admitted has ended, in an execution of its own,
     /// opened with the drain's token once the app drains. A connection the connect phase refused
-    /// never reaches it. Does nothing by default.
+    /// never reaches it, nor does one still busy when the drain's window ends. Does nothing by
+    /// default.
     fn on_disconnect(&self, conn: &Connection, why: DisconnectReason) -> impl Future<Output = ()> + Send {
         let _ = (conn, why);
         async {}
@@ -441,12 +442,16 @@ pub trait OnConnect: Send + Sync + 'static {
 ///
 /// Implemented on the gateway type, and found as [`OnConnect`] is
 /// ([`GatewayHooks::on_disconnect`](crate::GatewayHooks::on_disconnect) without the attribute).
-/// It runs for every connection the connect phase admitted, however it ended, and for no refused
-/// one. It runs in an execution of its own with the connection's inputs seeded and no guard,
-/// opened with the drain's token once the app drains, and is skipped once the drain has ended.
-/// The connection's session is still readable, and the connection leaves its rooms once the hook
-/// returns. Its failure to resolve the
-/// gateway is logged at `warn`, a panic at `error`.
+/// It runs for a connection the connect phase admitted, whether the peer, the gateway or a lost
+/// transport ended it, and for no refused one, a connection its own [`OnConnect`] refused
+/// included. A connection still busy when the drain's window ends gets no call: the hook is
+/// skipped once the drain has ended, and the server's close aborts the connections left. State
+/// kept outside the process, a presence key for one, needs an expiry of its own beside this hook.
+///
+/// It runs in an execution of its own with the connection's inputs seeded and no guard, opened
+/// with the drain's token once the app drains. The connection's session is still readable, and the
+/// connection leaves its rooms once the hook returns. Its failure to resolve the gateway is logged
+/// at `warn`, a panic at `error`.
 ///
 /// ```
 /// use ulo::{controller, handlers};
@@ -551,7 +556,9 @@ pub enum DisconnectReason {
         /// The code the server's Close carried.
         code: u16,
     },
-    /// A protocol, UTF-8 or capacity error the protocol layer reported.
+    /// The peer broke the protocol, and the server closed with 1002 for a malformed frame, 1007
+    /// for text that is not UTF-8, or 1009 for a message over `max_message` or a single frame
+    /// over the smaller of it and 16 MiB.
     ProtocolError,
     /// The drain's 1001, or a [`Connection::close`] with 1001 once the drain has begun.
     Drain,
@@ -617,19 +624,18 @@ impl ConnectRefused {
     /// A refusal with the close code `code` and `reason`, sent as written, never prefixed with a
     /// kind.
     ///
-    /// # Errors
-    ///
-    /// [`CloseCodeError::ReasonTooLong`] for a reason over 123 bytes of UTF-8 (RFC 6455 §5.5.1).
-    ///
-    /// The spelling of a refusal's own code where the refusal is the answer, the `Err` of
+    /// This is the spelling of a refusal's own code where the refusal is the answer: the `Err` of
     /// [`OnConnect::on_connect`] or [`Gateway::on_connect`], or a connect-phase interceptor's or
-    /// error handler's [`ConnectReply::Refused`]. Where the refusal
-    /// is an error, a connect guard's or a connect-phase interceptor's or error handler's `Err`,
-    /// the `CallError` names the code with
-    /// [`WithCloseCode::with_close_code`](crate::WithCloseCode::with_close_code) and keeps its
+    /// error handler's [`ConnectReply::Refused`]. Where the refusal is an error, a connect guard's
+    /// or a connect-phase interceptor's or error handler's `Err`, the `CallError` names the code
+    /// with [`WithCloseCode::with_close_code`](crate::WithCloseCode::with_close_code) and keeps its
     /// kind; this refusal has none, and is answered 403 under `refuse = handshake`. Boxed into such
     /// an `Err`, this refusal reaches the error handlers as the error, and one they leave unclaimed
     /// closes with its own code and reason, 403 under `refuse = handshake`.
+    ///
+    /// # Errors
+    ///
+    /// [`CloseCodeError::ReasonTooLong`] for a reason over 123 bytes of UTF-8 (RFC 6455 §5.5.1).
     pub fn code(code: CloseCode, reason: impl Into<String>) -> Result<Self, CloseCodeError> {
         let reason = reason.into();
         check_reason(&reason)?;

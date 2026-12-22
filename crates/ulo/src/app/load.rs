@@ -25,7 +25,9 @@ use crate::module::handle::ModuleRef;
 ///
 /// A load that fails to connect runs the destroy hooks of what it initialized, in reverse,
 /// then leaves the app as it found it: the graph it extended is put back and the singletons it
-/// built are dropped, so a later load of the same module wires again from the start.
+/// built are dropped, so a later load of the same module wires again from the start. That runs in
+/// this future: a caller dropping it once the extended graph is published leaves that graph in
+/// place with the module partly connected.
 pub(crate) async fn load(
     shared: &Arc<AppShared>,
     module: Box<dyn Module>,

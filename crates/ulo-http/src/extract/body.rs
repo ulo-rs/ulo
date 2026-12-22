@@ -45,7 +45,8 @@ const BODY: &str = "body";
 /// in its place in the table. `Option<Json<T>>` is `None` for an empty body and fails as `Json<T>`
 /// for the rest. [`Valid<Json<T>>`](crate::Valid) adds 422 `Invalid` when `T`'s rules fail.
 ///
-/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
+/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes
+/// and the wrong `Content-Type` answers 415.
 ///
 /// The handler runs after the body has ended; a client that sends its body only after reading the
 /// response head cannot use this extractor.
@@ -115,7 +116,10 @@ impl<T: DeserializeOwned + Send + 'static> FromCall<Http> for Json<T> {
     }
 }
 
-/// 200, `application/json`.
+/// 200 with `T` serialized as the body and `Content-Type: application/json`. A `T` whose
+/// `Serialize` impl fails, a map whose keys are tuples or structs among the causes, fails the reply
+/// as `IntoReplyError` before anything is written. A map with number or boolean keys serializes,
+/// each key written as a string.
 impl<T: Serialize + Send + 'static> IntoReply<Http> for Json<T> {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         let _ = cx;
@@ -153,7 +157,8 @@ impl<T: Validate> Validate for Json<T> {
 /// named by field. `Option<Form<T>>` is `None` for an empty body, as the first row decides it,
 /// and fails as `Form<T>` for the rest.
 ///
-/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
+/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes
+/// and the wrong `Content-Type` answers 415.
 ///
 /// The handler runs after the body has ended; a client that sends its body only after reading the
 /// response head cannot use this extractor.
@@ -203,6 +208,9 @@ impl<T: Validate> Validate for Form<T> {
 /// [`MaxBody`](crate::MaxBody), else the server's `max_body`, or bytes read past it, `TooLarge`
 /// (413); a caller that went away mid-body `Cancelled` (499); any other failed read `Malformed`
 /// (400).
+///
+/// An error handler that calls [`FromCall::from_call`] gets `Missing` when it runs for a route's
+/// timeout or for a pre-dispatch entry's failure: the context it is handed there holds no body.
 ///
 /// Absent, for [`FromCall::from_call_optional`], is a body with no bytes: `Option<Bytes>` reads
 /// the body whole and is `None` for one and `Some` for a body with bytes, and fails as `Bytes`
@@ -348,7 +356,10 @@ impl FromCall<Http> for BodyStream {
 /// the first `next_field`, as it does for a bare `Multipart`. The wait runs under the bounds that
 /// already hold any read of the body, the route's [`Timeout`](crate::Timeout), the end of the
 /// drain and the caller going away, and sets no timer of its own; a handler serving a client that
-/// sends its body only after reading the response head takes a bare `Multipart`. Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes and the wrong `Content-Type` answers 415.
+/// sends its body only after reading the response head takes a bare `Multipart`.
+///
+/// Under `Option`, an empty body is `None` before the `Content-Type` is checked; a body with bytes
+/// and the wrong `Content-Type` answers 415.
 pub struct Multipart {
     pub(crate) inner: multer::Multipart<'static>,
 }

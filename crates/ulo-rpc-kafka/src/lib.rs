@@ -55,11 +55,14 @@
 //! - A record is at most 1,000,000 bytes, the producer's `message.max.bytes`. The client refuses
 //!   a larger one before producing it, and a broker configured lower refuses it the same way, as
 //!   `BadRequest` with `reason: "payload_too_large"`.
-//! - At [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, the server pauses its partitions until a request
-//!   settles, so the requests over the bound wait in their topics rather than being refused.
+//! - At [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, the server pauses its
+//!   partitions until a request settles, so the requests over the bound wait in their topics rather
+//!   than being refused.
 //! - A request produced while no instance consumes its topic, or while a rebalance moves its
-//!   partition, waits for the next owner. A reply produced while the client is disconnected stays
-//!   on its reply topic, which a later connection, reading from the topic's end, does not read.
+//!   partition, waits for the next owner. A reply produced while the client's
+//!   brokers are out of its reach is read once librdkafka reconnects, if its call still waits. A
+//!   client closed or restarted starts at its reply topic's end and does not read what was produced
+//!   before.
 //!
 //! # When nothing handles a pattern
 //!
@@ -71,7 +74,8 @@
 //!   for up to its `topic.metadata.propagation.max.ms`, 30 s, then fails it as an unknown topic,
 //!   which the client answers `Unavailable` with `reason: "no_destination"`. The producer's
 //!   `message.timeout.ms` is 45 s, past that, so the unknown topic is what fails the record. A
-//!   call whose timeout, five seconds unset, ends first sees its own `Timeout`.
+//!   call whose timeout, five seconds unset, ends first sees its own `Timeout`. Once the topic is
+//!   known not to exist, the client's next request to it fails without that wait.
 //! - A pattern is a topic's name, so one Kafka names no topic, over 249 bytes or holding a
 //!   character other than an ASCII letter, a digit, `.`, `_` or `-`, or `.` or `..` alone, is
 //!   refused: by a server in `prepare`, as `StartupError::Configure` naming every such pattern,
@@ -133,17 +137,17 @@
 //! The drain pauses the server's partitions and commits the offsets stored; `close` commits again,
 //! synchronously, on a thread of its own.
 //!
-//! A librdkafka consumer's drop leaves its group and polls until the broker confirms, so the link
-//! drops each consumer on a thread of its own rather than on a runtime worker, a client's reply
-//! consumer included when its client is dropped unclosed. `listen`'s blocking calls, the metadata
-//! and offset reads and the starting commit, run on threads of their own the same way, and the
-//! wait between retries of an unready coordinator runs on the app's `Timer`. The client's `close`
-//! waits for its reply consumer's drop, about a tenth of a second with the broker up, and then for
-//! its producer's, which closes the client's last connection. The server's group and control
-//! consumers are dropped when the last reference to them goes, and `close` does not wait for them:
-//! with the broker up the drop ends as quickly, and once the broker is gone it blocks without
-//! bound. That holds the thread and librdkafka's own threads, never the tokio runtime, whose
-//! shutdown does not wait for them, nor the process's exit.
+//! A librdkafka consumer's drop closes it, leaving the group it joined if it joined one, and polls
+//! until the close is confirmed, so the link drops each consumer on a thread of its own rather than
+//! on a runtime worker, a client's reply consumer included when its client is dropped unclosed.
+//! `listen`'s blocking calls, the metadata and offset reads and the starting commit, run on threads
+//! of their own the same way, and the wait between retries of an unready coordinator runs on the
+//! app's `Timer`. The client's `close` waits for its reply consumer's drop, about a tenth of a
+//! second with the broker up, and then for its producer's, which closes the client's last
+//! connection. The server's group and control consumers are dropped when the last reference to them
+//! goes, and `close` does not wait for them: with the broker up the drop ends as quickly, and once
+//! the broker is gone it blocks without bound. That holds the thread and librdkafka's own threads,
+//! never the tokio runtime, whose shutdown does not wait for them, nor the process's exit.
 //!
 //! # Wire format
 //!

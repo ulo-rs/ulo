@@ -50,13 +50,16 @@ const DEFAULT_SHED_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// refuses the following, each reported with every server's configuration failures before any
 /// server binds:
 ///
+/// - a handler value that is not an [`RpcHandler`];
+/// - a handler with no pattern, an empty one, or one holding whitespace or a control character;
 /// - two handlers for one pattern;
 /// - a handler whose shape the link does not carry, a streamed shape on UDP;
 /// - an `#[event]` handler with a streamed shape, and a request handler declared `every_instance`;
 /// - an event declared `every_instance` on a link without that capability, TCP and UDP;
 /// - a binary payload, read or answered, on a JSON link;
 /// - `max_inflight(Count::Max(0))`, `max_queued_items(Count::Max(0))`, `max_queued_bytes(0)` and
-///   `timeout_grace(Bound::After(Duration::ZERO))`.
+///   `timeout_grace(Bound::After(Duration::ZERO))`;
+/// - whatever [`Link::prepare`] or [`Link::subscribable`] refuses.
 ///
 /// On a link without [`single_delivery`](crate::Capabilities::single_delivery) it logs one `warn`
 /// naming how many request patterns and one-instance event patterns it mounts, and refuses

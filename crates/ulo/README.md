@@ -81,9 +81,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `cargo run`, then `curl http://127.0.0.1:3000/`. `run` builds a tokio runtime and starts the
 application in five phases: `wire` checks the whole module graph and reports every problem at once,
-`connect` builds the providers and runs their hooks, `bind` and `listen` acquire the sockets, and
-`serve` runs until Ctrl-C or SIGTERM, then drains and closes. An application that sets a knob, a
-drain timeout or a test clock, writes the phases itself, starting from
+`connect` builds the providers and runs their hooks, `bind` queues the server, `listen` acquires its
+socket, and `serve` runs until Ctrl-C or SIGTERM, then drains and closes. An application that sets a
+knob, a drain timeout or a test clock, writes the phases itself, starting from
 `App::builder(AppModule).runtime(Tokio::current())` (example 10).
 
 A handler names what it needs in its signature. Extractors read and validate the request, and a

@@ -191,7 +191,9 @@ impl Redis {
         panics
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// The codec every frame is written in, JSON unless set. [`Codec::Cbor`] carries raw `Bytes`
+    /// payloads, which a JSON link refuses. A server and the clients that call it use the same
+    /// codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
@@ -881,6 +883,9 @@ async fn client_lane(side: Arc<ClientSide>, sink: PubSubSink, mut stream: PubSub
     tracing::warn!("the Redis link lost its reply subscription; the calls waiting on it fail");
 }
 
+/// One `PUBLISH`, answering how many subscribers received it. The `ConnectionManager` reconnects
+/// after it finds its connection lost, but fails the command that found it, and the link does not
+/// retry that one: a reply sent then is lost and its caller waits out its own timeout.
 async fn publish(publisher: &mut ConnectionManager, channel: &str, bytes: &[u8]) -> Result<usize, BoxError> {
     Ok(redis::cmd("PUBLISH").arg(channel).arg(bytes).query_async::<usize>(publisher).await?)
 }

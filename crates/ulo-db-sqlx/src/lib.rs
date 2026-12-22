@@ -122,8 +122,13 @@
 //! one is open.
 //!
 //! SQLx's Postgres driver derives its SCRAM key on the thread that polls the connect. Against
-//! `postgres:18` with `scram-sha-256` that holds the thread about 2 ms per connection, so the
-//! connect stays on the polling thread.
+//! `postgres:18` with `scram-sha-256` that holds the thread for a few milliseconds per connection,
+//! so the connect stays on the polling thread.
+//!
+//! A TLS mode that verifies the server costs more: SQLx reads the platform's root certificates for
+//! every connection it makes, on the same thread, whether or not the URL names a root certificate.
+//! On macOS that holds the thread for 70 ms or more per connection, so a one-thread runtime stalls
+//! for that long each time the pool grows.
 //!
 //! [`check_scheme`], [`validate_url`] and the classifiers [`is_permanent_error`] and
 //! [`is_permanent_error_over_tcp`] are public for `ulo-db-seaorm`, which validates with SQLx's
@@ -174,7 +179,9 @@
 // with and without `runtime-smol`; the smol case saw the pool's `after_release` run on a thread
 // named `smol-*`. The SCRAM figure is the longest tick gap over ten runs of the conformance
 // suite's stall scenario (one-thread runtime, 5 ms ticker, 50 ms bound): 6.6 to 7.6 ms in release
-// and in debug.
+// and in debug. The macOS root-certificate figure is `rustls_native_certs::load_native_certs` alone
+// in release, 68 to 117 ms over eight calls loading 148 certificates; `import_root_certs` in
+// sqlx-core 0.9.0's `net/tls/tls_rustls.rs` calls it in each handshake.
 
 #![warn(missing_docs)]
 

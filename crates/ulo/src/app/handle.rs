@@ -70,7 +70,7 @@ impl AppHandle {
         self.shared.get_root::<T>().await
     }
 
-    /// The one module of type `M`; see [`App::module`](crate::App).
+    /// The one module of type `M`; see [`App::module`](crate::App::module).
     pub fn module<M: 'static>(&self) -> Result<ModuleRef, LookupError> {
         self.shared.find_module::<M>(None)
     }
@@ -81,13 +81,13 @@ impl AppHandle {
         self.shared.find_module::<M>(Some(Qualifier::of::<Q>()))
     }
 
-    /// The module whose identity is `config`'s; see [`App::module_of`](crate::App). Unlike
+    /// The module whose identity is `config`'s; see [`App::module_of`](crate::App::module_of). Unlike
     /// [`load`](Self::load), it never wires or builds anything.
     pub fn module_of<M: Module>(&self, config: &M) -> Result<ModuleRef, LookupError> {
         self.shared.module_of(config)
     }
 
-    /// A standalone execution with the root module's visibility; see [`App::execute`](crate::App).
+    /// A standalone execution with the root module's visibility; see [`App::execute`](crate::App::execute).
     /// A stream built from the execution is consumed inside the closure: it ends when `execute`
     /// returns.
     pub async fn execute<F, R>(&self, opts: ExecOptions, f: F) -> Result<R, Closed>
@@ -107,9 +107,19 @@ impl AppHandle {
     /// `WiringError::RegisteredTwice` in place of the existing handle.
     ///
     /// Loads run one at a time. A loaded module's singletons are built and its init and bootstrap
-    /// hooks run before the future answers; its before-shutdown, destroy and shutdown hooks run at the app's
-    /// shutdown, ahead of the base graph's, latest load first. Nothing the base graph already holds sees the new
-    /// module's bindings.
+    /// hooks run before the future answers; its before-shutdown, destroy and shutdown hooks run at
+    /// the app's shutdown, ahead of the base graph's, latest load first. Nothing the base graph
+    /// already holds sees the new module's bindings.
+    ///
+    /// Await the future to its end, or spawn it. Dropped while the module connects, it undoes
+    /// nothing: the module stays in the graph partly connected, a later load of the same module
+    /// answers its handle as if it had loaded, a singleton not yet built reads as
+    /// `LookupError::NotReady`, and its init and bootstrap hooks that had not completed do not run
+    /// again. Its shutdown hooks still run, at the app's shutdown, on the singletons it had built.
+    ///
+    /// A shutdown does not wait for a load under way. The load goes on beside it and can answer `Ok`
+    /// on an app already closed, with none of the shutdown hooks run on what it built after their
+    /// step had passed.
     ///
     /// # Errors
     ///
@@ -120,9 +130,8 @@ impl AppHandle {
     /// - `LoadError::Wiring` with every wiring error found in what the load brought, and for the
     ///   second loads above.
     /// - `LoadError::Connect` for a construction, readiness check, init hook or bootstrap hook
-    ///   that failed. The
-    ///   destroy hooks of what the load had initialized run, the graph is put back and the
-    ///   singletons it built drop, so a later load of the same module starts again.
+    ///   that failed. The destroy hooks of what the load had initialized run, the graph is put back
+    ///   and the singletons it built drop, so a later load of the same module starts again.
     #[track_caller]
     pub fn load(&self, module: impl Module) -> impl Future<Output = Result<ModuleRef, LoadError>> {
         let at = Location::caller();
@@ -162,9 +171,9 @@ impl AppHandle {
         shutdown::close(&self.shared, signal)
     }
 
-    /// The same notice an execution's `draining()` gives, resolving at the same moment. It also
-    /// resolves when the `App` value's drop, or the last `close` claim's, releases the servers
-    /// before a shutdown closed them.
+    /// Resolves as the drain begins; the same notice as an execution's `draining()`, resolving at
+    /// the same moment. It also resolves when the `App` value's drop, or the last `close` claim's,
+    /// releases the servers before a shutdown closed them.
     pub fn draining(&self) -> Draining<'_> {
         Draining::new(self.shared.draining.listen())
     }
@@ -189,8 +198,8 @@ impl AppHandle {
     }
 
     /// The `dyn TraceSource` the root module saw at `connect`, resolved once after every singleton
-    /// was built; `None` with none bound, under `TraceMode::Off`, and
-    /// before `connect` has finished. Read with no await, which is what lets
+    /// was built; `None` with none bound, under `TraceMode::Off`, and before `connect` has
+    /// finished. Read with no await, which is what lets
     /// `ulo_transport::span::call`, a synchronous function, call it.
     pub fn trace_source(&self) -> Option<&Arc<dyn TraceSource>> {
         self.shared.trace_source.get()

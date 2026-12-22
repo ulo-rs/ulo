@@ -33,11 +33,12 @@ pub trait TransportMetadata: Send + Sync + 'static {
 /// The metadata declared on one handler with `#[meta(..)]`, on the method and on its controller
 /// impl.
 ///
-/// Values are plain `Send + Sync + 'static` values, built once when the handler mounts, and keyed
-/// by their type. A guard or interceptor reads them through `cx.exec().handler()`;
-/// [`HandlerInfo::meta`](crate::HandlerInfo::meta) answers the method's declaration when there is
-/// one and the controller's otherwise. A hand-written mount builds one and passes it to
-/// [`HandlerSpec::meta`](crate::HandlerSpec::meta). `ulo-transport` re-exports the type.
+/// Values are plain `Send + Sync + 'static` values, built once per handler as it mounts, those on
+/// the impl included, and keyed by their type. A guard or interceptor reads them through
+/// `cx.exec().handler()`; [`HandlerInfo::meta`](crate::HandlerInfo::meta) answers the method's
+/// declaration when there is one and the controller's otherwise. A hand-written mount builds one
+/// and passes it to [`HandlerSpec::meta`](crate::HandlerSpec::meta). `ulo-transport` re-exports the
+/// type.
 ///
 /// ```
 /// use ulo::Metadata;

@@ -90,7 +90,8 @@ pub use smol_harness::OnSmol;
 pub use tokio_harness::OnTokio;
 
 /// The environment variable through which a host bounds how many scenarios of one suite hold an
-/// environment at once. A value that is not a positive integer fails every scenario through
+/// environment at once: the smaller of its value and the suite's own declared bound applies. Unset
+/// or empty, it bounds nothing. A value that is not a positive integer fails every scenario through
 /// [`startup_failed!`].
 pub const PARALLEL_VAR: &str = "ULO_CONFORMANCE_PARALLEL";
 

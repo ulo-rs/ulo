@@ -30,7 +30,8 @@ use crate::controller::{EndpointSettings, GraphqlEndpoint};
 /// # // reason: names an engine adapter crate (ulo-graphql-async-graphql) this crate does not depend on
 /// #[module(
 ///     providers = [
-///         with = |q: Dep<QueryRoot>, s: Dep<SubscriptionRoot>| Schema::new(q, EmptyMutation, s),
+///         GqlContext,
+///         with = || Schema::new(QueryRoot, EmptyMutation, SubscriptionRoot),
 ///         AsyncGraphql<ApiSchema, GqlContext> as dyn Engine,
 ///     ],
 ///     exports   = [dyn Engine],
@@ -178,6 +179,11 @@ impl<Q> GraphqlConfig<Q> {
     /// no `query` parameter. Unset, the playground is on in debug builds
     /// (`cfg!(debug_assertions)`) and off in release builds. An engine with no page answers such a
     /// GET as any other.
+    ///
+    /// The pages of `ulo-graphql-async-graphql` and `ulo-graphql-juniper` load React and GraphiQL
+    /// from `unpkg.com` in the browser, so they need that host reachable and a content security
+    /// policy that allows it. With a `subscriptions` path set, the page connects to it on its own
+    /// host, over `wss` when the page was served over `https` and over `ws` otherwise.
     pub fn playground(mut self, enabled: bool) -> Self {
         self.playground = enabled;
         self

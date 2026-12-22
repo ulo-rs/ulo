@@ -5,8 +5,8 @@
 //! `TestApp` on a socket. No tokio in its tree.
 //!
 //! Start from [`run`] for a `main` that starts no executor, and from [`Smol::new`] with
-//! [`Smol::block_on`] for an application that runs the startup chain itself. A server over hyper runs on smol with
-//! `ulo-listener-smol`'s listener.
+//! [`Smol::block_on`] for an application that runs the startup chain itself. A server over hyper
+//! runs on smol with `ulo-listener-smol`'s listener.
 //!
 //! ```toml
 //! [dependencies]
@@ -360,7 +360,8 @@ impl RuntimeTask for Task {
 /// written ([`Servers`]). Each address the app listens on is logged at `info` through `tracing`,
 /// as `ulo.transport` and `address`, once `listen` has bound them all; with no `tracing`
 /// subscriber set, so that the event reaches nothing, `run` writes `listening on <address>
-/// (<transport>)` to stderr in its place, one line per address. [`shutdown_signal`] ends it:
+/// (<transport>)` to stderr in its place, one line per address, the transport followed by
+/// ` over TLS` where the address serves TLS. [`shutdown_signal`] ends it:
 /// SIGINT or SIGTERM on Unix, Ctrl-C on Windows. Its handlers are installed before `wire`, so a
 /// signal that arrives while `connect` runs hooks and readiness checks is held: the app finishes
 /// starting and `serve` shuts it down, where the signal's default action would end the process

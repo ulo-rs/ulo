@@ -67,7 +67,8 @@
 //! - HTTP/3.
 //! - h2c through an HTTP/1.1 `Upgrade: h2c` request; hyper serves h2c by prior knowledge only.
 //! - WebSocket over HTTP/2 (RFC 8441 extended CONNECT): the HTTP/2 builder leaves hyper's
-//!   connect protocol off.
+//!   connect protocol off. An extended CONNECT, or a request with an `Upgrade` field, gets its
+//!   HTTP/2 stream reset with `PROTOCOL_ERROR` and never reaches the app.
 //! - A head-read clock on HTTP/2: `header_timeout` bounds HTTP/1.1 only.
 //!
 //! `max_concurrent_streams` at `Count::Default` sends hyper's own value, which hyper places outside
@@ -104,8 +105,8 @@ pub type Hyper = HyperOn<ulo_listener_tokio::TokioListener>;
 /// [`ulo_http::Server`] over hyper on tokio: `ulo_http_hyper::Server::new("0.0.0.0:8080")`.
 ///
 /// Its socket registers with the tokio runtime current where the app's `listen` is awaited, so the
-/// app's runtime is `ulo_runtime_tokio::Tokio`. A `listen` with no tokio runtime current is refused
-/// naming the listener; one on a tokio runtime built without `enable_io` panics inside tokio.
+/// app's runtime is `ulo_runtime_tokio::Tokio`. A `listen` with no tokio runtime current, or on one
+/// built without `enable_io`, fails as `StartupError::Bind` with an error naming the endpoint.
 /// Needs the default `tokio` feature.
 #[cfg(feature = "tokio")]
 pub type Server = ulo_http::Server<Hyper>;

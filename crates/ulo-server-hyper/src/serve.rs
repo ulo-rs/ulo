@@ -106,7 +106,8 @@ impl<L: Listener> Serve<L> {
     /// # Errors
     ///
     /// The first `io::Error` [`Listener::adopt`] answers; the listeners not yet adopted, and those
-    /// adopted before it, are dropped and so closed.
+    /// adopted before it, are dropped: a socket the server opened closes, an inherited one returns
+    /// to the activation table.
     pub fn new(
         listeners: Vec<BoundListener>,
         tls: Option<Arc<ServerConfig>>,

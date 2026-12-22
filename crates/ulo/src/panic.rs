@@ -26,9 +26,9 @@ use crate::redact::{self, SecretRegistry};
 /// The hook writes to stderr `panicked at <file>:<line>:<column>:` and the redacted message, then
 /// the backtrace when `RUST_BACKTRACE` enables one, every frame under `full`, or, after the first
 /// panic only, the note the default hook writes naming `RUST_BACKTRACE`. `RUST_LIB_BACKTRACE`
-/// leaves it unchanged, as it leaves the default hook. The thread's name is left out: reading it panics
-/// once the thread's local data is gone, and a panic inside a panic hook aborts the process. For
-/// the same reason nothing in the hook unwraps, a failed write to stderr is ignored, and the
+/// leaves it unchanged, as it leaves the default hook. The thread's name is left out: reading it
+/// panics once the thread's local data is gone, and a panic inside a panic hook aborts the process.
+/// For the same reason nothing in the hook unwraps, a failed write to stderr is ignored, and the
 /// secrets are read without waiting on their lock: a read that finds a writer in it on every one
 /// of a bounded number of tries prints
 /// `[message withheld: the secrets to redact it with could not be read]` in place of the message.

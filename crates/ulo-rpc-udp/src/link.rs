@@ -180,7 +180,9 @@ impl Udp {
         }
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// The codec every frame is written in, JSON unless set. [`Codec::Cbor`] carries raw `Bytes`
+    /// payloads, which a JSON link refuses. A server and the clients that call it use the same
+    /// codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self

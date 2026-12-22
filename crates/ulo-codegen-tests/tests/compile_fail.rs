@@ -1,8 +1,8 @@
-//! Programs the transport attributes must refuse, each beside the diagnostic it gets:
-//! metadata of one transport on another transport's handler, on RPC, WebSocket and gRPC
-//! handlers, and gRPC handlers whose signatures disagree with their method marker, in shape or in
-//! message type. One further case builds a crate with its features off: `ulo-otel-otlp` without an
-//! HTTP client must answer one error, the `compile_error!` naming the two features.
+//! Programs the framework must refuse to compile, each in `tests/ui` beside the diagnostic it gets:
+//! misuse of the injection, module, controller, handler and enhancer attributes, and calls the
+//! module, hook and server APIs refuse by their types. One further case builds a crate with its
+//! features off: `ulo-otel-otlp` without an HTTP client must answer one error, the
+//! `compile_error!` naming the two features.
 //!
 //! The `.stderr` snapshots hold rustc's own wording, which changes between releases, so the test
 //! runs only on the compiler that wrote them; `build.rs` sets `ulo_snapshot_rustc` there. On any

@@ -41,7 +41,9 @@
 //! - Per-request upgrades through rocket's `IoHandler`, so a WebSocket gateway can share the port
 //!   (HTTP/1.1 only, see below).
 //! - `Miss::Forward`: a miss the app hands back goes to rocket's lower-ranked routes as
-//!   `Outcome::Forward`, with the request's unread `Data`.
+//!   `Outcome::Forward`, with the request's unread `Data`. A path holding a `\` or a dot segment
+//!   is refused with the app's 400 only where the app routes it; any other goes to rocket's
+//!   routes as the client sent it.
 //! - Streamed response bodies, each frame written as the app yields it, so SSE works.
 //! - A graceful stop that serves a request still arriving (the app answers it 503) and sends
 //!   HTTP/2 GOAWAY.

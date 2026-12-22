@@ -1,7 +1,7 @@
 //! A method in a `#[handlers]` impl carrying only a tool attribute, `tracing`'s `instrument` or a
-//! language attribute that is no transport's stays a plain method. The impl compiles and the helpers are callable; read
-//! as a transport attribute, either would fail the impl with "no transport attribute read this
-//! handler's enhancers".
+//! language attribute that is no transport's stays a plain method. The impl compiles and the
+//! helpers are callable; read as a transport attribute, either would fail the impl with "no
+//! transport attribute read this handler's enhancers".
 
 use ulo::{controller, handlers};
 

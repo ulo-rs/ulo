@@ -6,8 +6,8 @@ use ulo_config::Problems;
 /// The options of every store in this crate: the URL, which `Debug` prints redacted, and the
 /// pool's size and wait.
 ///
-/// `validate` refuses a URL its engine's parser refuses (see [`url`](Self::url)), a URL that asks
-/// for TLS (see [`url`](Self::url)), a `max_size` of 0 and a `wait_timeout_secs` of 0.
+/// `validate` refuses a URL its engine's parser refuses, a Postgres URL naming no host, a URL that
+/// asks for TLS (see [`url`](Self::url)), a `max_size` of 0 and a `wait_timeout_secs` of 0.
 ///
 /// ```toml
 /// [database]
@@ -28,11 +28,12 @@ pub struct DieselOptions {
     /// and this crate builds mysql_async without a TLS backend. A Postgres URL that tokio-postgres
     /// reads as anything but `sslmode=disable` is refused, an unset `sslmode` and `prefer` included,
     /// because `prefer` would connect in plain text without saying so. Write `sslmode=disable` if
-    /// plain text is intended. A MySQL URL that mysql_async reads
-    /// as asking for TLS, `require_ssl=true` in any percent-encoding, is refused too; mysql_async
-    /// reads no `ssl-mode` and refuses it as an unknown parameter.
+    /// plain text is intended. A MySQL URL that mysql_async reads as asking for TLS,
+    /// `require_ssl=true` in any percent-encoding, is refused too; mysql_async reads no `ssl-mode`
+    /// and refuses it as an unknown parameter.
     pub url: Secret<String>,
-    /// The pool's largest size, deadpool's default when unset. Zero is refused.
+    /// The pool's largest size. Unset, deadpool's default of twice the available parallelism. Zero
+    /// is refused.
     pub max_size: Option<usize>,
     /// How long a caller waits for a connection while the pool is at its size, in seconds. Unset,
     /// the caller waits until one is returned. Zero is refused: deadpool reads it as no wait, so

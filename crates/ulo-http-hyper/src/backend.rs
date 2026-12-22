@@ -78,7 +78,7 @@ pub(crate) struct Protocols {
     /// h2c is on.
     auto: auto::Builder<RuntimeExecutor>,
     /// HTTP/2 alone, for a TLS connection whose ALPN settled `h2`: `auto`'s settings, its version
-    /// fixed. HTTP/2 carries no per-request upgrade here, so it is served without them.
+    /// fixed. HTTP/2 has no `Upgrade`, so it is served without them.
     http2: auto::Builder<RuntimeExecutor>,
     /// HTTP/1.1 alone, for a TLS connection whose ALPN settled `http/1.1` or nothing, and a plain
     /// one when h2c is off, since the auto builder accepts the HTTP/2 preface on any connection it

@@ -122,8 +122,8 @@ pub const RUNTIME_SHUT_DOWN: &str = "runtime_shut_down";
 /// was refused, or a bounded wait whose bound was. Reported where a reader learns why the work
 /// ended, in place of an elapsed bound or a loop out of attempts, neither of which happened. The
 /// core reports a hook, a construction, a readiness check, the shutdown cap or a transport's
-/// `close` bound the runtime refused as `FailureReason::Errored` holding one.
-/// Retrying this start on a runtime that has shut down cannot succeed, so whoever raises one in a
+/// `close` bound the runtime refused as `FailureReason::Errored` holding one inside a
+/// [`Permanent`](crate::Permanent). Retrying this start on a runtime that has shut down cannot succeed, so whoever raises one in a
 /// startup error raises it inside [`Permanent`](crate::Permanent).
 ///
 /// `source()` is the last attempt's error for a loop ended [`after`](Self::after) one, and the
@@ -309,6 +309,8 @@ impl Error for Cut {
 ///
 /// For a bound whose expiry is reported to a reader, a close code, an error or a hook's outcome.
 /// A bound whose expiry only ends work runs on [`Timer::sleep`].
+///
+/// Polling it again after it answered `Expired` may panic, as polling any finished future may.
 pub struct Expiry<'t> {
     timer: &'t dyn Timer,
     /// `None` for a bound past the clock's range, which never reads as passed.
@@ -369,7 +371,8 @@ impl Future for Expiry<'_> {
 
 /// `fut` raced against an [`Expiry`] of `d`: `Err` with the [`Cut`] when the bound ends first,
 /// dropping `fut` at its current await. `fut` is polled first, so work that completes in the poll
-/// the bound passes in counts as done, and the ties with a refusal are the [`Expiry`]'s.
+/// the bound passes in counts as done, and the ties with a refusal are the [`Expiry`]'s. A zero `d`
+/// gives `fut` one poll.
 ///
 /// Runtime-free: it waits on `timer` and spawns nothing. Dropping the returned future drops `fut`
 /// and the sleep with it.

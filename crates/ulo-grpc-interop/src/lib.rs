@@ -3,8 +3,9 @@
 //! The behaviour follows the project's `doc/interop-test-descriptions.md`: payloads are zero
 //! bytes of the requested size, `response_status` fails a call with the code and message it names,
 //! `x-grpc-test-echo-initial` is echoed on the reply's headers and `x-grpc-test-echo-trailing-bin`
-//! on its trailers, on the unary and the full-duplex call. `UnimplementedCall` and the
-//! `UnimplementedService` have no handler, which is how the cases `unimplemented_method` and
+//! on its trailers, on the unary and the full-duplex call. `CacheableUnaryCall`, `HalfDuplexCall`
+//! and `UnimplementedCall` have no handler and `UnimplementedService` is not registered, so a
+//! call to any of them answers UNIMPLEMENTED, which is how the cases `unimplemented_method` and
 //! `unimplemented_service` are answered.
 //!
 //! `expect_compressed` is checked against each request message's compressed flag, as the
@@ -243,8 +244,10 @@ impl Duplex {
     }
 }
 
-/// The `grpc.testing.TestService` controller, with a handler for every method but
-/// `UnimplementedCall`.
+/// The `grpc.testing.TestService` controller: handlers for `EmptyCall`, `UnaryCall`,
+/// `StreamingOutputCall`, `StreamingInputCall` and `FullDuplexCall`. The service's other methods,
+/// `CacheableUnaryCall`, `HalfDuplexCall` and `UnimplementedCall`, have none and answer
+/// UNIMPLEMENTED.
 #[controller]
 pub struct TestService;
 

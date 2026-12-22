@@ -61,9 +61,10 @@ pub enum StartupError {
     /// Every problem `wire()` found in the module graph, one entry each. A wiring failure is
     /// always permanent: the graph is fixed by the code.
     Wiring(WiringErrors),
-    /// `connect()` failed: a construction, a readiness check, or an `OnModuleInit` or
-    /// `OnApplicationBootstrap` hook. The `OnModuleDestroy` hooks then ran for every binding and
-    /// module that had initialized, in reverse startup order, all under `shutdown_timeout`.
+    /// `connect()` failed: a construction, a readiness check, an `OnModuleInit` or
+    /// `OnApplicationBootstrap` hook, or the read of the bound `dyn TraceSource` under
+    /// `TraceMode::On`. The `OnModuleDestroy` hooks then ran for every binding and module that had
+    /// initialized, in reverse startup order, all under `shutdown_timeout`.
     ///
     /// A pattern binds `error` and matches `*error`: stable Rust has no pattern through a `Box`.
     #[non_exhaustive]
@@ -269,8 +270,9 @@ pub enum ConnectError {
         reason: FailureReason,
     },
     /// Under `TraceMode::On`, the root module's `dyn TraceSource` could not be read for a reason
-    /// other than its construction: two exports answer it, or it is bound per execution. A source
-    /// whose construction fails is `Construct`.
+    /// other than its construction: it is bound per execution, or contributed as a collection. A
+    /// source whose construction fails is `Construct`, and one the root module sees from two
+    /// sources is refused by `wire()` as `WiringError::Ambiguous`.
     #[non_exhaustive]
     TraceSource {
         /// The module the lookup ran in, the root.
@@ -281,8 +283,9 @@ pub enum ConnectError {
 }
 
 /// The connect failure, then each failure its teardown recorded: a `ShutdownFailure::Hook` of
-/// `OnModuleDestroy`, `Errored` for a closure hook whose read failed, `Panicked`, `TimedOut`
-/// under its own bound or `shutdown_timeout`, or `Skipped` once `shutdown_timeout` had expired.
+/// `OnModuleDestroy`, `Errored` for a closure hook whose read failed or a bound the `Timer`
+/// refused, `Panicked`, `TimedOut` under its own bound or `shutdown_timeout`, or `Skipped` once
+/// `shutdown_timeout` had expired.
 fn write_connect(f: &mut fmt::Formatter<'_>, error: &ConnectError, teardown: &[ShutdownFailure]) -> fmt::Result {
     fmt::Display::fmt(error, f)?;
     write_teardown(f, "the destroy hooks run for what had started", teardown)
@@ -343,7 +346,8 @@ pub enum FailureReason {
     /// Never started: `shutdown_timeout` had expired. Shutdown hooks only.
     Skipped,
     /// Returned `Err`: a construction, an init or bootstrap hook, the last attempt of a
-    /// readiness check, or a transport's `close`. Also a bound the `Timer` refused, its runtime
+    /// readiness check, or a transport's `close`. Also a shutdown hook written as a closure, one of
+    /// whose parameters could not be read, and a bound the `Timer` refused, its runtime
     /// shut down, holding a `Permanent` [`RuntimeShutDown`](crate::RuntimeShutDown).
     Errored(Redacted),
 }
@@ -460,7 +464,7 @@ impl Error for ShutdownError {}
 #[derive(Debug)]
 pub enum ShutdownFailure {
     /// A shutdown hook, `OnModuleDestroy`, `BeforeApplicationShutdown` or
-    /// `OnApplicationShutdown`, panicked, timed out or was skipped.
+    /// `OnApplicationShutdown`, panicked, timed out, was skipped or could not run to its end.
     #[non_exhaustive]
     Hook {
         /// Which hook.
@@ -468,8 +472,9 @@ pub enum ShutdownFailure {
         /// The binding the hook belongs to, or, for a module's own hook, the module's type and
         /// qualifier written as a key.
         key: KeyName,
-        /// How it ended. `Errored` only for a closure hook whose dependency read failed: the
-        /// shutdown hook traits and closures return `()`.
+        /// How it ended. A shutdown hook returns `()`, so `Errored` is never its own error: a
+        /// closure hook's dependency read failed, or the `Timer` refused the hook's bound, its
+        /// runtime shut down, and the reason holds a `Permanent` `RuntimeShutDown`.
         reason: Box<FailureReason>,
     },
     /// A transport's `close` failed.
@@ -588,12 +593,13 @@ pub enum LoadError {
     Closed(Closed),
     /// Wiring the module against the running app's graph failed, every error collected. Also a
     /// second load of a module already loaded whose settings differ
-    /// ([`WiringError::DifferingSettings`](crate::WiringError::DifferingSettings)), or of a `#[module(identity = type)]` module with
-    /// fields ([`WiringError::RegisteredTwice`](crate::WiringError::RegisteredTwice)).
+    /// ([`WiringError::DifferingSettings`](crate::WiringError::DifferingSettings)), or of a
+    /// `#[module(identity = type)]` module with fields
+    /// ([`WiringError::RegisteredTwice`](crate::WiringError::RegisteredTwice)).
     Wiring(WiringErrors),
-    /// A construction, readiness check or init hook of the module failed. The destroy hooks ran
-    /// for what it had initialized, as on [`StartupError::Connect`], and the singletons it built
-    /// were dropped.
+    /// A construction, readiness check, init hook or bootstrap hook of the module failed. The
+    /// destroy hooks ran for what it had initialized, as on [`StartupError::Connect`], and the
+    /// singletons it built were dropped.
     #[non_exhaustive]
     Connect {
         /// The failure that ended the module's connect walk.
@@ -756,7 +762,7 @@ pub enum LookupError {
         found: BindingKind,
     },
     /// A per-execution binding, an extension or an input read where no execution is open, such
-    /// as through `App::get` or a `ModuleRef` that carries no execution, one not read inside an execution.
+    /// as through `App::get` or a `ModuleRef` obtained outside an execution.
     #[non_exhaustive]
     ExecutionRequired {
         /// The key looked up.
@@ -1020,9 +1026,10 @@ impl Error for PanicRecovered {}
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DispatchStage {
-    /// A guard, while it was built or in `can_activate`.
+    /// A guard, in `can_activate` or in the closure that builds it. A panic constructing a guard
+    /// the container builds arrives as [`LookupError::Construct`] instead.
     Guard,
-    /// An interceptor, while it was built or while it ran.
+    /// An interceptor, while it ran or in the closure that builds it, as for a guard.
     Interceptor,
     /// The handler.
     Handler,
@@ -1220,10 +1227,11 @@ impl Error for UndeclaredRead {}
 /// - `Connect`, `Configure` and `Bind` are permanent when a `Permanent` is found under them: in a
 ///   construction's or a hook's error, in the last attempt of a readiness check, in a server's
 ///   `prepare` failure or a transport's bind error, and down any error's `source()` chain, inside a
-///   [`Redacted`] too. `Bind` carrying the core's [`RuntimeMissing`] is permanent as well, and so
-///   is `Connect` holding [`ConnectError::TraceSource`], whose lookup the graph decides.
-///   `Connect` is read through its `error` alone: a destroy hook's failure in its `teardown`
-///   says nothing about whether the start can succeed.
+///   [`Redacted`] too. A route table or a controller `listen()` refuses is `Configure` with no
+///   `Permanent` under it, so it reads as retryable. `Bind` carrying the core's [`RuntimeMissing`]
+///   is permanent as well, and so is `Connect` holding [`ConnectError::TraceSource`], whose lookup
+///   the graph decides. `Connect` is read through its `error` alone: a destroy hook's failure in
+///   its `teardown` says nothing about whether the start can succeed.
 ///
 /// Anything else is retryable: a readiness check or a construction that timed out, a dependency
 /// that answered with an error carrying no `Permanent`, a port already taken.

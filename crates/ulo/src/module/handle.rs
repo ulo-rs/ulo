@@ -13,10 +13,11 @@ use crate::resolver::{Building, Purpose, Resolver};
 /// A handle to one module, for runtime lookups limited to what that module sees: its own
 /// bindings, its imports' exports and the globals'.
 ///
-/// Reached through `app.module::<M>()?`, `app.module_keyed::<M, Q>()?`, `app.module_of(&m)?`,
-/// `handle.load(..)`, or as an injection point naming the enclosing module. Read inside an
-/// execution, it carries that execution, so `get` reaches execution-scoped bindings too. Cloning
-/// is cheap; the handle keeps the app's shared state alive.
+/// Reached through [`App::module`](crate::App::module), [`App::module_keyed`](crate::App::module_keyed),
+/// [`App::module_of`](crate::App::module_of), [`AppHandle::load`](crate::AppHandle::load), or as an
+/// injection point naming the enclosing module. Read inside an execution, it carries that
+/// execution, so `get` reaches execution-scoped bindings too. Cloning is cheap; the handle keeps
+/// the app's shared state alive.
 ///
 /// ```
 /// use ulo::{App, Module, ModuleDef, ModuleIdentity};
@@ -57,8 +58,9 @@ use crate::resolver::{Building, Purpose, Resolver};
 /// # }
 /// ```
 ///
-/// During `connect`, `get` for a singleton the eager walk has not built yet is refused with
-/// `LookupError::NotReady`; once `connect` returns it cannot occur. A handle read during a
+/// While `connect` runs, `get` for a singleton it has not built yet is refused with
+/// `LookupError::NotReady`. After it returns, only a module still being loaded by
+/// [`AppHandle::load`](crate::AppHandle::load) answers that, until the load completes. A handle read during a
 /// construction carries it: a `get` that comes back to an execution-scoped or transient binding
 /// still being built further up the same reads is refused with `LookupError::Reentrant`, where it
 /// would wait on its own build or recurse. A handle kept past its construction refuses nothing.
@@ -82,12 +84,14 @@ impl ModuleRef {
     /// # Errors
     ///
     /// [`LookupError::NotFound`] when this module sees no binding under the key,
-    /// [`LookupError::Ambiguous`] when two of its sources export it, `WrongKind` for a collection
-    /// key, `ExecutionRequired` for an execution-scoped binding read through a handle carrying no
-    /// execution, `ExecutionEnded` once that execution has ended, `NotReady` for a singleton not
-    /// yet built during `connect`, `Reentrant` for a binding the reading construction is still
-    /// building, `Closed` once shutdown has reached the destroy hooks, and `Construct` when
-    /// building the binding fails.
+    /// [`LookupError::Ambiguous`] when two of its sources export it,
+    /// [`LookupError::WrongKind`] for a collection key,
+    /// [`LookupError::ExecutionRequired`] for an execution-scoped binding read through a handle
+    /// carrying no execution, [`LookupError::ExecutionEnded`] once that execution has ended,
+    /// [`LookupError::NotReady`] for a singleton `connect` or a `load` under way has not built yet,
+    /// [`LookupError::Reentrant`] for a binding the reading construction is still building,
+    /// [`LookupError::Closed`] for a singleton once shutdown has reached the destroy hooks, and
+    /// [`LookupError::Construct`] when building the binding fails.
     pub async fn get<T: ?Sized + Send + Sync + 'static>(&self) -> Result<Dep<T>, LookupError> {
         let exec = self.exec.as_ref().map(|exec| &exec.shared);
         let r = Resolver::new(&self.app, self.module, exec, Purpose::Lookup).within(self.building.clone());
@@ -98,9 +102,9 @@ impl ModuleRef {
     /// job or a command outside any transport. Refused with [`Closed`] once shutdown has started
     /// draining. The execution ends when `f`'s future completes, which fires no cancellation; a
     /// stream built from the execution is consumed inside the closure, since it ends when `execute`
-    /// returns. Opened through a handle read
-    /// during a construction, the execution carries that construction as `get` does, so a read in
-    /// it that comes back to a binding still being built is refused with `LookupError::Reentrant`.
+    /// returns. Opened through a handle read during a construction, the execution carries that
+    /// construction as `get` does, so a read in it that comes back to a binding still being built
+    /// is refused with `LookupError::Reentrant`.
     pub async fn execute<F, R>(&self, opts: ExecOptions, f: F) -> Result<R, Closed>
     where
         F: AsyncFnOnce(&Execution) -> R,

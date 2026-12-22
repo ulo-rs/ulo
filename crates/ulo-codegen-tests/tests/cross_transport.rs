@@ -768,7 +768,8 @@ async fn frozen_ws(addr: SocketAddr) -> impl Sized {
     socket
 }
 
-/// `Counter.Count` as a flood: `up_to` numbers, every one ready, each a ten-byte varint.
+/// `Counter.Count` as a flood: `up_to` numbers, every one ready, each message ten bytes, a tag and
+/// a nine-byte varint.
 #[controller]
 struct Flood;
 

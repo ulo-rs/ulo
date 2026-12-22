@@ -71,13 +71,14 @@ use proc_macro::TokenStream;
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -130,13 +131,14 @@ pub fn get(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -190,13 +192,14 @@ pub fn post(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -249,13 +252,14 @@ pub fn put(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -309,13 +313,14 @@ pub fn patch(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -372,13 +377,14 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names
@@ -435,13 +441,14 @@ pub fn head(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `application/problem+json` document: 400 for `Missing` and `Malformed`, 422 for `Mismatched`
 /// and `Invalid`, 413 for `TooLarge`, 415 for `UnsupportedMediaType`, 500 for `BodyTaken` and
 /// `HostMissing`, 499 for `Cancelled`. `Option<E>` is `None` where `E` fails with `Missing` or
-/// `HostMissing`, and fails as `E` otherwise.
+/// `HostMissing`, and fails as `E` otherwise. For a body extractor it is `None` when the body is
+/// empty, `Bytes`, `BodyStream` and `Multipart` included, though bare those three accept one.
 ///
 /// # Checked when the server prepares
 ///
 /// Each `Path<T>` parameter's `T` against the route's parameters, two handlers answering one method
-/// on one pattern, two patterns that differ only in a parameter's name, and a `Host<T>` an
-/// embedding cannot supply: each is a startup error.
+/// on one pattern, two patterns that differ only in a parameter's name, whatever their methods, and
+/// a `Host<T>` an embedding cannot supply: each is a startup error.
 ///
 /// ```ignore
 /// # // reason: a proc-macro crate cannot depend on the crates the expansion names

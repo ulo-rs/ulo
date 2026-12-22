@@ -67,6 +67,9 @@ use crate::transport::{AnyErrorHandler, AnyGuard, AnyInterceptor, ErasedErrorHan
 /// it. A panic in a guard, an interceptor, `call` or an error handler is caught here and offered
 /// to the error handlers as [`PanicRecovered`].
 ///
+/// An execution carries one [`HandlerInfo`](crate::HandlerInfo): a second `dispatch` on the same
+/// execution leaves the first handler's in place, so `cx.exec().handler()` keeps naming it.
+///
 /// A streamed reply is returned without being pulled; an `Err` item it yields later goes to
 /// [`dispatch_late`]. See the example on [`Server`](crate::Server).
 ///

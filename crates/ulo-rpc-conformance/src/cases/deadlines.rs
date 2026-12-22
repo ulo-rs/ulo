@@ -1367,10 +1367,11 @@ mod tests {
         assert!(!call(base, connect, vec![sleep(base, MS * 100, MS * 300, Some(MS * 200))]).timer_armed_in_time(TIMEOUT), "armed after the block");
     }
 
-    /// A call one broker run logged, its outcome `Timeout` left to `armed_within`: its connect returned 20
-    /// microseconds before the call's start plus its timeout, the refusal at the write answered it
-    /// with no frame handed to the link, and its timer, armed for 19 microseconds past that sum,
-    /// had not ended. Its deadline lies between the two sums, after the connect's return.
+    /// A call whose connect returned 20 microseconds before the call's start plus its timeout, which
+    /// the refusal at the write answered with no frame handed to the link, and whose timer, armed
+    /// for 19 microseconds past that sum, had not ended. Its deadline lies between the two sums,
+    /// after the connect's return. Its outcome is `Ok`: `armed_within` reads the outcome, these
+    /// tests read `timer_armed_in_time`.
     fn refused_at_the_write(base: Instant) -> Blocked {
         Blocked {
             started: at(base, Duration::ZERO),

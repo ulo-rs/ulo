@@ -68,7 +68,8 @@ impl<'m, T: ?Sized + Send + Sync + 'static, Q: 'static> Alias<'m, T, Q> {
     /// read the binding under `PgPool @ Replica`, and `.of::<()>()` the unqualified `PgPool`.
     ///
     /// The target is looked up in this module's visibility: its own bindings, its imports'
-    /// exports and the globals'. A target nothing visible binds is refused at `wire()` as
+    /// exports and the globals'. A target nothing visible binds, or one that is an execution input,
+    /// is refused at `wire()` as
     /// [`WiringError::DanglingAlias`](crate::WiringError::DanglingAlias), one two sources export
     /// as [`WiringError::Ambiguous`](crate::WiringError::Ambiguous). The alias key leaves the
     /// module only through an export naming it.
@@ -115,8 +116,9 @@ impl<'m, T: Send + Sync + 'static> Input<'m, T> {
     }
 
     /// Declares the input, seeded by the transport `Tr` with `Execution::seed` on each of its
-    /// executions. `wire()` refuses a handler of another transport whose reachable
-    /// execution-scoped bindings read `T` without `Option`, as
+    /// executions. `wire()` refuses a handler of another transport that reaches a read of `T`
+    /// without `Option`, through its parameters, its controller, its enhancers or the bindings
+    /// built per call below them, as
     /// [`WiringError::InputNotSeeded`](crate::WiringError::InputNotSeeded): that handler's
     /// executions would not carry it.
     #[track_caller]

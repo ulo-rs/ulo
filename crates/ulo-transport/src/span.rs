@@ -9,15 +9,14 @@
 //! `rpc.method`, `rpc.grpc.status_code`; WebSocket, which has no convention of its own, `ws.event`
 //! on a message's span and `url.path` on the connect phase's. The span's display name,
 //! `GET /users/{id}`, `users.v1.UserService/GetUser` or the event `chat.send`, is the `otel.name`
-//! field. Every span carries `ulo.transport`
-//! (the transport's key) and `ulo.handler`.
+//! field. Every span carries `ulo.transport` (the transport's key) and `ulo.handler`.
 //!
 //! Every span also records `trace_id`, the name the OpenTelemetry log data model and JSON log
 //! pipelines join on, so a log line written inside a call carries what correlates it with the
-//! call's other lines, with an exporter installed or without one. The value is 32 lowercase hex digits, a W3C trace ID,
-//! never all zeros: the execution's context's trace ID when it has one, the `TraceSource`'s
-//! answer with a source bound and the caller's `traceparent` in pass-through, and otherwise one
-//! generated for the call. A generated ID is written on the span alone. It is not the
+//! call's other lines, with an exporter installed or without one. The value is 32 lowercase hex
+//! digits, a W3C trace ID, never all zeros: the execution's context's trace ID when it has one, the
+//! `TraceSource`'s answer with a source bound and the caller's `traceparent` in pass-through, and
+//! otherwise one generated for the call. A generated ID is written on the span alone. It is not the
 //! execution's context, so a client called `.within` the execution carries no `traceparent` for
 //! it and a downstream service does not share it; correlation across services needs a caller's
 //! context or a bound `TraceSource`.

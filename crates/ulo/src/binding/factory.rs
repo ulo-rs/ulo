@@ -23,15 +23,15 @@ use crate::timer::{BoxError, BoxFuture};
 /// implemented by hand.
 ///
 /// Every factory method on [`ModuleDef`](crate::ModuleDef) and [`Contribute`](crate::Contribute),
-/// [`Handle::ready`](crate::Handle::ready), [`Handle::on_init`](crate::Handle::on_init),
-/// [`Handle::on_destroy`](crate::Handle::on_destroy), [`ModuleDef::on_init`](crate::ModuleDef::on_init)
-/// and [`ModuleDef::on_destroy`](crate::ModuleDef::on_destroy) take one; the `before_shutdown` and
-/// `on_shutdown` hooks take a [`ShutdownFactory`]. The parameters are the closure's declared dependencies: `wire()` checks each against the module's
-/// visibility, as it checks a constructor's.
+/// [`Handle::ready`](crate::Handle::ready) and the `on_init`, `on_bootstrap` and `on_destroy` hooks
+/// of [`Handle`](crate::Handle) and `ModuleDef` take one; the `before_shutdown` and `on_shutdown`
+/// hooks take a [`ShutdownFactory`]. The parameters are the closure's declared
+/// dependencies: `wire()` checks each against the module's visibility, as it checks a
+/// constructor's.
 ///
 /// Every parameter needs its type written; an unannotated closure parameter has no type for the
-/// container to read. The output of the future is the binding's key for `singleton`, `execution`
-/// and `transient`, and its `Ok` type for the `try_` forms. The closure is `Fn`, called once per
+/// container to read. On `ModuleDef` the output of the future is the binding's key for `with`,
+/// `singleton`, `execution` and `transient`, and its `Ok` type for the `try_` forms. The closure is `Fn`, called once per
 /// construction, so a value it captures is cloned into the future it returns:
 ///
 /// ```

@@ -37,7 +37,8 @@ pub(crate) fn require_tokio(runtime: &dyn Runtime, module: &'static str) -> Resu
 ///
 /// For options whose `create` connects, the loop around `create` is the store's one retry loop:
 /// the module's retries and backoff, ending on `Permanent` or on a backoff the runtime refuses,
-/// under the construction bound `connect_within`. For any other options a single `create` runs and `.ready` retries the ping.
+/// under the construction bound `connect_within`. For any other options a single `create` runs and
+/// `.ready` retries the ping.
 ///
 /// A runtime that refuses the backoff, or the bound, having shut down, fails the loop with a
 /// `Permanent` [`RuntimeShutDown`]: its source is the last attempt's error after a refused backoff,

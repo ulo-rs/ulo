@@ -158,10 +158,10 @@ connection once that refusal is written. These four hold every server: naming on
 `not_applicable` fails to compile. The scenarios speak HTTP/1.1 and say nothing of HTTP/1.0: a
 refusal carries the request's version, so a hyper server closes an HTTP/1.0 `keep-alive`
 connection after it, and a host that builds its response without that version, salvo and rocket,
-keeps the connection and answers the request behind it. A request that is no handshake is the server's own to frame:
-the table refuses it without `Connection: close`, so a server that frames a body by
-`Content-Length` alone, as `community-ws` does, closes the connection after any request carrying
-`Transfer-Encoding` rather than read what follows as the next request.
+keeps the connection and answers the request behind it. A request that is no handshake is the
+server's own to frame: the table refuses it without `Connection: close`, so a server that frames a
+body by `Content-Length` alone, as `community-ws` does, closes the connection after any request
+carrying `Transfer-Encoding` rather than read what follows as the next request.
 
 One scenario, `close_ends_the_stream_with_an_end_of_file`, holds a server to ending a connection it
 has closed. After a close handshake the server began, the client's stream reads `Ok(0)`, a clean end
@@ -173,9 +173,10 @@ over plain TCP a dropped stream ends as a closed one does. Over plain TCP the sc
 beyond `no_data_after_the_server_s_close` only on a read that fails at the end, a reset. One host in
 this repository runs the suite over TLS, `ulo-ws-hyper`'s `tests/conformance_tls.rs`, where this
 scenario reads the server's `close_notify`; `tests/tls_close.rs` in `ulo-ws-hyper`, `ulo-ws`,
-`ulo-http-axum`, `ulo-http-salvo` and `ulo-http-poem` hold it for every other server. `Switch::serve` does the shutdown, so a server that passes it the upgraded I/O
-needs nothing else, provided the I/O's close reaches its transport. The scenario cannot be named in
-`not_applicable`: it fails to compile.
+`ulo-http-axum`, `ulo-http-salvo` and `ulo-http-poem` hold it for those servers in tests of their
+own. On rocket it is untested over TLS, and actix-web upgrades no gateway. `Switch::serve` does the
+shutdown, so a server that passes it the upgraded I/O needs nothing else, provided the I/O's close
+reaches its transport. The scenario cannot be named in `not_applicable`: it fails to compile.
 
 [`community-ws`](https://github.com/ulo-rs/ulo/tree/master/crates/ulo-codegen-tests/fixtures/community-ws)
 is a complete server written as a crate outside the workspace would write it, with its own accept

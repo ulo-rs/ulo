@@ -34,7 +34,8 @@ pub(crate) const MESSAGE_LIMIT: usize = 4 * 1024 * 1024;
 /// `req: Message<pb::GetUserRequest>`, read as `req.0` or destructured as `Message(req)`.
 ///
 /// A handler parameter. `T` must be the marker's `Request`, and the method's request must not be a
-/// stream; [`#[ulo_grpc::method]`](macro@crate::method) refuses either mismatch at compile time.
+/// stream; [`#[ulo_grpc::method]`](macro@crate::method) refuses either mismatch at compile time,
+/// except under `Option`: `Option<Message<T>>` compiles with any `T` and decodes the body as it.
 /// For the request's metadata beside the message take [`Request<T>`], or [`GrpcMetadata`] as a
 /// second parameter; for a client-streamed request, [`Streaming<T>`]. A handler takes at most one
 /// of the three, since each consumes the body.
@@ -122,12 +123,16 @@ impl<T: prost::Message + Default + Send + 'static> FromCall<Grpc> for Request<T>
 /// be the marker's `Request`, and the method's request must be a stream, which
 /// [`#[ulo_grpc::method]`](macro@crate::method) checks at compile time.
 ///
-/// The stream ends with `None` when the caller closes its side. An item that fails is the last:
-/// INTERNAL for a message that does not decode or breaks the framing, RESOURCE_EXHAUSTED for one
-/// over 4 MiB as it arrives or once decompressed, and CANCELLED when the caller went away before
-/// its last message, resetting the stream or dropping the connection, so a handler never takes a
-/// stream cut short for a complete one. `?` on an item returns the status as the handler's error,
-/// sent with its code.
+/// The stream ends with `None` when the caller closes its side. An item fails with:
+/// - INTERNAL, for a message that does not decode or breaks the framing;
+/// - RESOURCE_EXHAUSTED, for one over 4 MiB as it arrives or once decompressed;
+/// - CANCELLED, when the caller went away before its last message, resetting the stream or
+///   dropping the connection, so a handler never takes a stream cut short for a complete one.
+///
+/// Stop reading at the first `Err`. `?` on an item does, returning the status as the handler's
+/// error, sent with its code. Only CANCELLED ends the stream. After any other failure the stream may
+/// have lost its place in the body: an item that follows may not be a message the caller sent, and
+/// the errors can go on without end, so a loop that logs an `Err` and continues may never finish.
 ///
 /// ```
 /// # #[derive(Clone, PartialEq, prost::Message)]

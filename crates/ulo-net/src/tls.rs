@@ -53,7 +53,10 @@ enum Source {
 }
 
 impl Tls {
-    /// PEM files: the certificate chain, leaf first, and its private key (PKCS#8, PKCS#1 or SEC1).
+    /// PEM files: the certificate chain, leaf first, and its private key (PKCS#8, PKCS#1 or SEC1,
+    /// not encrypted). The crypto provider decides which keys load: `ring` takes RSA, ECDSA on
+    /// P-256 and P-384, and Ed25519.
+    ///
     /// The files are read at [`load`](Self::load), in the server's `prepare`, not here.
     pub fn from_pem_files(cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> Tls {
         Tls { source: Source::PemFiles { cert: cert.into(), key: key.into() } }
@@ -105,12 +108,15 @@ impl Tls {
     /// # Errors
     ///
     /// - [`TlsError::Read`]: a file cannot be read.
-    /// - [`TlsError::Certificate`]: no `CERTIFICATE` section, or one that does not parse.
-    /// - [`TlsError::PrivateKey`]: no key, a key that does not parse or is not RSA, ECDSA or
-    ///   EdDSA, or a key that is not the certificate's.
+    /// - [`TlsError::Certificate`]: no `CERTIFICATE` section, or one that is not valid PEM.
+    /// - [`TlsError::PrivateKey`]: no key, which is also the answer for an encrypted one, a key
+    ///   that is not valid PEM or that the crypto provider does not support, or a key that is not
+    ///   the certificate's.
     /// - [`TlsError::Alpn`]: a [`from_config`](Self::from_config) configuration that names an
     ///   application protocol and lacks one in `alpn`.
-    /// - [`TlsError::Rustls`]: rustls refused the configuration for another reason.
+    /// - [`TlsError::Rustls`]: rustls refused the configuration for another reason, a leaf that is
+    ///   valid PEM and no X.509 certificate among them. The certificates after the leaf are not
+    ///   checked.
     pub fn load(&self, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, TlsError> {
         if let Source::Config(given) = &self.source {
             return reconcile_alpn(given, alpn);
@@ -414,12 +420,13 @@ fn private_key(bytes: &[u8]) -> Result<PrivateKeyDer<'static>, KeyCause> {
 pub enum CertificateCause {
     /// The PEM holds no `CERTIFICATE` section.
     NoneFound,
-    /// The `index`th section, counting from 0, did not parse.
+    /// The `index`th section, counting from 0, is not valid PEM, or is no certificate rustls takes
+    /// as a [`ClientTls`] root.
     #[non_exhaustive]
     Unparseable {
         /// The section's position, from 0.
         index: usize,
-        /// The PEM parser's message.
+        /// The PEM parser's message, or rustls's for a refused root.
         reason: String,
     },
 }
@@ -437,7 +444,8 @@ impl fmt::Display for CertificateCause {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyCause {
-    /// The PEM holds no private key section.
+    /// The PEM holds no private key section. An `ENCRYPTED PRIVATE KEY` section is not counted as
+    /// one.
     NoneFound,
     /// The key section did not parse.
     #[non_exhaustive]
@@ -445,8 +453,8 @@ pub enum KeyCause {
         /// The PEM parser's message.
         reason: String,
     },
-    /// The section parses as PEM and holds bytes that are no RSA, ECDSA or EdDSA private key the
-    /// TLS backend supports.
+    /// The section parses as PEM and holds bytes that are no private key the crypto provider
+    /// supports: with `ring`, anything but RSA, ECDSA on P-256 or P-384, and Ed25519.
     Unrecognised,
     /// The key parses and is not the certificate's.
     DoesNotMatchCertificate,

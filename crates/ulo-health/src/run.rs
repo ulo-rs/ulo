@@ -55,7 +55,12 @@ impl Report {
         self.results.iter().all(|r| r.health.is_up())
     }
 
-    /// Each check's outcome.
+    /// The outcome of each check of the probe that ran, liveness or readiness, in the order of
+    /// `Many<dyn Check>`: a module's imports before the module itself, imports in the order written,
+    /// then declaration order inside a module.
+    ///
+    /// The startup report has no result. A readiness report answered once the app is stopping has
+    /// one, down and named `lifecycle`, in place of the checks'.
     pub fn results(&self) -> &[CheckResult] {
         &self.results
     }

@@ -278,8 +278,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         self.next_json().await
     }
 
-    /// The close code and reason the server ends the connection with. A data message before the
-    /// Close frame fails the scenario.
+    /// The close code and reason the server ends the connection with, `None` for a Close frame
+    /// carrying neither. A data message before the Close frame fails the scenario.
     pub(crate) async fn close_frame(&mut self) -> Option<(u16, String)> {
         match self.next_message().await {
             Message::Close(frame) => frame.map(|frame| (u16::from(frame.code), frame.reason.as_str().to_owned())),
@@ -437,8 +437,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Raw<S> {
     }
 }
 
-/// One frame off `stream`, `None` at the end of the connection, a reset included. A server frame
-/// carries no mask (§5.1); one that does is unmasked here, so the scenario sees its payload.
+/// One frame off `stream`, `None` when a read fails or the stream ends, a reset and a frame cut
+/// short included. A server frame carries no mask (§5.1); one that does is unmasked here, so the
+/// scenario sees its payload. The payload buffer is allocated at the length the server wrote,
+/// before any of the payload arrives.
 async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<RawFrame> {
     let mut head = [0u8; 2];
     stream.read_exact(&mut head).await.ok()?;

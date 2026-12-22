@@ -49,10 +49,12 @@ use crate::transport::Http;
 /// ```
 ///
 /// Checked against its route when the server prepares: `T`'s `Deserialize` impl runs against a
-/// deserializer that records what it asks for, so a field the route does not name, a tuple of the
-/// wrong length, or a scalar on a route with other than one parameter is a startup error rather
-/// than the first request's. A map, a `#[serde(flatten)]` struct and a hand-written impl calling
-/// `deserialize_any` ask for no names and are not checked.
+/// deserializer that records what it asks for, so a field the route does not name, a route
+/// parameter the struct has no field for, a tuple of the wrong length, or a scalar on a route with
+/// other than one parameter is a startup error rather than the first request's. Every field counts,
+/// an `Option` and a `#[serde(default)]` one included, and so does each `#[serde(alias)]`: a struct
+/// with an alias fits no route. A map, a sequence, a `#[serde(flatten)]` struct and a hand-written
+/// impl calling `deserialize_any` ask for no names and are not checked.
 ///
 /// A value that does not parse as its field's type is `ExtractError::Malformed` (400) naming the
 /// struct field, or `"path"` for a tuple or a scalar. The path is the request's target rather than

@@ -17,8 +17,8 @@ pub(crate) fn missing_host(req: &http::Request<Incoming>) -> Option<ulo_http::Re
 }
 
 /// The request as `ulo-http` reads it: parts, body, the connection as the accept loop reported
-/// it with the request's own HTTP version, and the upgrade future hyper stores on a request that
-/// asks for one (an HTTP/1.1 `Upgrade`), `None` on any other.
+/// it with the request's own HTTP version, and the upgrade future hyper stores on an HTTP/1.1
+/// request with an `Upgrade` field and on a `CONNECT` over either version, `None` on any other.
 pub(crate) fn request(req: http::Request<Incoming>, conn: &ConnInfo) -> Request {
     let (mut head, body) = req.into_parts();
     let upgrade = head.extensions.remove::<hyper::upgrade::OnUpgrade>().map(|pending| {

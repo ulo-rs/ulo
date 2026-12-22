@@ -29,8 +29,8 @@
 //! from it. A hook, a transport's `drain` and a transport's `close` each count as done once they
 //! have completed: the drop cuts the one under way, and the resumed sequence runs it again.
 //!
-//! A `listen()` that fails after `connect` runs the destroy step alone, as this shutdown, through
-//! `listen_failed`.
+//! A `listen()` that fails after `connect` closes the servers it had already bound, then runs the
+//! destroy step alone, as this shutdown, through `listen_failed`.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -432,8 +432,8 @@ pub(crate) async fn tear_down(shared: &Arc<AppShared>, initialized: &[HookOwner]
 ///
 /// The destroy step runs as the app's one shutdown, under its progress lock: a `close` on a handle
 /// that arrives during it waits for it and runs no hook again. A shutdown a `close` started before
-/// it is that shutdown's to report: this call waits for it, or, its runner dropped, resumes and
-/// finishes it and answers its failures. A failed `listen()` runs no
+/// it, while the servers in `bound` were closing included, is that shutdown's to report: this call
+/// waits for it, or, its runner dropped, resumes and finishes it and answers its failures. A failed `listen()` runs no
 /// before-shutdown or on-shutdown hook of its own, the app never having served.
 pub(crate) async fn listen_failed(shared: &Arc<AppShared>, bound: &[Arc<dyn ErasedServer>]) -> Vec<ShutdownFailure> {
     let graph = shared.graph();
@@ -645,11 +645,11 @@ async fn bounded_close(server: &dyn ErasedServer, bound: CloseBound<'_>, secrets
 
 /// Lets go of the app's servers: at the end of the close step; when the `App` value drops with no
 /// `close` claim held; and, once the `App` value has dropped, when the last claim drops, its
-/// `close` ended, abandoned or never polled. Every call after the first finds the list empty. A server keeping
-/// the `AppHandle` its `prepare` was handed holds the app, and the app holds its servers, so
-/// neither would drop while the app kept them: once released, each server drops with its last
-/// other holder, `serve` returning or the `App` value dropping, and the app's shared state with
-/// its last handle.
+/// `close` ended, abandoned or never polled. Every call after the first finds the list empty. A
+/// server keeping the `AppHandle` its `prepare` was handed holds the app, and the app holds its
+/// servers, so neither would drop while the app kept them: once released, each server drops with
+/// its last other holder, `serve` returning or the `App` value dropping, and the app's shared state
+/// with its last handle.
 ///
 /// It runs inside drops: it neither awaits nor waits on another task, and reads a poisoned lock
 /// through.

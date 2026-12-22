@@ -114,8 +114,8 @@ impl GrpcHandler {
     /// The spec mounting this handler as `name`, with the marker's path as its route and the
     /// marker's shape as its shape. `name` is the handler's identifier in wiring reports and
     /// startup errors, and follows the controller's name in the call span's `ulo.handler` field,
-    /// `Controller::name`; the method's name by convention. Enhancers
-    /// and declared metadata go on the returned spec, through
+    /// `UsersGrpc::get_user`; the method's name by convention. Enhancers and declared metadata go
+    /// on the returned spec, through
     /// [`HandlerSpec::method`](ulo::HandlerSpec::method) and [`meta`](ulo::HandlerSpec::meta).
     pub fn spec(self, name: &'static str) -> HandlerSpec<Grpc, GrpcHandler> {
         let (path, shape) = (self.path, self.shape);

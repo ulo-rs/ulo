@@ -100,7 +100,10 @@ impl TraceContext {
     /// one off the grammar, version `ff`, uppercase hex, or an all-zero trace or span ID. The
     /// specification calls that a restart; a recipient with a tracer starts a new trace, and one
     /// without carries no context. A `tracestate` is parsed only beside a valid `traceparent`,
-    /// and an invalid one leaves the state empty without affecting the `traceparent`.
+    /// and an invalid one leaves [`state`](Self::state) empty without affecting the `traceparent`.
+    /// [`tracestate`](Self::tracestate) still answers the invalid text as received, so a service
+    /// with no tracer forwards a list it could not parse; one whose `TraceSource` answers for the
+    /// execution writes that answer's parsed list instead.
     ///
     /// A version above `00` is read by version `00`'s offsets, provided the value is at least as
     /// long and the flags are followed by its end or a dash (W3C Trace Context §3.2.4). The
@@ -323,8 +326,9 @@ impl fmt::Display for TraceState {
 /// once, at `connect`, after every singleton is built, and
 /// [`AppHandle::trace_source`](crate::AppHandle::trace_source) answers it from then on. One a
 /// lazily loaded module binds later is not read. With none bound, nothing is called and an
-/// incoming context is forwarded as received; under [`TraceMode::Off`] none is read. A source
-/// bound per execution, or one two exports make ambiguous, fails `connect` as
+/// incoming context is forwarded as received; under [`TraceMode::Off`] none is read. Two exports
+/// that both answer it are refused by `wire()` as an ambiguous dependency. A source bound per
+/// execution fails `connect` as `ConnectError::TraceSource`, and one whose construction fails, as
 /// `ConnectError::Construct`.
 ///
 /// `ulo_transport::span::call` calls [`start`](Self::start) with the span it has created and the

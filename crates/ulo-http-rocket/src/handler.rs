@@ -49,7 +49,9 @@ pub struct RocketHandler {
 /// Each is `/<path..>` at rank 100, so a route the host mounts itself on a colliding path answers
 /// first, and under `Miss::Forward` a request the app misses goes on to the host's lower-ranked
 /// routes. The nine methods are GET, PUT, POST, DELETE, OPTIONS, HEAD, TRACE, CONNECT and PATCH,
-/// every method rocket routes; a request with another method never reaches the app.
+/// every method rocket routes. rocket answers a request with another method, and an HTTP/1.1
+/// `CONNECT` naming an authority (`CONNECT example.com:443`), with its own 400 before the app is
+/// called.
 pub fn routes(handle: &Handle) -> Vec<Route> {
     let handler = RocketHandler { handle: handle.clone() };
     METHODS.iter().map(|method| Route::ranked(RANK, *method, "/<path..>", handler.clone())).collect()

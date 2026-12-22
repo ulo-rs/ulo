@@ -1,8 +1,7 @@
-//! The router every backend shares. Built in `prepare`; a duplicate
-//! route, or two patterns that differ only in a parameter's name at one position, is a
-//! `StartupError::Configure` naming both handlers, and a route whose static segment holds a `\`,
-//! raw or as `%5C`, one naming its handler, since a request path holding one never reaches
-//! routing.
+//! The router every backend shares, built in `prepare`. A duplicate route, or two patterns that
+//! differ only in a parameter's name at one position, whatever their methods, is a
+//! `StartupError::Configure` naming both handlers. A route whose static segment holds a `\`, raw or
+//! as `%5C`, is one naming its handler, since a request path holding one never reaches routing.
 //!
 //! A path that matches nothing answers 404, whatever the method. On a matching path, a method no
 //! route of the table answers is 501 (RFC 9110 §9.1, §15.6.2), and a method some other route

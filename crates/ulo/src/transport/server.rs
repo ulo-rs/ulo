@@ -110,11 +110,11 @@ use crate::type_name::TypeName;
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-///     let server = LocalServer::default();
-///     let app = App::builder(AppModule).runtime(Tokio::current()).wire().unwrap().connect().await.unwrap();
-///     let _bound = app.bind(server.clone()).listen().await.unwrap();
-///     assert_eq!(server.call("greet").await.unwrap(), "hello");
-/// }
+/// let server = LocalServer::default();
+/// let app = App::builder(AppModule).runtime(Tokio::current()).wire().unwrap().connect().await.unwrap();
+/// let _bound = app.bind(server.clone()).listen().await.unwrap();
+/// assert_eq!(server.call("greet").await.unwrap(), "hello");
+/// # }
 /// ```
 pub trait Server: Send + Sync + 'static {
     /// The transport whose handlers this server serves.
@@ -141,8 +141,8 @@ pub trait Server: Send + Sync + 'static {
     fn bind(&mut self, mounted: Mounted<'_, Self::Transport>) -> impl Future<Output = Result<(), BoxError>> + Send;
 
     /// Accepts and serves until drained. Each call opens an [`Execution`](crate::Execution), at
-    /// the root routed to its handler's module or in that module directly. Ending before any other shutdown trigger,
-    /// with `Err` or with `Ok`, starts the shutdown, and the outcome reports
+    /// the root routed to its handler's module or in that module directly. Ending before any other
+    /// shutdown trigger, with `Err` or with `Ok`, starts the shutdown, and the outcome reports
     /// [`ShutdownFailure::Serve`](crate::ShutdownFailure::Serve): a `serve` with nothing left to
     /// accept keeps its future pending until the drain.
     fn serve(&self) -> impl Future<Output = Result<(), BoxError>> + Send;
@@ -165,9 +165,11 @@ pub trait Server: Send + Sync + 'static {
     /// Closes the sockets. An error is recorded as `ShutdownFailure::Close` with reason
     /// `Errored`, redacted, and a panic is recorded there as `Panicked`.
     ///
-    /// Bounded by what is left of `shutdown_timeout`, or by `hook_timeout` when no cap is set.
-    /// A `close` that exceeds its bound is dropped and recorded with reason `TimedOut`, and once
-    /// the cap has expired, so is one that does not finish on its first poll.
+    /// The servers close at once, each first polled in reverse bind order, so a `close` cannot
+    /// assume another server has closed. Each is bounded by what is left of `shutdown_timeout`, or
+    /// by `hook_timeout` when no cap is set. A `close` that exceeds its bound is dropped and
+    /// recorded with reason `TimedOut`, and once the cap has expired, so is one that does not
+    /// finish on its first poll.
     ///
     /// Called once per shutdown, and again when the shutdown's runner was dropped before this
     /// future ended and another `close` or `serve` resumes it. A failed `listen()` calls it on each

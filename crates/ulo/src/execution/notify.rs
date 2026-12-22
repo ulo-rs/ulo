@@ -182,15 +182,16 @@ impl Future for Cancelled<'_> {
     }
 }
 
-/// Resolves as the drain begins, a moment before the servers stop accepting, send GOAWAY and close
-/// idle keep-alives: the core fires it, then hands each server its drain. No execution opens from
-/// then on, so a request arriving in that moment is refused, not served. It does not resolve
-/// during the before-shutdown stage.
+/// Resolves as the drain begins, a moment before the servers stop accepting: the core fires it, then
+/// starts each server's `drain`, where an HTTP server closes idle keep-alive connections and sends
+/// HTTP/2 GOAWAY if its host supports it. No execution opens from then on, so a request arriving in
+/// that moment is refused, not served. It does not resolve during the before-shutdown stage.
 ///
 /// The same notice on an execution ([`Execution::draining`](crate::Execution::draining),
 /// [`ExecutionRef::draining`](crate::ExecutionRef::draining)) and on an
 /// [`AppHandle`](crate::AppHandle::draining), resolving at the same moment. It also resolves when
-/// the `App` value's drop releases the servers before a shutdown closed them. Resolves at once
+/// the `App` value's drop, or the last `AppHandle::close` future's after it, releases the servers
+/// before a shutdown closed them. Resolves at once
 /// when it has already fired, and stays resolved. Runtime-free; dropping it unregisters its waker.
 ///
 /// A background loop stops pulling work on it; a long reply stream ends on it, so the drain does

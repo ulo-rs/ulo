@@ -17,7 +17,8 @@ const LAG_MARGIN: Duration = Duration::from_secs(1);
 ///
 /// Import it once, from any module: its export is global, so `ulo-health-http`, `ulo-health-grpc`
 /// and the application read `Dep<Readiness>` without importing it again. It reads `Dep<dyn Timer>`,
-/// which runs every check's bound and the lag, so the app needs a `Timer`.
+/// which runs every check's bound and the lag, so the app needs a `Timer`: `App::wire` refuses an
+/// app without one, naming `.timer(..)` and `.runtime(..)`.
 ///
 /// A check declaring `Bound::After(Duration::ZERO)` fails `connect` with [`ZeroBound`] as the
 /// binding's construction error, `connect` being the first point a check's `bound` can be read.

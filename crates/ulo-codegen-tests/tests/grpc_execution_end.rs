@@ -1,11 +1,12 @@
-//! A gRPC call's execution ends when the server drops it with the reply body: a
-//! streaming reply keeps its execution, its instances and its lookups, until the stream ends, and
-//! the drain waits for it; an execution-scoped service holding its own `ExecutionRef` drops as the
-//! reply finishes. A caller leaving a call before it answers, a unary one or a stream, cancels its
-//! execution as `ClientCancelled`.
+//! A gRPC call's execution ends when the server drops it with the reply body: a streaming reply
+//! keeps its execution, its instances and its lookups, until the stream ends, and the drain waits
+//! for it; an execution-scoped service holding its own `ExecutionRef` drops as the reply finishes.
+//! A caller leaving a unary call before it answers, or a streaming reply before it ends, cancels
+//! its execution as `ClientCancelled`.
 //!
-//! The app's clock holds every sleep as long as the drain window, which the drain asks for as the
-//! window's end less the runtime's clock, so a close that waited out the window would never return.
+//! In the streaming tests the app's clock holds every sleep as long as the drain window, which the
+//! drain asks for as the window's end less the runtime's clock, so a close that waited out the
+//! window would never return.
 
 mod support;
 

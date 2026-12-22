@@ -54,8 +54,8 @@ use crate::transport::server::DrainToken;
 /// `ModuleRef::execute`, which open one, lend it to a closure and drop it when the closure ends.
 ///
 /// `Execution: Send + Sync`, and so is the `Resolver` read through it, which is what lets every
-/// read's future be `Send`. An execution-scoped instance that panics in its `Drop` is caught and
-/// logged at `warn`, and the others still drop.
+/// read's future be `Send`. A panic in an execution-scoped instance's `Drop` is caught and the
+/// other instances still drop; the first such panic is logged at `warn`.
 pub struct Execution {
     pub(crate) shared: Arc<ExecShared>,
     /// Declared after `shared` and dropped after the cache is released, so the drain sees the end
@@ -63,9 +63,11 @@ pub struct Execution {
     pub(crate) _live: LiveSlot,
 }
 
-/// A cheap-clone handle to an execution: the same methods as [`Execution`] except `seed` and
-/// `route_to`, so an input a guard or a subtask seeded could never be one the wiring pass did not
-/// see, and only the holder decides the module.
+/// A cheap-clone handle to an execution, taken with [`Execution::handle`] or injected into an
+/// execution-scoped or transient service as an `ExecutionRef` field. It has the methods of
+/// [`Execution`] except `open`, `open_terminal`, `seed`, `route_to` and `set_trace`: a guard or a
+/// subtask cannot seed an input the wiring pass never saw, and only the holder decides the
+/// module and the execution's own trace context. It adds [`ExecutionRef::report_stream_end`].
 ///
 /// A handle does not keep the execution open. Kept past the end, it answers what the execution
 /// recorded, its deadline, cancellation, extensions and trace among them, and its `get` answers
@@ -314,9 +316,9 @@ impl Execution {
         self.shared.cancel.is_fired()
     }
 
-    /// Resolves as the drain begins, a moment before the servers stop accepting; false
-    /// through the before-shutdown stage. No execution opens from then on: a request arriving in
-    /// that moment is refused, not served.
+    /// Resolves as the drain begins, a moment before the servers stop accepting; it does not
+    /// resolve through the before-shutdown stage. No execution opens from then on: a request
+    /// arriving in that moment is refused, not served.
     pub fn draining(&self) -> Draining<'_> {
         self.shared.draining()
     }
@@ -338,7 +340,8 @@ impl Execution {
         self.shared.trace()
     }
 
-    /// `cancel_with(CancelReason::Explicit)`. Idempotent.
+    /// Fires cancellation with [`CancelReason::Explicit`] unless a reason is already written.
+    /// Idempotent.
     pub fn cancel(&self) {
         self.shared.cancel_with(CancelReason::Explicit);
     }
@@ -407,8 +410,9 @@ impl ExecutionRef {
         &self.shared.extensions
     }
 
-    /// Resolves once cancellation fires; see [`Cancelled`]. Owned, unlike [`Execution::cancelled`]: the future borrows nothing from the handle, so a
-    /// stream built from a handle the handler took by value can carry it.
+    /// Resolves once cancellation fires; see [`Cancelled`]. Owned, unlike
+    /// [`Execution::cancelled`]: the future borrows nothing from the handle, so a stream built from
+    /// a handle the handler took by value can carry it.
     pub fn cancelled(&self) -> Cancelled<'static> {
         Cancelled::new(self.shared.cancel.listen_owned())
     }

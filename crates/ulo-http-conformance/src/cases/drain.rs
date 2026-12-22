@@ -1,8 +1,9 @@
 //! The drain the app's `close` begins, held to the host's `drain_pending`, `drain_http2` and
 //! `drain_abandoned` declarations. A request still arriving once the app has stopped admitting
-//! executions is answered 503 and its connection closed, by `Connection: close` on HTTP/1.1, and
-//! on HTTP/2 by GOAWAY or at the host's stop deadline. A response the client abandons during the
-//! drain ends the host's stop as `drain_abandoned` declares.
+//! executions is never served. On HTTP/1.1 it is answered 503 with `Connection: close` under
+//! `DrainPending::Served`, and its connection closes unanswered under `DrainPending::Closed`. An
+//! HTTP/2 connection ends by GOAWAY or at the host's stop deadline. A response the client abandons
+//! during the drain ends the host's stop as `drain_abandoned` declares.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,11 +69,12 @@ pub async fn http1<H: Host>(mode: Mode) {
 }
 
 /// A long-lived stream holds an HTTP/2 connection open through the drain, and a request sent
-/// during the drain is not served. Where the host declares `DrainHttp2::GoAway`, it answers the
-/// request 503 on the held connection, or refuses the new connection the client opens after
-/// GOAWAY; where `Reset`, no GOAWAY tells the client to leave the held connection, so the request
-/// travels on it and is answered 503. Either happens within half the drain window; a request that
-/// ends only when the host's own stop deadline cuts it was left waiting in silence.
+/// during the drain is not served. Where the host declares `DrainHttp2::GoAway`, the request is
+/// answered 503 on the held connection, or fails there once the client has read the GOAWAY; the
+/// client opens no second connection. Where `Reset`, no GOAWAY tells the client to leave the held
+/// connection, so the request travels on it and is answered 503. Either happens within half the
+/// drain window; a request that ends only when the host's own stop deadline cuts it was left
+/// waiting in silence.
 pub async fn http2<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let client = H2c::open(&host).await;

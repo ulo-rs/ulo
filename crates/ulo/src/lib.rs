@@ -49,8 +49,8 @@
 //! - [`StartupError`] is what the startup phases fail with; its [`WiringErrors`] report lists
 //!   every problem in the graph at once. [`LookupError`] is a failed lookup at run time.
 //!   [`is_permanent`] and [`is_panic`] classify a failure without matching its shape.
-//! - [`Secret`] keeps a credential out of every error report; [`panic`](mod@crate::panic) keeps it out of the
-//!   process's panic messages.
+//! - [`Secret`] keeps a credential out of every error report; [`panic`](mod@crate::panic) keeps it
+//!   out of the process's panic messages.
 //!
 //! The guide at <https://ulo-rs.vercel.app/> covers each of these at length.
 //! `cargo install ulo-cli --version 0.1.0-alpha.3` then `ulo new my-app` writes a working project,
@@ -86,8 +86,8 @@
 //! ```
 //!
 //! `run` performs the phases of [`App`]: [`App::builder`] with the runtime, `wire`, `connect`,
-//! `bind`, `listen` and `serve` until SIGINT or SIGTERM (Ctrl-C or Ctrl-Close on Windows). An application that sets a builder knob
-//! or reads the app between two phases writes them itself.
+//! `bind`, `listen` and `serve` until SIGINT or SIGTERM (Ctrl-C or Ctrl-Close on Windows). An
+//! application that sets a builder knob or reads the app between two phases writes them itself.
 //!
 //! # Without a server
 //!

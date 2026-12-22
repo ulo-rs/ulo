@@ -4,7 +4,10 @@
 //! The file is checked in and this test holds it current. `ULO_CAPABILITIES=overwrite cargo test
 //! -p ulo-capability-table` rewrites it.
 //!
-//! The test is a crate of its own, never published, because it depends on every HTTP host,
+//! A second test fails when a crate in `crates/` implements `Embed`, `Backend` or `Link` and has
+//! no row, unless `NO_ROW` names it with a reason.
+//!
+//! The tests are a crate of their own, never published, because they depend on every HTTP host,
 //! backend and RPC link crate at once, which none of those crates does.
 
 use std::collections::BTreeSet;

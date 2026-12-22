@@ -28,7 +28,8 @@ const GRACE: Duration = Duration::from_millis(500);
 #[derive(Clone, Default)]
 struct Entered(Arc<Notify>);
 
-/// `Counter.Count` as a flood: `up_to` numbers, every one ready, each a ten-byte varint.
+/// `Counter.Count` as a flood: `up_to` numbers, every one ready, each message ten bytes, a tag and
+/// a nine-byte varint.
 #[controller]
 struct Flood {
     entered: Dep<Entered>,

@@ -76,10 +76,11 @@ use proc_macro::TokenStream;
 /// - The return type is `T` or `Result<T, E>`. `T` is `()` (an empty reply), any `Serialize` value
 ///   (one reply, encoded by the link's codec), `Bytes` (a binary reply), a hand-built
 ///   `ulo_rpc::Reply` or `ulo_rpc::Data` or another `IntoReply<Rpc>` type, or a
-///   `Stream<Item = Result<U, E>>` with `U: Serialize` (a streamed reply). The `Result`'s `E` is any
-///   error; one that implements `Classify` keeps its kind on the wire. An `E` that is not an
-///   error, one that is only `Serialize`, fails to compile, reported as the `Err` type not being an
-///   error. A stream item's `E`
+///   `Stream<Item = Result<U, E>>` with `U: Serialize` (a streamed reply). The `Result`'s `E`
+///   implements `Classify`, and then keeps its kind on the wire, or is any
+///   `Error + Send + Sync + 'static`, or `ulo::BoxError`. Another `E`, one that is only
+///   `Serialize` or an error that is not `Send`, fails to compile, reported as the `Err` type not
+///   being an error a reply can carry. A stream item's `E`
 ///   implements `Classify`, or is `ulo::BoxError`: an item error such as `std::io::Error` fails to
 ///   compile, reported as an unsatisfied `__ulo_into_reply` bound. A type that is both `Serialize`
 ///   and `IntoReply<Rpc>` is ambiguous and fails to compile.
@@ -91,7 +92,8 @@ use proc_macro::TokenStream;
 /// # What it generates
 ///
 /// The method stays as written, except that `+ use<>` (`+ use<T, ..>` on a generic controller) is
-/// appended to each `impl Trait` in its return type that names no `use<..>` bound and no lifetime,
+/// appended to each `impl Trait` in its return type that names no `use<..>` bound and no
+/// lifetime but `'static`, an elided reference counting as one,
 /// so a returned stream does not capture `self`'s borrow. A stream that borrows `self` needs
 /// `self: Arc<Self>` instead. Beside it the attribute writes
 /// hidden items `#[handlers]` collects into the controller's `Handlers::mount`, registering

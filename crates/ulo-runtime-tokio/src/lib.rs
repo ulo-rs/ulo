@@ -56,8 +56,9 @@
 //! - Shutdown signals on platforms other than Unix and Windows: [`shutdown_signal`] never
 //!   resolves there.
 //! - Sockets on a runtime built without `enable_io`: [`Tokio::require_io`] reports it, and the links
-//!   that check it, `ulo-rpc-tcp`'s and `ulo-rpc-mqtt`'s among them, refuse the configuration. `ulo-listener-tokio` does not check it, so a
-//!   hyper server bound on such a runtime panics inside tokio at the app's `listen`.
+//!   that check it, `ulo-rpc-tcp`'s and `ulo-rpc-mqtt`'s among them, refuse the configuration.
+//!   `ulo-listener-tokio` does not call it; its adoption of a socket fails with an error naming
+//!   the endpoint, so a hyper server bound on such a runtime fails at the app's `listen`.
 
 #![warn(missing_docs)]
 
@@ -415,6 +416,11 @@ impl ulo::Timer for Timer {
 /// polls it, so the function may be called anywhere. On Unix tokio keeps a handler installed for
 /// the rest of the process, so a second SIGINT during the shutdown sequence does not end it; [`run`]
 /// ends the process on one.
+///
+/// # Panics
+///
+/// On Unix the future panics at its first poll when polled outside a tokio runtime, or on one
+/// built without `enable_io`.
 pub fn shutdown_signal() -> impl Future<Output = Signal> + Send + 'static {
     first_signal()
 }
@@ -576,7 +582,8 @@ where
 /// written ([`Servers`]). Each address the app listens on is logged at `info` through `tracing`,
 /// as `ulo.transport` and `address`, once `listen` has bound them all; with no `tracing`
 /// subscriber set, so that the event reaches nothing, `run` writes `listening on <address>
-/// (<transport>)` to stderr in its place, one line per address. [`shutdown_signal`] ends it:
+/// (<transport>)` to stderr in its place, one line per address, the transport followed by
+/// ` over TLS` where the address serves TLS. [`shutdown_signal`] ends it:
 /// SIGINT or SIGTERM on Unix, Ctrl-C or Ctrl-Close on Windows. Its handlers are installed before
 /// `wire`, so a signal that arrives while `connect` runs hooks and readiness checks is held: the
 /// app finishes starting and `serve` shuts it down, where the signal's default action would end
@@ -594,8 +601,9 @@ where
 /// `STATUS_CONTROL_C_EXIT`, the status its default Ctrl-C handler ends a process with. Nothing
 /// after it runs: no hook, no `close`, no destructor. The signals are read on a thread of their
 /// own, on a current-thread runtime of its own, so a hook or a drain holding the thread `run`
-/// blocks, or a handler blocking every worker, does not hold the exit. A supervisor reads the status as a failure, where a shutdown that finished answers
-/// `Ok` and a `main` returning it exits 0. The handlers stay installed once `run` has returned,
+/// blocks, or a handler blocking every worker, does not hold the exit. A supervisor reads the
+/// status as a failure, where a shutdown that finished answers `Ok` and a `main` returning it
+/// exits 0. The handlers stay installed once `run` has returned,
 /// with nothing reading them: a SIGINT or SIGTERM after that does nothing, so a `main` with work
 /// left after `run` is stopped by SIGKILL alone.
 ///
@@ -606,7 +614,7 @@ where
 /// # Errors
 ///
 /// [`RunError::Runtime`] when the OS refuses the runtime, [`RunError::Signals`] when it refuses
-/// the signal thread or handlers, [`RunError::Startup`] when `wire`, `connect` or `listen`
+/// the signal thread or that thread's runtime, [`RunError::Startup`] when `wire`, `connect` or `listen`
 /// refuses the app, and [`RunError::Shutdown`] when its shutdown recorded failures.
 ///
 /// # Panics
@@ -736,7 +744,8 @@ fn listening(bound: &BoundAddr) {
 pub enum RunError {
     /// The tokio runtime could not be built: the OS refused a thread or the I/O driver.
     Runtime(io::Error),
-    /// The thread reading SIGINT and SIGTERM could not be started, or the handlers not installed.
+    /// The thread reading SIGINT and SIGTERM, or the runtime on it, could not be started. A handler
+    /// the OS refuses is skipped, as [`shutdown_signal`] skips it, and is not reported here.
     Signals(io::Error),
     /// `wire`, `connect` or `listen` refused the app, and nothing served.
     Startup(StartupError),

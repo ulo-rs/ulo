@@ -19,6 +19,7 @@ const HOST: &str = "host";
 /// parameter sits, after every guard. Absent is `ExtractError::HostMissing`, a deployment fault:
 /// it renders 500 with its message withheld. `Option<Host<T>>` is the spelling for a value the
 /// host may leave out, `None` then.
+///
 /// An embedding whose adapter is declared without `host_extensions` refuses a handler reading either
 /// form when the app listens, unless `T` is supplied on its route: copied from the host's request
 /// by `Embedded::forward::<T>(..)`, or declared with `.supplies::<T>()` after a pre-dispatch entry

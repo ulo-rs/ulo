@@ -24,11 +24,19 @@ use crate::connection::ConnId;
 ///
 /// Set on the module, `WsModule::for_root().broadcast(adapter)`; the module binds it as
 /// `dyn BroadcastAdapter`. [`Broadcast::emit`](crate::Broadcast::emit) calls
-/// [`publish`](Self::publish) once per [`Target`]. The first server serving gateways to bind
-/// calls [`subscribe`](Self::subscribe) once for the application, and delivers what the stream
-/// yields to this process's members of each target until the server closes. An adapter carrying
-/// broadcasts between processes writes them in the form [`wire`] defines. Delivery is best effort: an adapter may drop a broadcast,
-/// and nothing retries it.
+/// [`publish`](Self::publish) once per [`Target`]. An adapter carrying broadcasts between
+/// processes writes them in the form [`wire`] defines.
+///
+/// [`subscribe`](Self::subscribe) is called once for the application, by the first of its servers
+/// to bind: an HTTP server of an application importing [`WsModule`](crate::WsModule), with a
+/// gateway on its port or none, or a standalone WebSocket server. What the stream yields is
+/// delivered to this process's members of each target until the last server that started delivery
+/// has closed, which drops the stream.
+///
+/// Delivery is best effort: an adapter may drop a broadcast, and nothing retries it. Broadcasts
+/// one task publishes, each awaited before the next, reach a process in the order published on
+/// both adapters above, and an adapter of one's own should keep that order: the hub delivers in
+/// the order the stream yields.
 pub trait BroadcastAdapter: Send + Sync + 'static {
     /// What the adapter refuses before any I/O: on an adapter tied to a tokio runtime, being built
     /// outside one and given none. `WsModule`'s init hook calls it, so the refusal fails `connect`
@@ -46,9 +54,8 @@ pub trait BroadcastAdapter: Send + Sync + 'static {
     ///
     /// By default the adapter's type name alone, under `broadcast`, so an adapter that overrides
     /// nothing compares by its type and two values of one type are one module. The in-memory
-    /// adapter answers `local`, and `ulo_ws_redis::Redis` answers `redis` with its URL's scheme,
-    /// host, port and path, its userinfo, query and fragment left out, the database the URL
-    /// selects, and its `connect_within`.
+    /// adapter answers `local`, and `ulo_ws_redis::Redis` answers `redis` with the connection
+    /// the URL names, never its password, and its `connect_within`.
     /// A wiring report prints the values, so a credential is never written here. `WsModule`
     /// appends the gateway defaults under their builder methods' names, and `wire()` refuses an
     /// adapter writing one of them as `ulo::WiringError::DuplicateSetting`.

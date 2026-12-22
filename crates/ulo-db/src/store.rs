@@ -8,11 +8,12 @@ use ulo_config::Problems;
 /// its client. No macro is involved: the store is a unit type, every method an associated
 /// function, and `StoreModule<S>` calls them at the phases the crate documentation lists.
 ///
-/// A store has no error type of its own, so nothing clashes with `ulo::ConnectError`. It marks an
-/// error permanent, so no further attempt is made, by returning
-/// `Err(`[`Permanent::new(e)`](ulo::Permanent::new)`.into())` from [`ping`](Self::ping), or from
-/// [`create`](Self::create) when [`create_connects`](Self::create_connects) answers true. Any
-/// other error is retried under the module's bound.
+/// Every fallible method returns a [`BoxError`]. A store marks an error permanent, so no further
+/// attempt is made, by returning `Err(`[`Permanent::new(e)`](ulo::Permanent::new)`.into())` from
+/// [`ping`](Self::ping), or from [`create`](Self::create) when
+/// [`create_connects`](Self::create_connects) answers true. Any other error is retried under the
+/// module's bound, so an error the store cannot classify costs the whole of `connect_within`
+/// before the start fails.
 ///
 /// Every future is run on the app's runtime through `spawn_with`, after the module has checked
 /// that the runtime is tokio's, inside a task that is aborted when the module's bound drops it.

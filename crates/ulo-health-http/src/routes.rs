@@ -42,7 +42,7 @@ impl HealthHttp {
     }
 
     /// Serves liveness at `path`, read with one leading `/` and no trailing one: `livez/` serves
-    /// `/livez`.
+    /// `/livez`, and an empty path serves `/`.
     pub fn live_path(mut self, path: impl Into<String>) -> Self {
         self.live = path.into();
         self

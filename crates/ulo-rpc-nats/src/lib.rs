@@ -39,12 +39,15 @@
 //!   pattern in a queue group, the application's root module's full type path unless
 //!   [`Nats::group`] names one. An event whose handler is declared `every_instance` is a plain
 //!   subscription and reaches every instance.
-//! - A frame is at most the server's `max_payload`, read from its `INFO`, 1 MiB on a NATS server
-//!   left at its default. The client refuses a larger request, event or streamed item before
-//!   publishing it, as `BadRequest` with `reason: "payload_too_large"`.
-//! - Over [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, a server answers a request `Unavailable` with a
-//!   `RetryAfter` detail: NATS pushes each message as it is published, and the link holds none
-//!   back.
+//! - A message is at most the server's `max_payload`, read from its `INFO`, 1 MiB on a NATS server
+//!   left at its default. The client refuses a request, event or streamed item whose body alone is
+//!   larger before publishing it, as `BadRequest` with `reason: "payload_too_large"`. NATS counts
+//!   the headers, a call's own and the link's, toward the same limit and the client does not: a
+//!   body that fits only without them is published, the NATS server closes the connection, and
+//!   every call waiting on it fails `Unavailable`. Leave room for the headers below the limit.
+//! - Over [`Server::max_inflight`](ulo_rpc::Server::max_inflight), 1,024 unset, a server answers a
+//!   request `Unavailable` with a `RetryAfter` detail: NATS pushes each message as it is published,
+//!   and the link holds none back.
 //!
 //! # When nothing handles a pattern
 //!
@@ -69,10 +72,13 @@
 //! - A client fails every call waiting on the lost connection `Unavailable`: the reply inbox is
 //!   resubscribed, but what was published to it meanwhile is gone. The next call opens a new
 //!   connection.
-//! - The first connection is tried once against each server in the url: a server's `listen` fails
-//!   when none answers, and a client's call fails `Unavailable`. A connection that is accepted
-//!   and never answered is bounded by [`Nats::connect_within`], 30 s unset, and fails with
-//!   [`ConnectTimedOut`].
+//! - The first connection is not retried. It tries the servers in the url in a random order, each
+//!   at most once, passing over one that refuses the TCP connection. A host name that does not
+//!   resolve, or a server that refuses the login, ends the attempt with the servers after it
+//!   untried, so a list holding one such entry connects on some attempts and fails on others. A
+//!   failed attempt fails a server's `listen`, and a client's call `Unavailable`. A connection that
+//!   is accepted and never answered is bounded by [`Nats::connect_within`], 30 s unset, and fails
+//!   with [`ConnectTimedOut`].
 //!
 //! # What the NATS server needs
 //!
@@ -82,7 +88,10 @@
 //!   pattern's subject and to `ulo.rpc.control`, publishes to the callers' `_INBOX.` subjects, and
 //!   at `close` subscribes and publishes to an `_INBOX.` subject of its own. A client's connection
 //!   publishes to the patterns' subjects and `ulo.rpc.control`, and subscribes to `_INBOX.`
-//!   subjects of its own.
+//!   subjects of its own. The link does not report a permission the account lacks: a server denied
+//!   a pattern's subject still listens and receives nothing on it, its callers answered
+//!   `no_destination` where no other instance subscribes, and a client denied a pattern's subject or
+//!   its `_INBOX.` subjects sees its own `Timeout`.
 //! - Authentication: a user and password, or a token, written in the url's userinfo, or one of
 //!   [`NatsAuth`]'s four logins, a token, a user and password, an NKey seed or a credentials file,
 //!   set with [`Nats::auth`]. Both on one link is refused where the link is taken. A server

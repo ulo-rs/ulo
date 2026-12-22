@@ -70,11 +70,15 @@ use crate::transport::{Http, HttpCarried, RequestHead};
 /// A scope is a route pattern whose last segment may be `*`, matched against the request path,
 /// routed or not: `apply_for::<ApiKeyAuth>(["/admin/*"])` runs for `/admin/users` and for an
 /// unrouted `/admin/x` alike, except in an embedding under `Miss::Forward`, where an unrouted path
-/// the host can route again is the host's and runs no scoped entry. `exclude` removes the paths it matches from the entry
-/// written before it. A scoped entry's scopes and exclusions read the path the router matched; an
-/// unscoped entry's `exclude`, which runs before routing, reads the path as that entry receives
-/// it. The middleware types an entry names are declared as its dependencies, so `wire()` checks
-/// that the declaring module sees them.
+/// the host can route again is the host's and runs no scoped entry. `exclude` removes the paths it
+/// matches from the entry written before it. A scoped entry's scopes and exclusions read the path
+/// the router matched; an unscoped entry's `exclude`, which runs before routing, reads the path as
+/// that entry receives it. The middleware types an entry names are declared as its dependencies, so
+/// `wire()` checks that the declaring module sees them.
+///
+/// A request the server refuses before the stage reaches no entry: one over the in-flight bound or
+/// arriving during the drain (503), one whose head two readers could read differently, and one
+/// whose path holds a `.` or `..` segment or a `\` (400).
 ///
 /// `prepare` refuses a scope or an exclusion that does not parse or whose static segment holds a
 /// `\`, raw or as `%5C`, which no request reaching the stage holds, a scoped entry naming no pattern,
@@ -164,7 +168,7 @@ impl<T: HttpCarried> Meta for PreDispatch<T> {
 }
 
 impl<T: HttpCarried> PreDispatch<T> {
-    /// A middleware by type, unscoped: every request, misses included.
+    /// A middleware by type, unscoped: every request that reaches the stage, misses included.
     #[track_caller]
     pub fn apply<M: Middleware>(&mut self) -> &mut Self {
         self.push(Step::ByType(resolve::<M>), None, declare::<M>, None)
@@ -591,9 +595,9 @@ impl<T: HttpCarried> Stage<T> {
         run(host, self.runnable(), 0, req, end)
     }
 
-    /// `refused`, the answer to `req` refused before the stage runs, with the headers each unscoped
-    /// `Cors` entry whose exclusions do not match the path adds to a response it passes, the last
-    /// written first, as a response passes them on its way out. No entry runs.
+    /// `refused`, the answer to `req` refused before the stage runs, with the headers each `Cors`
+    /// given to `apply_value` whose exclusions do not match the path adds to a response it passes,
+    /// the last written first, as a response passes them on its way out. No entry runs.
     pub(crate) fn decorate_refusal(&self, req: &Request, refused: &mut Response) {
         let origin = req.headers().get(http::header::ORIGIN);
         for (cors, exclude) in self.cors.iter().rev() {

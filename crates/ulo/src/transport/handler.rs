@@ -127,7 +127,7 @@ pub enum Shape {
     ServerStreaming,
     /// A streamed request, one reply.
     ClientStreaming,
-    /// Both streamed.
+    /// A streamed request and a streamed reply.
     Bidi,
 }
 

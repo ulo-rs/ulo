@@ -54,6 +54,8 @@ impl Database {
         Database { address }
     }
 
+    /// The number the database is reached at, the part after `@` in its URL: an index into an
+    /// in-process registry, not a socket address.
     pub fn address(&self) -> u64 {
         self.address
     }
@@ -68,6 +70,8 @@ impl Database {
         self.listener().up.store(false, Ordering::SeqCst);
     }
 
+    /// Accepts connections again after [`cut`](Database::cut); clients made before the cut work
+    /// again.
     pub fn restore(&self) {
         self.listener().up.store(true, Ordering::SeqCst);
     }
@@ -90,6 +94,8 @@ pub struct MemdbOptions {
 }
 
 impl MemdbOptions {
+    /// Options naming the database at `url`, `memdb://<user>:<password>@<address>`. A malformed URL
+    /// is refused by [`Store::validate`], not here.
     pub fn new(url: impl Into<String>) -> Self {
         MemdbOptions { url: Secret::new(url.into()) }
     }
@@ -192,6 +198,8 @@ impl Store for Memdb {
     }
 }
 
+/// The lock is a mutex the clients of one database share. `lock` waits without limit: it ignores
+/// `bound`, where a store run by more than one process answers `LockTimedOut` when it runs out.
 impl MigrationLock for Memdb {
     type Guard = OwnedMutexGuard<()>;
 

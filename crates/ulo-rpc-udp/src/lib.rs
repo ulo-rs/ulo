@@ -67,12 +67,16 @@
 //!   The client fails a call whose frame is larger `BadRequest` with
 //!   `reason: "payload_too_large"` before sending it, and a server answers a reply that would be
 //!   larger `err` of kind `internal`.
+//! - The operating system may send less. macOS refuses a datagram over 9,216 bytes unless the
+//!   `net.inet.udp.maxdgram` sysctl is raised. A client's call over the system's limit then fails
+//!   `Unavailable` with the system's error, and a server's reply over it is lost, its caller
+//!   seeing its own `Timeout`.
 //! - Unary calls and events only. A handler of a streamed shape is refused at startup, and a
 //!   streamed call fails `Unimplemented` with `reason: "shape_unsupported"` before any I/O.
 //! - At `close` the server answers `unavailable` every request its socket already holds; a
 //!   datagram arriving after the socket closes reaches no one, and its caller sees its own
 //!   `Timeout`.
-//! - No TLS: DTLS is not supported, so `Udp::tls` does not exist.
+//! - No TLS: DTLS is not supported.
 
 #![warn(missing_docs)]
 

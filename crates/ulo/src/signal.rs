@@ -6,8 +6,8 @@ use std::fmt;
 /// The name of what started a shutdown: an OS signal (`"SIGTERM"`) or a reason a job gives
 /// `close` (`"done"`).
 ///
-/// Handed to [`App::serve`](crate::app::App::serve)'s signal future, to
-/// [`AppHandle::close`](crate::AppHandle::close) and to `App<Connected>::close`. The first trigger's
+/// The future given to [`App::serve`](crate::app::App::serve) answers one, and
+/// [`AppHandle::close`](crate::AppHandle::close) and `App<Connected>::close` take one. The first trigger's
 /// signal is the one [`BeforeApplicationShutdown`](crate::BeforeApplicationShutdown) and
 /// [`OnApplicationShutdown`](crate::OnApplicationShutdown) receive and the one
 /// [`Shutdown::signal`](crate::Shutdown) reports, so a `close` caller whose own signal lost learns

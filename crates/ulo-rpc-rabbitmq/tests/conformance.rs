@@ -710,9 +710,8 @@ async fn queues_are_durable_messages_persistent_and_a_non_durable_queue_is_refus
     assert!(refused.is::<ulo::Permanent>(), "a queue held with another argument is refused as retryable: {named}");
 }
 
-/// After a rolling upgrade the broker can hold an event exchange non-durable, declared by a server
-/// of an earlier version. A client's event to its pattern is published to that exchange as it
-/// stands, and the client's connection goes on serving: a request published after it is
+/// The broker can hold an event exchange non-durable, declared by something other than this link.
+/// A client's event to its pattern is published to that exchange as it stands, and the client's connection goes on serving: a request published after it is
 /// confirmed. Planted break: `declare_events` declaring on the publishing channel, which the
 /// broker's `PRECONDITION_FAILED` closes, failing the event and every call after it.
 #[tokio::test(flavor = "multi_thread")]

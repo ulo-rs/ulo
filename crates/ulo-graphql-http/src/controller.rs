@@ -90,8 +90,9 @@ struct GetParams {
 }
 
 /// A GET: the playground for a browser asking for HTML with no `query`, otherwise a query read from
-/// the query string. An `Accept` naming neither JSON type is refused with 406, and a mutation with
-/// 405, before anything executes.
+/// the query string. An `Accept` naming neither JSON type is refused with 406, and a mutation
+/// [`operation_kind`] recognises with 405, before anything executes. A document it cannot read goes
+/// to the engine, whose parser may accept it.
 async fn get<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError> {
     let endpoint = cx.exec().get::<GraphqlEndpoint<Q>>().await?;
     let Query(params) = <Query<GetParams> as FromCall<Http>>::from_call(&cx).await?;
@@ -331,12 +332,14 @@ enum OperationKind {
 }
 
 /// The type of the operation `document` selects: the one named `operation_name`, or its only
-/// operation. `None` when that cannot be told, a document that does not lex or selects no single
-/// operation, which the engine then reports as a request error.
+/// operation. `None` when the scan cannot tell. The engine reports most such documents as a request
+/// error, and executes one its own parser reads more leniently than this scan.
 ///
 /// A scan of the document's top level, not a parse: comments, strings and block strings are
 /// skipped, and what sits inside parentheses (variable defaults, directive arguments) never opens
-/// a selection set.
+/// a selection set. Two forms answer `None` and hold an operation an engine runs: a keyword with no
+/// space before the name, `mutationM{..}`, which async-graphql reads as the mutation `M`, and
+/// `[""" "]`, an unterminated block string here and two strings to async-graphql and juniper.
 fn operation_kind(document: &str, operation_name: Option<&str>) -> Option<OperationKind> {
     #[derive(PartialEq)]
     enum State {

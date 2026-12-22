@@ -77,7 +77,9 @@ pub fn derive_classify(input: TokenStream) -> TokenStream {
 ///
 /// `length` and `email` check an `Option`'s value, and an `Option<Option<_>>`'s, the form a field
 /// takes when absent and `null` are told apart; `None` at either layer passes, since a rule checks
-/// a value and presence is the field's type. `range` reads the field as it is.
+/// a value and presence is the field's type. `range` reads the field as it is: on an `Option` the
+/// bounds are compared with the `Option` itself, so `min = 1` fails to compile against an
+/// `Option<u8>`.
 ///
 /// Bounds are inclusive and either may be left out, not both. A bound is any expression,
 /// evaluated once per check and written into the violation's description through `Display`.

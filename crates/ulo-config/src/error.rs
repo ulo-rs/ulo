@@ -22,10 +22,10 @@ use crate::problems::{Problems, write_report};
 /// [`Redacted::downcast_ref::<ConfigError>()`](ulo::Redacted::downcast_ref).
 ///
 /// A failed source fails every section read from its configuration. In a wiring report the first
-/// section to register carries it, and its `Display` ends each of the source's problems with the
-/// sections blocked, ``(blocked: `database`, `http`)``; every other section's error holds one
-/// problem naming the failed source, then its own. [`problems`](Self::problems) answers the list
-/// without that suffix.
+/// section to register carries it, and its `Display` ends the first of each failed source's
+/// problems with the sections blocked, ``(blocked: `database`, `http`)``; every other section's
+/// error holds one problem naming the failed source, then its own. [`problems`](Self::problems)
+/// answers the list without that suffix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConfigError {
     pub(crate) header: String,

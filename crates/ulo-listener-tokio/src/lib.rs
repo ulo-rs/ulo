@@ -23,9 +23,10 @@
 //! ```
 //!
 //! It adopts the sockets `ulo-net` bound or inherited, so endpoints, port 0 and socket activation
-//! behave as on every other listener. Adopting needs a tokio runtime current, built with
-//! `enable_io`: an app whose runtime is `ulo_runtime_tokio::Tokio` binds its servers inside one,
-//! and any other app's `bind` is refused naming the listener.
+//! behave as on every other listener. Adopting needs a tokio runtime current on the thread that
+//! awaits the app's `listen`, built with `enable_io`: an app on `ulo_runtime_tokio::Tokio` whose
+//! `listen` is awaited inside that runtime has one. Without one, `listen` fails with an error
+//! naming the endpoint.
 //!
 //! # Supported
 //!
@@ -39,7 +40,7 @@
 //! - A `listen` awaited on a thread with no tokio runtime current, which is where an app on another
 //!   runtime binds: the bind fails, since tokio's sockets register with the current runtime's
 //!   reactor. A smol app uses `ulo-listener-smol`.
-//! - A tokio runtime built without `enable_io`: the app's `listen` fails naming the listener.
+//! - A tokio runtime built without `enable_io`: the app's `listen` fails naming the endpoint.
 //! - Unix domain sockets.
 
 #![warn(missing_docs)]
@@ -65,8 +66,7 @@ use ulo_net::rustls::ServerConfig;
 /// socket is closed in both cases, an inherited one returned to the activation table. tokio
 /// refuses the second case by panicking, and the listener catches the panic: the panic hook still
 /// runs, the default one writing tokio's message to stderr, and a build with `panic = "abort"`
-/// aborts there. The TLS handshake runs on the
-/// connection's task, not in [`Listener::accept`].
+/// aborts there. The TLS handshake runs on the connection's task, not in [`Listener::accept`].
 pub struct TokioListener {
     tcp: TcpListener,
     tls: Option<TlsAcceptor>,

@@ -86,8 +86,8 @@ impl Failures {
     }
 
     /// A failure a link answered from its `prepare`, `link` being its `Link::NAME`. The report
-    /// writes it as the text behind "link `nats`: " and every entry it lists without a subject of its own
-    /// takes the name as its subject.
+    /// writes it as the text behind "link `nats`: " and every entry it lists without a subject of
+    /// its own takes the name as its subject.
     pub fn push_link_error(&mut self, link: &str, error: BoxError) {
         self.0.push(Failure::from_error(error).in_link(link));
     }

@@ -2,10 +2,10 @@
 //! type has a method of the same name as one the generated code calls by method syntax. Two sets
 //! of such traits, one whose methods take `&self` and one whose methods take `self`, each over
 //! the same application: `#[injectable]` on a struct and on a constructor with parameters, hooks
-//! probed by `#[injectable]`, a `#[module]` with every kind of providers entry and four
-//! controllers, `#[handlers]` with impl- and method-level enhancers and metadata on an HTTP, a
-//! WebSocket, an RPC and a gRPC `#[controller]`, a gateway with connect guards and connection
-//! hooks, and `#[derive(Validate)]`.
+//! probed by `#[injectable]`, a `#[module]` with type, value, closure, keyed-closure, `into` and
+//! qualified providers entries and four controllers, `#[handlers]` on an HTTP, a WebSocket, an RPC
+//! and a gRPC `#[controller]`, with impl- and method-level enhancers and metadata on the HTTP one,
+//! a gateway with connect guards and connection hooks, and `#[derive(Validate)]`.
 //!
 //! The probes the generated code ranks by autoref are trait methods, which the user's blanket
 //! trait meets at the same autoref step: ambiguous (E0034) where the probe's arm applies, and the

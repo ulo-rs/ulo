@@ -54,8 +54,8 @@ struct ByFields {
     count: u32,
 }
 
-/// Field `1` is compiled out, so `Present` is field `1` and the default field `2` of what rustc
-/// sees.
+/// Fields `0` and `2` as written are compiled out, so rustc sees `Present` as field `0`, the
+/// default as field `1` and `On` as field `2`.
 #[injectable]
 struct ByPosition(
     #[cfg(any())] Dep<Absent>,

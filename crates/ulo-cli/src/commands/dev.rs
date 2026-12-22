@@ -2,7 +2,9 @@
 //!
 //! Each change rebuilds with `cargo build` while the running application keeps serving; only a
 //! build that succeeds stops it, with SIGTERM and a grace period, and starts the new binary. A
-//! failed build leaves the running application in place.
+//! failed build leaves the running application in place. A change counts when it is to a `.rs`,
+//! `.toml` or `.proto` file outside `target/`, `.git/` and what the project's ignore files name,
+//! with the watcher's events throttled at 250 ms.
 //!
 //! With `--listen ADDR` the command binds the address itself and passes the socket to each child
 //! as descriptor 3 through the socket-activation protocol: `LISTEN_FDS=1`, `LISTEN_FDNAMES` naming
@@ -198,9 +200,11 @@ enum Trigger {
     Quit,
 }
 
-/// Runs `ulo dev` from the current directory until Ctrl-C or SIGTERM, then stops the application.
-/// Fails when the directory holds no `Cargo.toml`, when `--listen` names no TCP socket address or
-/// cannot be bound, or when the watcher cannot start.
+/// Runs `ulo dev` from the current directory until SIGINT (Ctrl-C) or SIGTERM, then stops the
+/// application with SIGTERM, and SIGKILL once it has ignored that for [`STOP_GRACE`]. SIGHUP does
+/// not end the command, so it survives a closed terminal. Fails when the directory holds no
+/// `Cargo.toml`, when `--listen` names no TCP socket address or cannot be bound, or when the
+/// watcher cannot start.
 pub async fn execute(args: DevArgs) -> Result<()> {
     let root = std::env::current_dir().context("cannot read the current directory")?;
     if !root.join("Cargo.toml").exists() {

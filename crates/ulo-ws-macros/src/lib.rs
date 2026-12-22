@@ -98,8 +98,12 @@ pub fn gateway(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Declares a message handler: the method runs once per message whose event field is `event`.
 ///
-/// Written on a method of a `#[handlers]` impl that carries `#[gateway(..)]`, with the event as
-/// its one argument, a non-empty string literal. Each message runs in its own execution.
+/// Written on a method of a `#[handlers]` impl whose type is a gateway, one carrying
+/// `#[gateway(..)]` or implementing `ulo_ws::GatewayConfig` by hand with a `mount_gateway` that
+/// mounts through `ulo_ws::GatewayHooks`. The attribute's one argument is the event, a non-empty
+/// string literal. Each message runs in its own execution. A gateway implementing
+/// `ulo_ws::Gateway` by hand reads every message raw, and a `#[message]` handler on it is refused
+/// when the server prepares.
 ///
 /// The method may be `async` or not, and takes `&self` and any parameters `#[handlers]` accepts
 /// on the WebSocket transport: `Payload<T>` (the envelope's `data`, deserialized by the gateway's

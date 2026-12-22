@@ -39,9 +39,10 @@
 //! and an `https` endpoint reached through a proxy is tunnelled with `CONNECT`.
 //!
 //! The options' `endpoint` is the receiver's base URL, as `OTEL_EXPORTER_OTLP_ENDPOINT` is, and
-//! `/v1/traces` is appended to it. With no endpoint the exporter reads the standard `OTEL_*`
-//! variables itself and otherwise sends to `http://localhost:4318/v1/traces`. A request that has
-//! not finished in ten seconds fails.
+//! `/v1/traces` is appended to it, so an endpoint that already ends in `/v1/traces` is sent to
+//! `/v1/traces/v1/traces`. With no endpoint the exporter reads the standard `OTEL_*` variables
+//! itself and otherwise sends to `http://localhost:4318/v1/traces`. A request that has not
+//! finished in ten seconds fails.
 //!
 //! # The process environment
 //!
@@ -52,9 +53,8 @@
 //! per-signal `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` included), the request timeout, the protocol
 //! and the headers. A header the options name replaces one of the same name from
 //! `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, because each client, the
-//! `ureq` one and reqwest's, applies the options' headers
-//! after the exporter has set the environment's, and the environment's other headers are still
-//! sent.
+//! `ureq` one and reqwest's, applies the options' headers after the exporter has set the
+//! environment's, and the environment's other headers are still sent.
 //!
 //! The OpenTelemetry specification sets no order between these variables and a setting given in
 //! code. `opentelemetry-otlp` lets code win for the endpoint, the timeout and the protocol, and
@@ -62,8 +62,8 @@
 //! setting given explicitly in code wins over the environment, so the same options mean the same
 //! thing wherever the process runs.
 //!
-//! The batch processor's `OTEL_BSP_*` and the
-//! `OTEL_SPAN_*_LIMIT` names are read by the SDK; the options carry no value for them.
+//! The batch processor's `OTEL_BSP_*` and the `OTEL_SPAN_*_LIMIT` names are read by the SDK; the
+//! options carry no value for them.
 //!
 //! One read is not an OpenTelemetry variable: the client takes its proxy from the environment
 //! (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), as ureq's and reqwest's defaults do, and

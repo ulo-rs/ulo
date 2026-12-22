@@ -247,9 +247,10 @@ type HandleMarker<T, K, C> = PhantomData<fn() -> (PhantomData<T>, K, C)>;
 ///   hooks on a singleton or `Auto` binding only ([`HookHost`]).
 ///
 /// A bound written twice on one item fails to compile at the second call, and a readiness check
-/// or hook on an execution-scoped or transient binding at its own call. Everything else is checked at `wire()`: a `.timeout(..)` with no
-/// [`Timer`](crate::Timer) configured, a zero duration, and a second `.ready(..)` on one binding
-/// each produce a [`WiringError`](crate::WiringError) naming the call.
+/// or hook on an execution-scoped or transient binding fails at its own call. Everything else is
+/// checked at `wire()`: a `.timeout(..)` with no [`Timer`](crate::Timer) configured, a zero
+/// duration, and a second `.ready(..)` on one binding each produce a
+/// [`WiringError`](crate::WiringError) naming the call.
 ///
 /// ```
 /// use std::time::Duration;
@@ -368,11 +369,13 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
     /// data is refused at `wire()` as
     /// [`WiringError::ClosureNeedsExecution`](crate::WiringError::ClosureNeedsExecution).
     ///
-    /// One attempt by default, with no wait. [`retries`](Self::retries) adds attempts after the
+    /// One attempt by default, with no wait. A panic, or an error that is or wraps a
+    /// [`Permanent`](crate::Permanent), ends the check whatever attempts are left.
+    /// [`retries`](Self::retries) adds attempts after the
     /// first, [`backoff`](Self::backoff) waits between them, [`timeout`](Self::timeout) bounds the
     /// whole check and [`attempt_timeout`](Self::attempt_timeout) one attempt. A check that writes
-    /// no bound takes the builder's `construct_timeout` as its attempt bound when the app has a
-    /// [`Timer`](crate::Timer), and runs unbounded without one. Writing either bound, or
+    /// no bound takes the builder's `construct_timeout`, thirty seconds unset, as its attempt bound
+    /// when the app has a [`Timer`](crate::Timer), and runs unbounded without one. Writing either bound, or
     /// `.unbounded()`, drops that default.
     ///
     /// One check per binding: a second `.ready(..)` replaces the first and `wire()` refuses the
@@ -410,7 +413,7 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
     /// parameter, or a timeout fails `connect` as
     /// [`ConnectError::Hook`](crate::ConnectError::Hook).
     ///
-    /// The hook is bounded by the builder's `hook_timeout` when the app has a
+    /// The hook is bounded by the builder's `hook_timeout`, ten seconds unset, when the app has a
     /// [`Timer`](crate::Timer), or by its own [`timeout`](Self::timeout) written next. It runs
     /// outside any execution; one reading execution data is refused at `wire()`.
     #[track_caller]
@@ -450,8 +453,8 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
     /// shutdown after in-flight executions have drained, in the reverse of the order the
     /// singletons were built, and on a `connect` that fails once the binding has initialized.
     ///
-    /// Bounded as [`on_init`](Self::on_init) is. A failed read of a parameter or a timeout is
-    /// recorded in the shutdown's outcome, and the remaining hooks still run.
+    /// Bounded as [`on_init`](Self::on_init) is. A failed read of a parameter, a panic or a timeout
+    /// is recorded in the shutdown's outcome, and the remaining hooks still run.
     #[track_caller]
     pub fn on_destroy<Args, F>(self, hook: F) -> Handle<'m, T, HookItem<Open>, C>
     where
@@ -466,9 +469,11 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
     /// Adds a hook run at the start of shutdown, while the app still serves and before the
     /// transports stop accepting. The closure takes the shutdown's [`Signal`](crate::Signal) first,
     /// then injection points, and returns a future of `()`:
-    /// `|signal: Signal, pool: Dep<PgPool>| async move { .. }`.
+    /// `|signal: Signal, pool: Dep<PgPool>| async move { .. }`. These hooks run in the reverse of
+    /// the order the singletons were built.
     ///
-    /// Bounded as [`on_init`](Self::on_init) is.
+    /// Bounded as [`on_init`](Self::on_init) is, a failure recorded as
+    /// [`on_destroy`](Self::on_destroy)'s is.
     #[track_caller]
     pub fn before_shutdown<Args, F>(self, hook: F) -> Handle<'m, T, HookItem<Open>, C>
     where
@@ -485,7 +490,8 @@ impl<'m, T: ?Sized, K, C: HookHost> Handle<'m, T, K, C> {
     /// [`Signal`](crate::Signal) first, then injection points, as
     /// [`before_shutdown`](Self::before_shutdown)'s does.
     ///
-    /// Bounded as [`on_init`](Self::on_init) is.
+    /// Bounded as [`on_init`](Self::on_init) is, a failure recorded as
+    /// [`on_destroy`](Self::on_destroy)'s is.
     #[track_caller]
     pub fn on_shutdown<Args, F>(self, hook: F) -> Handle<'m, T, HookItem<Open>, C>
     where
@@ -505,7 +511,7 @@ impl<'m, T: ?Sized, K: Timeout<C>, C> Handle<'m, T, K, C> {
     /// The bound needs a [`Timer`](crate::Timer): on an app with none, `wire()` refuses it as
     /// [`WiringError::BoundWithoutTimer`](crate::WiringError::BoundWithoutTimer) naming this call.
     /// A zero duration is refused as [`WiringError::ZeroBound`](crate::WiringError::ZeroBound);
-    /// write [`unbounded`](Self::unbounded) for no bound. A construction that overruns fails with
+    /// write [`unbounded`](Self::unbounded) for no bound. An item that overruns is reported with
     /// `FailureReason::TimedOut`.
     #[track_caller]
     pub fn timeout(self, d: Duration) -> Handle<'m, T, K::Next, K::Construction> {
@@ -517,8 +523,8 @@ impl<'m, T: ?Sized, K: Timeout<C>, C> Handle<'m, T, K, C> {
 impl<'m, T: ?Sized, K: Unbounded<C>, C> Handle<'m, T, K, C> {
     /// Removes the bound on the item written last, including the builder's default, and needs no
     /// [`Timer`](crate::Timer). A shutdown-side hook left unbounded is still cut off by the
-    /// builder's `shutdown_timeout` when one is set. On a readiness check it exists only while neither bound is written,
-    /// and it removes both.
+    /// builder's `shutdown_timeout` when one is set. On a readiness check it exists only while
+    /// neither bound is written, and it removes both.
     #[track_caller]
     pub fn unbounded(self) -> Handle<'m, T, K::Next, K::Construction> {
         <K as sealed::State>::write_unbounded(&mut *self.record, Location::caller());
@@ -543,7 +549,8 @@ impl<'m, T: ?Sized, K: AttemptTimeout, C> Handle<'m, T, K, C> {
 
 impl<'m, T: ?Sized, W, A, C> Handle<'m, T, ReadyItem<W, A>, C> {
     /// The number of attempts after the first: `.retries(5)` allows six. Zero unless written; the
-    /// last call wins.
+    /// last call wins. An attempt is retried after an `Err` or its own timeout, and not after a
+    /// panic or a [`Permanent`](crate::Permanent) error.
     pub fn retries(self, n: u32) -> Self {
         if let Some(ready) = self.record.ready.as_mut() {
             ready.retries = n;

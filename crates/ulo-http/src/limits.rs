@@ -43,9 +43,9 @@ impl TransportMetadata for MaxBody {
 /// buffered and written whole, with its exact length. A body whose end is reached on the first
 /// poll, a `Full` among them, is written whatever its size; one the server waits on is buffered up
 /// to 1 MiB. The first poll reads at most 32 frames, so a body of 33 or more frames over 1 MiB is
-/// one the server waits on and answers 504 even when every frame is ready. Unclaimed, not answered within the grace, or answered with a body still open when the
-/// grace runs out, an `Sse` among them, or a waited-on body yielding more than 1 MiB before it
-/// ends, it renders 504.
+/// one the server waits on and answers 504 even when every frame is ready. Unclaimed, not
+/// answered within the grace, or answered with a body still open when the grace runs out, an `Sse`
+/// among them, or a waited-on body yielding more than 1 MiB before it ends, it renders 504.
 ///
 /// The most specific declaration wins, as for all metadata, so under a `#[handlers]` impl that
 /// declares a timeout, a handler's own declaration decides:

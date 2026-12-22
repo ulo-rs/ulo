@@ -315,8 +315,8 @@ impl<S: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin> Raw<S> {
         self.stream.flush().await
     }
 
-    /// Reads until `needle` has arrived, answering everything read; `None` at the end of the
-    /// stream. Fails the scenario, naming `what`, when [`PATIENCE`] passes first.
+    /// Reads until `needle` has arrived, answering everything read; `None` when the stream ends or
+    /// a read fails first. Fails the scenario, naming `what`, when [`PATIENCE`] passes first.
     pub(crate) async fn read_until(&mut self, needle: &[u8], what: &str) -> Option<Vec<u8>> {
         let mut seen = Vec::new();
         let mut buffer = [0u8; 1024];

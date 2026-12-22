@@ -7,9 +7,9 @@
 //! broker: a server's link subscribes its patterns there, and a client's `send` routes each
 //! request at the call to one subscribed server, round-robin, or fails with `NoDestination` when
 //! none is. An event goes to one of the servers subscribed for one instance, round-robin, and to
-//! every server subscribed for every instance (`Instances::Every`). Every frame one side sends goes through one bounded `ordered` queue towards the other
-//! side, so frames arrive in the order their sends were called, and a full queue holds the sender
-//! back.
+//! every server subscribed for every instance (`Instances::Every`). Every frame one side sends goes
+//! through one bounded `ordered` queue towards the other side, so frames arrive in the order
+//! their sends were called, and a full queue holds the sender back.
 
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};

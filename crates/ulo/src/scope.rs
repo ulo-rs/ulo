@@ -30,7 +30,7 @@ pub struct Singleton;
 /// Built once per execution and shared inside it.
 ///
 /// A build that fails is kept for the execution as an instance is: every later reader in that
-/// execution receives the same error without a build, the next execution builds again. That holds
+/// execution receives the same error without a build, and the next execution builds again. That holds
 /// for state written later in the execution too: a binding whose construction reads an
 /// [`Ext`](crate::Ext) before a middleware has inserted it fails for the rest of that execution,
 /// so such a binding is read where the state is already written, or reads it at use through an
@@ -106,9 +106,9 @@ pub trait HookCapable: Scope {}
 impl HookCapable for Singleton {}
 impl HookCapable for Auto {}
 
-/// The scopes an enhancer declared by closure names when it overrides `Auto`: [`Singleton`],
-/// [`PerExecution`] and [`Transient`].
-/// [`EnhancerSpec::guard_with_in`](crate::EnhancerSpec::guard_with_in) and its siblings take one.
+/// The scopes a closure-built enhancer may name in place of `Auto`: [`Singleton`],
+/// [`PerExecution`] and [`Transient`]. [`EnhancerSpec::guard_with_in`](crate::EnhancerSpec::guard_with_in)
+/// and its siblings take one as a type parameter. Sealed through [`Scope`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an explicit scope",
     label = "name `Singleton`, `PerExecution` or `Transient` here",

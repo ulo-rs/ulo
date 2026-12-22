@@ -58,15 +58,16 @@ impl Problem {
     }
 }
 
-/// Every problem found, in the order found. The order is deterministic: the same failing input
-/// gives the same problems in the same order on every load. No particular order is promised, so a
-/// caller that needs one sorts.
+/// Every problem found, in the order found. The same failing input gives the same problems in the
+/// same order on every load, and nothing more is promised about the order: a caller that needs one
+/// sorts.
 ///
 /// A validation hook ([`ConfigModule::validate`](crate::ConfigModule::validate)), a store's
 /// `Store::validate` in `ulo-db` and a section read all report through it, so one `wire()` error
 /// lists them together. The `Display` is the header line `configuration is invalid (N problems)`
-/// and one problem per line, each with its path and origin. A problem under a path recorded as a
-/// secret's renders from path and kind alone.
+/// and one problem per line, each with its path and origin. A problem a section read finds under a
+/// secret's path renders from path and kind alone; a message a hook passes to [`at`](Self::at) is
+/// printed as written, so a hook leaves a secret's value out of it.
 ///
 /// ```
 /// use ulo_config::Problems;

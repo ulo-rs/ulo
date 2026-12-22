@@ -7,14 +7,22 @@
 //! its visibility and its exports. The replaced binding's readiness check and lifecycle hooks, a
 //! `.ready(..)`, an `.on_init(..)` or `.on_destroy(..)` and its type's own hooks, belong to the
 //! implementation it replaces and are dropped with it; the bindings that implementation read stay
-//! in the graph, built as before, since another binding may read them too. To leave out a
-//! module's bindings, checks and imports together, replace the module with
+//! in the graph, built as before, since another binding may read them too.
+//!
+//! Overriding a second key of a binding, the `dyn UserRepo` of `PgUserRepo as dyn UserRepo` or of
+//! `.also_as::<dyn UserRepo>(..)`, takes that key alone: readers of `dyn UserRepo` get the
+//! override, and `PgUserRepo` stays bound under its own type, built by `connect`, with its
+//! readiness check and hooks run. To keep `PgUserRepo` from being built, override it under its own
+//! type or replace its module.
+//!
+//! To leave out a module's bindings, checks and imports together, replace the module with
 //! [`TestApp::replace_module`].
 //!
 //! An override names no module unless it is scoped with `in_module*` or `everywhere`. Unscoped,
 //! it must match exactly one binding in the graph: one that matches none is a wiring error,
 //! which catches a stale mock after a refactor, and one that matches several is a wiring error
-//! listing every match. An override cannot change a key's kind; `override_many` replaces a whole collection.
+//! listing every match. An override cannot change a key's kind; `override_many` replaces a whole
+//! collection.
 //!
 //! An override targets `T @ ()`. A binding written `.qualified::<Q>()` is reached by the same
 //! method on the pending override, after every override kind and before any scope:
@@ -203,8 +211,13 @@ impl TestApp {
 
 impl<S> TestApp<S> {
     /// Replaces the recipe of the binding under `T` with a shared value, dropping the binding's
-    /// readiness check and hooks with it (see the [module docs](self)). Unscoped, it must match
-    /// exactly one binding when `wire()` runs.
+    /// readiness check and hooks with it. Unscoped, it must match exactly one binding when
+    /// `wire()` runs.
+    ///
+    /// Where `T` is a second key, the `dyn Repo` of `PgRepo as dyn Repo`, only that key is
+    /// replaced: `PgRepo` is still built and its check and hooks still run, unless it is overridden
+    /// under its own type or its module replaced.
+    ///
     /// `override_value::<dyn Timer>` is a wiring error: set it with [`timer`](Self::timer).
     /// `override_value::<dyn Runtime>` is one too: set it with [`runtime`](Self::runtime).
     #[track_caller]
@@ -358,9 +371,10 @@ impl<S> TestApp<S> {
     /// # Errors
     ///
     /// `StartupError::Wiring` with every error `AppBuilder::wire` reports, and every override
-    /// that matches no binding or, unscoped, several; every replacement whose original no module
-    /// imports, that replaces an original a second time, or that leaves out a key the original
-    /// exports.
+    /// that matches no binding or, unscoped, several, that names a collection as a single binding
+    /// or the reverse, or whose `in_module` type has several instances; every replacement whose
+    /// original no module imports, that replaces an original a second time, or that leaves out a
+    /// key the original exports.
     pub fn wire(self) -> Result<App<Wired>, StartupError> {
         self.builder.wire()
     }

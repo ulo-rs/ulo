@@ -142,6 +142,7 @@ impl ConfigBuilder {
     /// its problems once: the first section to register carries them, naming every section read
     /// from the configuration, and each other section names the failed source and reports its own
     /// problems.
+    ///
     /// Reads files and the process environment synchronously, so it runs in `main` and not inside a
     /// runtime worker.
     pub fn load(self) -> Config {

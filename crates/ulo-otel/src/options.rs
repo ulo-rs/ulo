@@ -24,8 +24,9 @@ pub struct OtelOptions {
     /// `service.name`; `OTEL_SERVICE_NAME`. Unset, the resource names `unknown_service` with the
     /// executable's name, as the semantic conventions specify.
     pub service_name: Option<String>,
-    /// The OTLP receiver's base URL, as `OTEL_EXPORTER_OTLP_ENDPOINT` gives it; the exporter
-    /// appends the signal's path.
+    /// The OTLP receiver's base URL, as `OTEL_EXPORTER_OTLP_ENDPOINT` gives it; `ulo-otel-otlp`'s
+    /// exporter appends the signal's path, `/v1/traces`, to it. A URL that already ends in that
+    /// path is not recognised and gets it twice.
     pub endpoint: Option<String>,
     /// Request headers as `key=value,key=value`, a secret since they carry credentials;
     /// `OTEL_EXPORTER_OTLP_HEADERS`. The whole text and each value are registered for redaction.
@@ -66,11 +67,12 @@ impl OtelOptions {
     /// problem.
     ///
     /// Read: `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`,
-    /// `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. A variable set to the empty string is
-    /// unset, and the sampler's name is matched without regard to case, as the specification of
-    /// the variables has it. Sampling is always parent-based, so `OTEL_TRACES_SAMPLER` accepts
-    /// `parentbased_always_on`, `parentbased_always_off` and `parentbased_traceidratio`, and any
-    /// other sampler is a problem rather than a silent change of meaning;
+    /// `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. A value is trimmed, and a variable set
+    /// to the empty string or to whitespace alone is unset. The sampler's name is matched without
+    /// regard to case, as the specification of the variables has it. Sampling is always
+    /// parent-based, so `OTEL_TRACES_SAMPLER` accepts `parentbased_always_on`,
+    /// `parentbased_always_off` and `parentbased_traceidratio`, and any other sampler is a problem,
+    /// since reading it as one of those would change what the variable means;
     /// `OTEL_TRACES_SAMPLER_ARG` is read only under `parentbased_traceidratio`, 1.0 when unset.
     /// The per-signal names, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` among them, are not read: that
     /// one is a full URL where `endpoint` is a base.

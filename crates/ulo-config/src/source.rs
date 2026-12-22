@@ -255,9 +255,9 @@ pub struct File {
 }
 
 impl File {
-    /// TOML 1.0, read with the `toml` crate's spans. A date or time is read as the text TOML wrote
-    /// it, which a `String` field and `chrono` and `time` types parse alike. An integer outside
-    /// the `i128` range is a problem.
+    /// TOML 1.0, read with the `toml` crate's spans. A date or time is read as text in RFC 3339's
+    /// form, whatever spelling the file used: `1979-05-27 07:32:00Z` is `1979-05-27T07:32:00Z`. A
+    /// `String` field takes that text. An integer outside the `i128` range is a problem.
     pub fn toml(path: impl Into<PathBuf>) -> Self {
         File { path: path.into(), kind: Kind::Toml, optional: false }
     }
@@ -272,7 +272,13 @@ impl File {
     /// YAML 1.2 by the core schema, behind the `yaml` feature. Anchors and aliases are bounded at
     /// 100,000 expanded nodes and a merge key (`<<`) is a problem naming its line. The top level
     /// must be a mapping, a file of more than one document is refused, and an empty file supplies
-    /// nothing. A tag is ignored and the node read as if untagged; a key must be a scalar.
+    /// nothing. A key must be a string, an integer, a float or a boolean: a null key (`~`), a
+    /// sequence or mapping used as a key, and a key written twice in one mapping are problems
+    /// naming their line. An integer outside the `i64` range reads as a float.
+    ///
+    /// A core-schema tag resolves a plain scalar: `!!str 123` is the string `123`, and `!!int foo`
+    /// is a problem. A quoted scalar stays a string under any tag, and an application's own tag,
+    /// `!mine`, is ignored.
     #[cfg(feature = "yaml")]
     pub fn yaml(path: impl Into<PathBuf>) -> Self {
         File { path: path.into(), kind: Kind::Yaml, optional: false }
@@ -320,8 +326,8 @@ impl Source for File {
 /// layer and never into the process environment.
 ///
 /// Its keys map to paths as [`Env`]'s do, through [`prefix`](Self::prefix) and
-/// [`separator`](Self::separator), and its values are text that a typed read parses as the number
-/// or boolean the field asks for. Each value's origin is the file and its line.
+/// [`separator`](Self::separator), the later line overriding when two keys map to one path, and its
+/// values are text read as [`Env`]'s are. Each value's origin is the file and its line.
 #[derive(Clone, Debug)]
 pub struct DotEnv {
     path: PathBuf,
@@ -385,8 +391,19 @@ impl Source for DotEnv {
 ///
 /// A name loses its [`prefix`](Self::prefix), is split at the [`separator`](Self::separator) and is
 /// lowercased into a path: `APP_HTTP__PORT` under the prefix `APP_` is `http.port`. Empty
-/// segments are dropped, so `APP___X` is `x`. A value is text, which a typed read parses as the
-/// number or boolean the field asks for. A variable whose name or value is not UTF-8 is left out.
+/// segments are dropped, so `APP___X` is `x`. A variable whose name or value is not UTF-8 is left
+/// out. A field whose serde name holds an uppercase letter, as under `rename_all = "camelCase"`,
+/// cannot be reached, and when two names map to one path the later in byte order is used.
+///
+/// A value is text, which a typed read parses as the number or boolean the field asks for:
+///
+/// - A boolean is exactly `true` or `false`, and no value is trimmed.
+/// - A variable set to nothing is the empty string and not an absent value, so an `Option<u16>`
+///   fails on it.
+/// - A list has no spelling: `a,b` into a `Vec` is a problem.
+/// - Behind `#[serde(flatten)]`, `#[serde(untagged)]` or an internally tagged enum serde buffers the
+///   value before the field's type is known, so the text stays a string and a number or boolean
+///   field refuses it.
 ///
 /// [`Env::process`] without a prefix reads every variable, `PATH` and `HOME` included, and each one
 /// no section reads is warned about by [`ConfigModule`](crate::ConfigModule) at `connect`. A
@@ -491,7 +508,9 @@ impl Source for Env {
 /// A value of a type a [`Values`] entry accepts, converted from `bool`, every integer type up to
 /// 64 bits, `isize`, `usize`, `f32`, `f64`, `&str` and `String` through `From`.
 ///
-/// `i128` and `u128` have no conversion; write the number as text. `Debug` prints the variant alone.
+/// `i128` and `u128` have no conversion: pass [`Scalar::Integer`], which holds any `i128`. A number
+/// written as text is [`Scalar::String`], which an integer field refuses. `Debug` prints the variant
+/// alone.
 #[derive(Clone, PartialEq)]
 pub enum Scalar {
     /// A boolean.

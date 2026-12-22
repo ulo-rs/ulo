@@ -96,8 +96,15 @@ impl fmt::Display for HostPort {
 /// use std::net::SocketAddr;
 /// use ulo_net::{HostPort, Lookup};
 ///
+/// # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 /// let lookup = Lookup::from_fn(|host: &HostPort| Ok(vec![SocketAddr::from(([10, 0, 0, 7], host.port()))]));
-/// # let _ = lookup;
+///
+/// // The runtime is the app's; its blocking pool runs the lookup.
+/// let runtime = ulo_runtime_tokio::Tokio::current();
+/// let addrs = lookup.resolve(&HostPort::parse("billing:7000")?, &runtime).await?;
+/// assert_eq!(addrs, [SocketAddr::from(([10, 0, 0, 7], 7000))]);
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Clone)]
 pub struct Lookup(Option<Arc<LookupFn>>);

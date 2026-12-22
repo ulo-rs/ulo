@@ -486,7 +486,9 @@ impl RabbitMq {
         panics
     }
 
-    /// `Codec::Cbor` carries raw bytes and reports `binary: true`; JSON unset.
+    /// The codec every frame is written in, JSON unless set. [`Codec::Cbor`] carries raw `Bytes`
+    /// payloads, which a JSON link refuses. A server and the clients that call it use the same
+    /// codec.
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec = codec;
         self
@@ -934,10 +936,9 @@ fn address(uri: &AMQPUri) -> String {
 
 /// Declares each pattern's queue and consumes it under the prefetch, one window for every pattern
 /// under RabbitMQ's reading of `global = true`, then this instance's own queue on the control
-/// exchange, on a channel of its own: lapin's topology replay after a reconnect cannot redeclare a
-/// server-named queue, and a failed replay closes its channel. The control consumer acknowledges
-/// nothing and is outside the window, so a request's items and `cancel` reach the server while the
-/// window is full.
+/// exchange, on a channel of its own, named by the link so lapin's topology replay declares it again
+/// after a reconnect. The control consumer acknowledges nothing and is outside the window, so a
+/// request's items and `cancel` reach the server while the window is full.
 ///
 /// A pattern reaching one instance is the queue named after it, which the instances share and the
 /// broker hands each message to one consumer of, bound to the pattern's fanout exchange for its
@@ -1585,11 +1586,11 @@ impl ClientSide {
     ///
     /// The declaration runs on a channel of its own, closed after it: a broker refusing it closes
     /// the channel it arrived on, and on the publishing channel that would fail every call in
-    /// flight on the client. An exchange the broker holds non-durable, which a server of an earlier
-    /// version declared and a rolling upgrade leaves in place, is refused with `PRECONDITION_FAILED`
-    /// naming `durable`; it exists and routes as it stands, so events are published to it, and the
-    /// first is logged at `warn` naming it. A server's `listen` refuses that exchange until it is
-    /// deleted. Any other refusal fails the event.
+    /// flight on the client. An exchange the broker holds non-durable, declared by something other
+    /// than this link, is refused with `PRECONDITION_FAILED` naming `durable`; it exists and routes
+    /// as it stands, so events are published to it, and the first is logged at `warn` naming it. A
+    /// server's `listen` refuses that exchange until it is deleted. Any other refusal fails the
+    /// event.
     async fn declare_events(&self, exchange: &ShortString) -> Result<(), BoxError> {
         if lock(&self.exchanges).contains(exchange.as_str()) {
             return Ok(());

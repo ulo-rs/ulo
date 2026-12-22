@@ -53,7 +53,7 @@ impl<T> WithHeaders<T> {
     }
 }
 
-/// As built.
+/// The response as built, status, headers and body untouched.
 impl IntoReply<Http> for Response {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         let _ = cx;
@@ -69,13 +69,14 @@ impl IntoReply<Http> for HttpBody {
     }
 }
 
-/// 204.
+/// 204 with no body, the same reply as [`NoContent`].
 impl IntoReply<Http> for () {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         NoContent.into_reply(cx)
     }
 }
 
+/// 204 with no body.
 impl IntoReply<Http> for NoContent {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         let _ = cx;
@@ -101,6 +102,7 @@ impl IntoReply<Http> for String {
     }
 }
 
+/// 200, `text/plain; charset=utf-8`, as `String`.
 impl IntoReply<Http> for &'static str {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         self.to_owned().into_reply(cx)
@@ -129,6 +131,8 @@ impl<T: IntoReply<Http>> IntoReply<Http> for (StatusCode, T) {
     }
 }
 
+/// `T`'s reply with each header appended beside any of that name it already carries. A name or
+/// value that does not parse fails the reply as `IntoReplyError` before anything is written.
 impl<T: IntoReply<Http>> IntoReply<Http> for WithHeaders<T> {
     fn into_reply(self, cx: &HttpCx) -> Result<Response, IntoReplyError> {
         let mut response = self.reply.into_reply(cx)?;

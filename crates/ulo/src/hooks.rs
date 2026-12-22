@@ -96,6 +96,26 @@ pub trait OnModuleInit: Construct<Scope: HookCapable> {
 /// [`AppBuilder::hook_timeout`](crate::AppBuilder::hook_timeout), 10 s unset, on an app with a
 /// `Timer`. A panic in the hook is caught at its poll boundary. Expiry drops the hook's future at
 /// its current await; whatever it spawned keeps running.
+///
+/// ```
+/// use ulo::{BoxError, OnApplicationBootstrap, injectable};
+///
+/// pub struct Poller;
+///
+/// #[injectable]
+/// impl Poller {
+///     fn new() -> Self {
+///         Poller
+///     }
+/// }
+///
+/// impl OnApplicationBootstrap for Poller {
+///     async fn on_application_bootstrap(&self) -> Result<(), BoxError> {
+///         // The whole graph is initialized here; start the background loop.
+///         Ok(())
+///     }
+/// }
+/// ```
 pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
     /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
@@ -114,8 +134,9 @@ pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
 /// had initialized, after closing the servers already bound; what it records there is in
 /// `StartupError::Bind`'s `teardown` or in `ConfigureErrors::teardown`.
 ///
-/// From the first destroy hook on, a singleton lookup through [`App::get`](crate::App) or an
-/// [`AppHandle`](crate::AppHandle) answers `LookupError::Closed`; the singletons this type
+/// From the shutdown's first destroy hook on, and a failed `listen()`'s, a singleton lookup through
+/// an [`AppHandle`](crate::AppHandle) or a [`ModuleRef`](crate::ModuleRef) answers
+/// `LookupError::Closed`; the singletons this type
 /// injected stay usable, since every destroy hook of a dependent runs before its dependency's.
 /// Returns nothing: a panic or an overrun is recorded in the shutdown's outcome as
 /// `ShutdownFailure::Hook`, and the sequence goes on.
@@ -136,6 +157,25 @@ pub trait OnApplicationBootstrap: Construct<Scope: HookCapable> {
 /// started when it expires is skipped.
 /// A shutdown whose `close` or `serve` future is dropped while the hook runs cuts it there, and
 /// the `close` or `serve` that resumes the shutdown runs it again from its start.
+///
+/// ```
+/// use ulo::{OnModuleDestroy, injectable};
+///
+/// pub struct Outbox;
+///
+/// #[injectable]
+/// impl Outbox {
+///     fn new() -> Self {
+///         Outbox
+///     }
+/// }
+///
+/// impl OnModuleDestroy for Outbox {
+///     async fn on_module_destroy(&self) {
+///         // Flush what is buffered; the drain has ended, so no new call adds to it.
+///     }
+/// }
+/// ```
 pub trait OnModuleDestroy: Construct<Scope: HookCapable> {
     /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;
@@ -166,6 +206,25 @@ pub trait OnModuleDestroy: Construct<Scope: HookCapable> {
 /// started when it expires is skipped.
 /// A shutdown whose `close` or `serve` future is dropped while the hook runs cuts it there, and
 /// the `close` or `serve` that resumes the shutdown runs it again from its start.
+///
+/// ```
+/// use ulo::{BeforeApplicationShutdown, Signal, injectable};
+///
+/// pub struct Readiness;
+///
+/// #[injectable]
+/// impl Readiness {
+///     fn new() -> Self {
+///         Readiness
+///     }
+/// }
+///
+/// impl BeforeApplicationShutdown for Readiness {
+///     async fn before_application_shutdown(&self, _signal: &Signal) {
+///         // Report unhealthy so a load balancer stops routing here before the drain.
+///     }
+/// }
+/// ```
 pub trait BeforeApplicationShutdown: Construct<Scope: HookCapable> {
     /// The hook's bound; see [`Bound`].
     const TIMEOUT: Bound = Bound::Default;

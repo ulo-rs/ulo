@@ -164,7 +164,7 @@ struct Ctx {
     /// Sections set aside by earlier passes after a leaf type's own error ended them, and
     /// top-level keys the type refused as keys (`deny_unknown_fields`).
     skipped: BTreeSet<String>,
-    /// The section whose read just failed outside a patch, and where its problems begin.
+    /// The section whose read failed outside a patch, and where its problems begin.
     failed: RefCell<Option<(String, usize)>>,
 }
 
@@ -202,7 +202,7 @@ impl Ctx {
 enum Target<'a> {
     Node(&'a Node),
     /// No value at this path. `reported` is true when a problem for the absence, or for something
-    /// above it, is already recorded, so the placeholder answers silently.
+    /// above it, is already recorded, so the placeholder answers without recording again.
     Absent { reported: bool, origin: Option<&'a Origin> },
 }
 

@@ -17,7 +17,7 @@ use ulo_http::HttpBody;
 use crate::upgrade::Handoff;
 
 /// rocket's request head as the app's. rocket exposes no protocol version, so the head says
-/// HTTP/1.1, which is what rocket serves without TLS.
+/// HTTP/1.1 for every request, one that arrived over HTTP/1.0 or HTTP/2 included.
 pub(crate) fn head(request: &rocket::Request<'_>) -> Result<http::request::Parts, http::Error> {
     let mut builder = http::Request::builder()
         .method(request.method().as_str())

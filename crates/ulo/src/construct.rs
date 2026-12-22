@@ -87,7 +87,8 @@ pub trait Construct: Sized + Send + Sync + 'static {
     type Scope: Scope;
 
     /// How long `construct` may take. `Default`, the default, takes the builder's
-    /// `construct_timeout` when the app has a [`Timer`](crate::Timer) and no bound otherwise.
+    /// `construct_timeout`, thirty seconds unset, when the app has a [`Timer`](crate::Timer) and no
+    /// bound otherwise.
     /// `#[injectable(timeout = ..)]` writes `After`, which needs a `Timer`.
     ///
     /// It bounds `construct` wherever the instance is built: during `connect` for a singleton,
@@ -130,8 +131,10 @@ pub(crate) fn marked_controller<T: Construct>() -> bool {
 
 /// Why a [`Construct::construct`] did not return its instance.
 ///
-/// A `Dependency` error passes through unchanged and names the deeper key; only `Failed` becomes
-/// `Construct { reason: Errored(..) }`, redacted when the core stores it. Panics and timeouts
+/// `Failed` becomes `Construct { reason: Errored(..) }`, redacted when the core stores it. A
+/// `Dependency` error passes through unchanged and names the deeper key, with one exception: a
+/// singleton whose read failed for another reason than a deeper construction fails `connect` under
+/// its own key, `Errored` holding the `LookupError`. Panics and timeouts
 /// are not variants: the core observes them from outside the constructor and records them as
 /// `FailureReason::{Panicked, TimedOut}`.
 ///

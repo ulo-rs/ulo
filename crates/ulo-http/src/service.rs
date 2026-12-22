@@ -37,8 +37,7 @@ use crate::transport::{ClientAddr, Http, ReceivedUri, RequestHead};
 use crate::upgrade::{ServingConfig, UpgradeHandler};
 
 /// What a backend calls per request: load shedding, the pre-dispatch stage, routing, `dispatch`,
-/// rendering. `Clone`, an `Arc` inside, so each connection task holds its
-/// own.
+/// rendering. `Clone`, an `Arc` inside, so each connection task holds its own.
 ///
 /// Per request, in order:
 /// 1. Over the server's in-flight bound: 503 with `Retry-After`.
@@ -58,27 +57,30 @@ use crate::upgrade::{ServingConfig, UpgradeHandler};
 ///    the server's when that is larger, and a read past it ends with `ExtractError::TooLarge`.
 /// 5. A path holding a `.` or `..` segment, each dot raw, `%2E` or `%2e`, or a `\`, raw, `%5C` or
 ///    `%5c`, answers 400 as a problem document, offered to no error handler and seen by no
-///    pre-dispatch entry, with the headers each unscoped `Cors` entry adds to a response it passes
-///    and `Routing::Unrouted`. Under an embedding's `Miss::Forward`, such a path that no route or
-///    upgrade path matches, its segments compared as received, is answered as a forwardable miss
-///    instead, before any entry, so the host routes it as the client sent it. A path an unscoped
-///    entry rewrites to a refused one is answered 400 at routing, logged at `warn`. Otherwise the
-///    unscoped pre-dispatch entries, in order, inside `AppHandle::catch_panic`.
+///    pre-dispatch entry, with `Routing::Unrouted` and the headers each `Cors` given to
+///    `PreDispatch::apply_value` adds to a response it passes. Under an embedding's
+///    `Miss::Forward`, such a path that no route or upgrade path matches, its segments compared as
+///    received, is answered as a forwardable miss instead, before any entry, so the host routes it
+///    as the client sent it. A path an unscoped entry rewrites to a refused one is answered 400 at
+///    routing, logged at `warn`. Otherwise the unscoped pre-dispatch entries, in order, inside
+///    `AppHandle::catch_panic`.
 /// 6. `RequestHead` reseeded with the head routing reads, so a path an unscoped entry rewrote is
 ///    the one every later reader sees, and the body narrowed to the matched route's limit, the
 ///    server's for a miss or an upgrade path, the bytes already read counted against it. An
 ///    `Upgrade` request on an upgrade path, inside an embedding's prefix, goes to its
-///    `UpgradeHandler`, after the scoped entries whose scope matches its path. Otherwise routing: a miss runs the scoped entries
-///    whose scope matches its path, then is offered to the global error handlers through
-///    `ulo::recover(None, ..)` as a `CallError` whose source is [`NoRoute`],
-///    [`MethodNotAllowed`] or [`MethodNotImplemented`], rendered 404, 405 with `Allow`, or 501,
-///    when none claims it; `OPTIONS` with no handler answers 204 with `Allow`. A request outside an embedding's prefix runs no
-///    scoped entry.
+///    `UpgradeHandler`, after the scoped entries whose scope matches its path. Otherwise routing: a
+///    miss runs the scoped entries whose scope matches its path, then is offered to the global
+///    error handlers through `ulo::recover(None, ..)` as a `CallError` whose source is
+///    [`NoRoute`], [`MethodNotAllowed`] or [`MethodNotImplemented`], rendered 404, 405 with
+///    `Allow`, or 501, when none claims it; `OPTIONS` with no handler answers 204 with `Allow`. A
+///    request outside an embedding's prefix runs no scoped entry. Under an embedding's
+///    `Miss::Forward`, a miss the host can route again runs no scoped entry and reaches no error
+///    handler.
 /// 7. `Execution::route_to` the controller's module, the route's timeout armed on the app's
 ///    `Timer`, the scoped entries whose scope matches the path run. When the timeout passes
-///    before an answer, the pipeline is dropped, the execution cancelled with
-///    `CancelReason::Deadline`, and the error handlers, the
-///    matched handler's tiers then the global ones, receive `Timeout` under
+///    before an answer, the execution is cancelled with `CancelReason::Deadline`, then the pipeline
+///    is dropped, so a handler's future dropped at its current await reads the reason. The error
+///    handlers, the matched handler's tiers then the global ones, then receive `Timeout` under
 ///    `HttpConfig::timeout_grace`, which bounds their answer's body as well: unclaimed, not
 ///    answered within the grace, or answered with a body still open when it runs out or, one the
 ///    server waits on, past 1 MiB within it, it renders 504.
@@ -163,9 +165,9 @@ impl AppService {
         AppService { inner: Arc::new(inner) }
     }
 
-    /// The app's runtime, which a backend spawns its connections, and anything hyper or another
-    /// server library spawns per connection, on: the one every execution of this service runs
-    /// on.
+    /// The app's runtime: the one every execution of this service runs on, and the one a backend
+    /// spawns its connections on, with anything hyper or another server library spawns per
+    /// connection.
     pub fn runtime(&self) -> &Arc<dyn Runtime> {
         &self.inner.runtime
     }
@@ -334,7 +336,7 @@ impl ServiceInner {
     /// The answer to a path [`malformed`] refuses, before any entry runs; `None` for any other.
     /// Under `Miss::Forward` a path no route or upgrade path of the app matches, its segments
     /// compared as received, is the host's and is answered forwardable, untouched. Any other is
-    /// the app's and answers the 400 with the headers the unscoped `Cors` entries add.
+    /// the app's and answers the 400 with the headers the `Cors` values `apply_value` was given add.
     fn refused(&self, req: &Request, tracking: &Tracking) -> Option<Response> {
         let mut refused = malformed(req.path(), &self.config)?;
         if self.forward && !self.routes(req) {
@@ -800,9 +802,10 @@ fn carries_none(status: StatusCode) -> bool {
 /// answering it with anything but a 101, so on hyper and the hosts built on it the request arrives
 /// here with its `Transfer-Encoding` alone and is read by it. A handshake has no body, and a 101
 /// hands the connection over unread, so a handshake carrying `Transfer-Encoding` is refused
-/// whether or not it carried `Content-Length`, which hyper has dropped by then. HTTP/2 carries the authority in `:authority`, and an
-/// h2 server refuses `Transfer-Encoding` before the service sees the request. `ulo-ws-hyper`
-/// answers a handshake on its own port through it as well (`__private::ambiguous_head`).
+/// whether or not it carried `Content-Length`, which hyper has dropped by then. HTTP/2 carries the
+/// authority in `:authority`, and an h2 server refuses `Transfer-Encoding` before the service sees
+/// the request. `ulo-ws-hyper` answers a handshake on its own port through it as well
+/// (`__private::ambiguous_head`).
 pub(crate) fn ambiguous(version: Version, headers: &HeaderMap, config: &HttpConfig) -> Option<Response> {
     let why = ambiguity(version, headers)?;
     tracing::debug!(reason = why, "a request was refused before routing: answered 400 and the connection closed");
@@ -909,8 +912,7 @@ async fn race(mut pipeline: BoxFuture<'static, Response>, sleep: BoxFuture<'stat
     .await
 }
 
-/// Whether `exec` was cancelled by the end of the drain (`CancelReason::Drain`), given that
-/// `cancelled`, a listener on `exec`, resolved.
+/// Whether `exec` was cancelled by the end of the drain (`CancelReason::Drain`).
 fn by_drain(exec: &ExecutionRef) -> bool {
     exec.cancel_reason() == Some(CancelReason::Drain)
 }

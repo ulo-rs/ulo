@@ -233,7 +233,7 @@ async fn advance_once_waiting(mode: &'static str, by: Duration) {
     clock.advance(by);
 }
 
-/// The reason of a connect failure and the error it stores, if it stores one.
+/// The reason of a connect failure, a panic for any other.
 fn reason(error: &StartupError) -> &FailureReason {
     let StartupError::Connect { error: connect, .. } = error else { panic!("the start failed outside `connect`: {error:?}") };
     match &**connect {

@@ -191,7 +191,8 @@ impl Reader<'_> {
                 }
                 Value::Table(entries)
             }
-            // A user tag names a type the configuration does not use; the node is read as if untagged.
+            // An application's tag names a type the configuration does not use, so the node is read as
+            // if untagged. saphyr has already resolved a core-schema tag, `!!str` or `!!int`.
             YamlData::Tagged(_, inner) => return self.node(inner),
             YamlData::Alias(_) | YamlData::BadValue => {
                 self.problems.at_origin("", origin.clone(), "the value cannot be read");

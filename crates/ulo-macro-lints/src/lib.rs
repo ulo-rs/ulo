@@ -5,13 +5,15 @@
 //! The crate is never published and nothing depends on it. It holds the expansions apart from any
 //! framework crate, so the clippy run reports the generated code alone.
 //!
-//! Each transport's handlers cover the forms its attribute expands differently: sync and `async`,
-//! a plain value, a `Result` and a stream, the body-consuming parameters, `self: Arc<Self>`, the
-//! three enhancer spellings at both tiers, `#[meta]`, a generic controller, and parameters behind
-//! a `#[cfg]` that is off and one that is on. Each transport has
-//! a handler taking `Dep<dyn Timer>` and `Dep<dyn Runtime>`, and HTTP one taking
-//! `Json<Cow<'static, str>>`: parameter types carrying a lifetime, whose handler futures are `Send`
-//! only through the `+ Send` each `ulo_transport::__private::Param` impl writes on `extract`.
+//! The handlers cover the forms each transport's attribute expands differently: sync and `async`,
+//! a plain value, a `Result` and a stream, the body-consuming parameters, the three enhancer
+//! spellings (a type, `value = ..`, `with = || ..`) at both tiers, `#[meta]`, and parameters behind
+//! a `#[cfg]` that is off and one that is on. `self: Arc<Self>` is written on an HTTP and an RPC
+//! handler. The generic controller, the controller declared inside a fn body and the two written
+//! by a `macro_rules!` macro are HTTP's alone. Each transport has a handler taking `Dep<dyn Timer>`
+//! and `Dep<dyn Runtime>`, and HTTP one taking `Json<Cow<'static, str>>`: parameter types carrying
+//! a lifetime, whose handler futures are `Send` only through the `+ Send` each
+//! `ulo_transport::__private::Param` impl writes on `extract`.
 
 pub mod derives;
 pub mod di;
@@ -27,7 +29,7 @@ pub mod lints {
     ulo_grpc::include_proto!("lints.v1");
 }
 
-/// The root module, `#[module]` over every controller here.
+/// The root module, `#[module]` over a controller of each transport and [`di`]'s injectables.
 #[ulo::module(
     imports = [ulo_ws::WsModule::for_root()],
     controllers = [

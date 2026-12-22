@@ -174,14 +174,17 @@ pub(crate) async fn build_singleton(shared: &Arc<AppShared>, id: BindingId) -> R
     Err(Box::new(ConnectError::Construct { key: binding_key(binding), module: module_name(&graph, binding.origin), reason }))
 }
 
-/// Runs a readiness check: attempts under the attempt bound, `retries` more after an `Err` or an
-/// attempt timeout with `backoff` between, the whole under the check bound. A panicking attempt,
-/// one whose error carries a `Permanent`, and one whose bound the `Timer` refuses end the check at
-/// once, with no backoff; a backoff the `Timer` refuses ends it as `Errored` holding a `Permanent`
-/// `RuntimeShutDown`, its source the last attempt's error, unless the whole-check bound had passed
-/// on the clock by then, which ends it as that bound's `TimedOut`.
-/// `Readiness { key, module, attempts, reason }` on failure: the last attempt's reason, the
-/// whole-check bound's `TimedOut`, or the refusal.
+/// Runs a readiness check: one attempt under the attempt bound, then up to `retries` more after an
+/// `Err` or an attempt timeout, `backoff` apart, the whole under the check bound.
+///
+/// These end the check at once, with no backoff: a panicking attempt, an error carrying a
+/// `Permanent`, and a bound the `Timer` refuses. A backoff the `Timer` refuses ends it as
+/// `Errored` holding a `Permanent` `RuntimeShutDown` whose source is the last attempt's error, or
+/// the refusal after an attempt that timed out, unless the whole-check bound had passed on the clock by then, which ends it as that bound's
+/// `TimedOut`.
+///
+/// On failure, `Readiness { key, module, attempts, reason }`, the reason being the last attempt's,
+/// the whole-check bound's `TimedOut`, or the refusal.
 pub(crate) async fn run_readiness(shared: &Arc<AppShared>, id: BindingId, ready: &ReadyRecord) -> Result<(), Box<ConnectError>> {
     let graph = shared.graph();
     let binding = graph.binding(id);

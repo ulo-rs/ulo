@@ -58,8 +58,9 @@
 //! - A frame is at most `max_frame` bytes, 1 MiB unset ([`Tcp::max_frame`]), set on the server's
 //!   link and the client's alike. The client fails a call whose frame is larger `BadRequest` with
 //!   `reason: "payload_too_large"` before writing it; a server answers a larger request the same
-//!   way when its first 4 KiB name its call, drops a larger event unanswered, and reads on either
-//!   way. A larger reply fails its call at the client the same way, and the client reads on.
+//!   way when its first 4 KiB name its call, ends a streamed request in flight the same way at a
+//!   larger item, drops a larger event unanswered, and reads on each time. A larger reply fails its
+//!   call at the client the same way, and the client reads on.
 //! - A server closes a connection idle for 60 s ([`Tcp::idle_timeout`]) and stops reading a peer
 //!   that does not read its answers.
 //! - A server holds any number of connections unless [`Tcp::max_connections`] bounds them.

@@ -210,9 +210,9 @@ impl de::Error for Misfit {
 /// [`misfit::<T>()`](Self::misfit). A map keeps its entries in the order written, so what is
 /// reported does not depend on how a map type of the codec orders its keys.
 ///
-/// Nothing here bounds the input. An extractor with a codec of its own parses into this only
-/// inputs up to [`DESCRIBED_UP_TO`](Self::DESCRIBED_UP_TO) bytes, the bound [`decode_json`]
-/// applies.
+/// Nothing here bounds the input: deserializing into a `ParsedValue` reads all of it. An extractor
+/// with a codec of its own checks the length against [`DESCRIBED_UP_TO`](Self::DESCRIBED_UP_TO)
+/// first, as [`decode_json`] does.
 pub struct ParsedValue {
     root: Node,
     /// The source deserializer's, which a type such as `IpAddr` reads differently by.

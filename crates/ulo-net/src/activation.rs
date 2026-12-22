@@ -110,14 +110,9 @@ impl fmt::Debug for Hold {
 static ACTIVATION: OnceLock<Result<Activation, ActivationError>> = OnceLock::new();
 
 impl Activation {
-    /// The process's inherited sockets, `FD_CLOEXEC` set on each. Errs when `LISTEN_PID` names
-    /// another process, when the variables are malformed, or on a platform without socket
-    /// activation; a process started without them has none, which is not an error.
-    ///
-    /// # Errors
-    ///
-    /// [`ActivationError::PidMismatch`], [`ActivationError::Malformed`] or
-    /// [`ActivationError::Unsupported`], the same answer on every call.
+    /// The process's inherited sockets, `FD_CLOEXEC` set on each. A process started without the
+    /// variables has none, which is not an error. The environment is read once, so every call
+    /// answers the same.
     ///
     /// A process spawned by a socket-activated one inherits the variables with a `LISTEN_PID` that
     /// is not its own, and answers `PidMismatch` here whether or not it wants a socket, so a
@@ -126,6 +121,12 @@ impl Activation {
     /// [`EndpointSpec::resolve`](crate::EndpointSpec::resolve) for an
     /// [`Endpoint::Addr`](crate::Endpoint::Addr) under `ULO_DEV=1`, which reads `PidMismatch` as
     /// no socket held and binds the address as written.
+    ///
+    /// # Errors
+    ///
+    /// [`ActivationError::PidMismatch`] when `LISTEN_PID` names another process,
+    /// [`ActivationError::Malformed`] when a variable is not what the protocol writes, and
+    /// [`ActivationError::Unsupported`] off Unix.
     pub fn get() -> Result<&'static Activation, ActivationError> {
         ACTIVATION.get_or_init(Activation::from_env).as_ref().map_err(Clone::clone)
     }
@@ -148,16 +149,17 @@ impl Activation {
         self.sockets().iter().any(|socket| socket.available() && socket.answers_to(name))
     }
 
-    /// How many inherited sockets no listener holds `name` answers for, so a server's `prepare`
-    /// can refuse a name its endpoints list more often than it was inherited.
+    /// How many inherited sockets `name` answers for that no listener holds, so a server's
+    /// `prepare` can refuse a name its endpoints list more often than it was inherited.
     pub fn count(&self, name: &ListenerName) -> usize {
         self.sockets().iter().filter(|socket| socket.available() && socket.answers_to(name)).count()
     }
 
     /// Why `name` has no socket to take: [`ActivationError::NotListening`] when a descriptor it
-    /// answers for is not a listening TCP socket, [`ActivationError::Missing`] when none is, or
-    /// a listener holds each. For a server's `prepare`, where [`count`](Self::count) is zero; its
-    /// `Display` is the whole reason, the endpoint named in it, so a server writes it as it is.
+    /// answers for is not a listening TCP socket, and [`ActivationError::Missing`] otherwise, that
+    /// is when no descriptor carries the name or a listener holds each one that does. For a server's
+    /// `prepare`, where [`count`](Self::count) is zero; its `Display` is the whole reason, the
+    /// endpoint named in it, so a server writes it as it is.
     pub fn unavailable(&self, name: &ListenerName) -> ActivationError {
         let sockets = self.sockets();
         match sockets.iter().find(|socket| socket.listener.is_none() && socket.answers_to(name)) {
@@ -487,7 +489,8 @@ pub enum ActivationError {
         /// The variable's name.
         variable: &'static str,
     },
-    /// No inherited socket answers to this name or index.
+    /// No inherited socket is free under this name or index: none carries it, or a listener holds
+    /// each one that does.
     Missing(ListenerName),
     /// An inherited descriptor the endpoint names that is not a listening TCP socket: `index` its
     /// position among `LISTEN_FDS`, `endpoint` the name the server's endpoint gave, a

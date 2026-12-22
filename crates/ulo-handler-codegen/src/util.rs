@@ -25,9 +25,10 @@ pub fn combine(errors: Vec<syn::Error>) -> Option<syn::Error> {
 
 /// `|u: Ext<CurrentUser>| RoleGuard::require(u)` becomes `|u: Ext<CurrentUser>| async move {
 /// RoleGuard::require(u) }`. An explicit return type moves onto a binding inside the block,
-/// since an `async` block cannot carry one. An enhancer attribute's `with` entry, `#[module]`'s
-/// `into` lists and a gateway's `connect_guards` and `session_with` share it, so a closure is
-/// written the same way in each.
+/// since an `async` block cannot carry one. An enhancer attribute's `with` entry, the closures of
+/// `#[module]`'s `providers` and `into` lists and a gateway's `connect_guards` and `session_with`
+/// share it, so a closure is written the same way in each. One already `async`, or whose body is an
+/// `async` block, is returned unchanged.
 pub fn wrap_async(closure: &ExprClosure) -> ExprClosure {
     if closure.asyncness.is_some() || matches!(*closure.body, Expr::Async(_)) {
         return closure.clone();

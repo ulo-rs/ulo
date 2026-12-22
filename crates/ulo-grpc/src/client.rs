@@ -34,7 +34,8 @@ pub trait GrpcClient: Send + Sync + 'static {
 /// A module binding the client `C` as a singleton and exporting it, injected as `Dep<C>`; keyed
 /// with [`Module::keyed`] so two endpoints of one service coexist, injected as `Dep<C, Q>`.
 ///
-/// The URI is parsed when the app wires, a bad one failing `wire()` with the other wiring errors.
+/// The URI is parsed when the app wires, one that does not parse failing `wire()` with the other
+/// wiring errors; [`GrpcEndpoint::new`] names what that parse lets through.
 /// The TLS roots are loaded and the channel built when the app connects, a failure there failing
 /// `connect()`; the channel opens its connection on the first call, so a peer that is down fails
 /// the call and not the startup. Two imports with the same client type and endpoint are one
@@ -91,9 +92,9 @@ impl<C: GrpcClient> Module for GrpcClientModule<C> {
     }
 }
 
-/// Where a client connects: the URI and its TLS. The URI is parsed when the app wires, so a bad
-/// one is reported with the wiring errors. The scheme decides whether the client speaks TLS: an
-/// `https` URI does, trusting the roots [`tls`](Self::tls) names or else the platform's, as
+/// Where a client connects: the URI and its TLS. The URI is parsed when the app wires, so one that
+/// does not parse is reported with the wiring errors. The scheme decides whether the client speaks
+/// TLS: an `https` URI does, trusting the roots [`tls`](Self::tls) names or else the platform's, as
 /// `ClientTls::system_roots()` does, and an `http` URI connects in plaintext, `tls` set on it
 /// failing `wire()`. `Debug` prints the URI as `ulo::secrets::setting_url` reports it, since a URI
 /// can carry a credential in its userinfo or query.
@@ -112,6 +113,10 @@ impl std::fmt::Debug for GrpcEndpoint {
 impl GrpcEndpoint {
     /// The endpoint at `uri`, `http://host:port` or `https://host:port`, with no TLS setting of
     /// its own. Nothing is parsed here.
+    ///
+    /// Write the scheme and the host. A URI missing either, `users.internal:443` or `/users`, or one
+    /// of another scheme, `ftp://..`, passes `wire()` and `connect()` when no `tls` is set, and every
+    /// call through the client then fails with UNKNOWN, `transport error`.
     pub fn new(uri: impl Into<String>) -> Self {
         GrpcEndpoint { uri: uri.into(), tls: None }
     }

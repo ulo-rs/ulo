@@ -38,7 +38,7 @@ pub async fn failures<H: Host>(mode: Mode) {
 /// A request body with no `Content-Length`, sent chunked, is held to the route's limit as its
 /// chunks arrive: 413 with a problem document naming the limit for
 /// `{"name":"far-too-long-for-sixteen"}` against a limit of 16 bytes, sent in chunks of 12 bytes so
-/// the limit is crossed between two of them, and the same route echoes a chunked body within it.
+/// the second one crosses the limit, and the same route echoes a chunked body within it.
 pub async fn chunked_over_the_limit<H: Host>(mode: Mode) {
     let host = start::<H>(mode).await;
     let over = r#"{"name":"far-too-long-for-sixteen"}"#;

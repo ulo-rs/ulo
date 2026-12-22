@@ -96,8 +96,12 @@ use crate::relay::Outage;
 /// environment with [`start`](Self::start), calls [`link`](Self::link) for every server instance
 /// it runs and whenever it reads the link's capabilities, calls
 /// [`client_link`](Self::client_link) for every client once those servers are bound, and drops
-/// the environment when it is done with it. [`disrupt`](Self::disrupt) is called by the recovery
-/// scenario and the lost-caller scenario alone.
+/// the environment when it is done with it. The frame-bound scenario calls `start` a second time,
+/// after stopping its first environment.
+///
+/// [`disrupt`](Self::disrupt) is called by the recovery scenario and the lost-caller scenario alone,
+/// [`link_with_max_frame`](Self::link_with_max_frame) by the frame-bound scenario alone, and
+/// [`client_connections`](Self::client_connections) by the client-close scenario alone.
 pub trait Broker: Sized + Send + Sync + 'static {
     /// The runtime the scenarios run on: `OnTokio`, behind the `tokio` feature, for a link built on
     /// tokio, `OnSmol`, behind `smol`, for one on smol.
@@ -118,12 +122,13 @@ pub trait Broker: Sized + Send + Sync + 'static {
     /// Starts the environment for one scenario, so no state leaks between scenarios. Every
     /// scenario uses the same patterns, and on a broker the same default group and control lane,
     /// and the stamped tests run in parallel, up to the bound [`PARALLEL`](Self::PARALLEL) and
-    /// [`PARALLEL_VAR`] set, so each
-    /// start answers a broker or a namespace no other scenario shares: a fresh container, or, on
-    /// TCP and UDP, a server link on port 0, whose port the OS chooses at the server's bind and
-    /// [`client_link`](Self::client_link) receives. A container reached at a port published on the host is started
-    /// through [`relay::unshadowed`], so a host listener on the same port does not answer in its
-    /// place, and a start that fails does so through [`startup_failed!`].
+    /// [`PARALLEL_VAR`] set, so each start answers a broker or a namespace no other scenario
+    /// shares: a fresh container, or, on TCP and UDP, a server link on port 0, whose port the OS
+    /// chooses at the server's bind and [`client_link`](Self::client_link) receives.
+    ///
+    /// A container reached at a port published on the host is started through
+    /// [`relay::unshadowed`], so a host listener on the same port does not answer in its place, and
+    /// a start that fails does so through [`startup_failed!`].
     fn start() -> impl Future<Output = Self> + Send;
 
     /// A link for the server, configured for this environment; called once per server instance,
@@ -132,11 +137,15 @@ pub trait Broker: Sized + Send + Sync + 'static {
     /// 0, so no two servers, and no other process, contend for one the suite chose.
     fn link(&self) -> Self::Link;
 
-    /// A link for the client, called once per client, after the scenario's servers are bound:
-    /// `server` holds every address they bound, `App<Bound>::addresses()` in the order they
-    /// started, empty on a broker link, whose servers bind nothing. The server's link unless the
-    /// environment puts something between the two, such as a proxy `disrupt` cuts, or the client
-    /// has to be given the port the server's bind chose. It declares the capabilities `link` does.
+    /// A link for a client, called once per client, after the servers it reaches are bound. The
+    /// default is [`link`](Self::link)'s; an environment overrides it where it puts something
+    /// between the two, such as a proxy `disrupt` cuts, or where the client has to be given the
+    /// port the server's bind chose. It declares the capabilities `link` does.
+    ///
+    /// `server` holds the addresses the servers this client is to reach bound,
+    /// `App<Bound>::addresses()` in the order they started, or `Link::bound` in the scenarios that
+    /// run a server's link with no app above it. It is empty on a broker link, whose servers bind
+    /// nothing. Where an `Addressed` link runs two servers, it holds the first's addresses alone.
     fn client_link(&self, server: &[BoundAddr]) -> Self::Link {
         let _ = server;
         self.link()

@@ -20,14 +20,14 @@ pub(crate) fn self_imports(registry: &Registry, names: &[ModuleName], errors: &m
     }
 }
 
-/// A DFS over the resolved edges; each cycle printed as `A → B → C → A` with the module of each
-/// step. Edges into collections count: every contribution is an edge. So does what a readiness
-/// check reads, other than its own binding, since the check must pass before anything reading
-/// the binding is built.
+/// Reports each dependency cycle as `A → B → C → A` with the module of each step. The edges are
+/// the bindings' resolved reads and each alias's target. Edges into collections count: every
+/// contribution is an edge. So does what a readiness check reads, other than its own binding,
+/// since the check must pass before anything reading the binding is built.
 ///
-/// One cycle is printed per strongly connected component, starting at its smallest binding:
-/// every elementary cycle would be exponential in the worst case, and one per tangle names
-/// where to cut.
+/// One cycle is printed per strongly connected component: the shortest through its smallest
+/// binding. Every elementary cycle would be exponential in the worst case, and one per tangle
+/// names where to cut.
 pub(crate) fn dependency_cycles(graph: &Graph, errors: &mut Vec<WiringError>) {
     let successors: Vec<Vec<usize>> = (0..graph.bindings.len())
         .map(|index| {

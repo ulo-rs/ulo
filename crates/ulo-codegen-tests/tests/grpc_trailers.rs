@@ -20,7 +20,8 @@ use ulo_grpc::{CallError, ErrorKind, Message, MetadataEntry, Response, Streaming
 
 use support::{Running, within};
 
-/// Bytes no ASCII value can carry: NUL, DEL, the high half, a newline and a colon.
+/// Bytes an ASCII metadata value cannot carry, control characters, DEL and the high half, and a
+/// colon.
 const RAW: &[u8] = &[0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, b'\n', b':'];
 
 /// The headers and trailers every reply here carries.

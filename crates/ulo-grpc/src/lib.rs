@@ -217,7 +217,8 @@ pub use ulo_transport::{
 /// step was given `ulo_build::Builder::file_descriptor_set_path`, for
 /// [`Server::file_descriptor_set`].
 ///
-/// `$package` is the proto's `package` name as written, a string literal. The file is
+/// `$package` is the proto's `package` name as written, a string literal, or `"_"` for protos that
+/// declare none. The file is
 /// `$OUT_DIR/$package.rs`: in a crate with no build script the macro fails to compile on
 /// `OUT_DIR`, and in one whose build script did not compile that package, on the missing file.
 /// The generated items are written at the invocation site, so it goes in a module of its own:

@@ -1,6 +1,6 @@
 //! The application every scenario runs: one controller, a global error handler, a CORS entry, a
 //! scoped entry over `/guarded/*`, the echo upgrade handler where the host takes upgrades, and the
-//! probe the disconnect scenario reads.
+//! probe the scenarios read what a handler recorded from.
 
 use std::error::Error;
 use std::fmt;
@@ -248,7 +248,7 @@ impl Suite {
         response
     }
 
-    /// A 205 whose handler sets the framing headers itself: `Content-Length: 5` beside a 5-byte
+    /// A 205 whose handler sets the framing headers itself: `Content-Length: 4` beside a 4-byte
     /// body, or `Transfer-Encoding: chunked`.
     #[ulo_http::get("/reset/{framing}")]
     fn reset(&self, framing: Path<String>) -> Response {
@@ -285,7 +285,7 @@ impl Suite {
     }
 }
 
-/// The body `GET /no-content` carries.
+/// The body the 204 and 205 handlers write, which no client may read.
 pub(crate) const LEAK: &str = "LEAK";
 
 /// `café` as UTF-8.
@@ -326,8 +326,9 @@ impl ErrorHandler<Http> for Reshape {
 
 type Ends = Arc<Mutex<Vec<(StreamOutcome, Option<CancelReason>)>>>;
 
-/// What `GET /endless` recorded when its stream ended: the outcome and the execution's
-/// cancellation reason read then.
+/// What the app's handlers record for a scenario to read: each end of `GET /endless`, as the
+/// stream's outcome and the execution's cancellation reason read then, and the calls `GET /held`
+/// took. It also holds the gate `GET /gated` waits on.
 #[derive(Clone)]
 pub struct Probe {
     ends: Ends,

@@ -27,9 +27,9 @@
 //! With the bridge imported, it writes `""` and the server writes only the drain's `NOT_SERVING`,
 //! a floor under the bridge's; without it, `""` reads `SERVING` until the drain unless the
 //! application writes it. Named services keep the server's writes at `bind` and `drain` and the
-//! application's through `GrpcHealth::set_named`. Every write goes through `GrpcHealth`'s stored copy and reaches
-//! tonic-health's reporter only on a change, so a `Watch` subscriber receives one message per
-//! change.
+//! application's through `GrpcHealth::set_named`. Every write goes through `GrpcHealth`'s stored
+//! copy and reaches tonic-health's reporter only on a change, so a `Watch` subscriber receives one
+//! message per change.
 //!
 //! tonic-health answers a `Watch` on a name nobody registered with `NOT_FOUND`, where
 //! `grpc.health.v1` streams `SERVICE_UNKNOWN` and keeps the call open; its `ServingStatus` has no

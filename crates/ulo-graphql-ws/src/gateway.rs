@@ -73,7 +73,13 @@ const NO_SESSION: &str = "the connection has no graphql-transport-ws session";
 /// having shut down. Each `subscribe` runs in its own execution, opened on the connection with its
 /// inputs seeded, in which the engine builds the schema's context; a query or mutation sent as a
 /// `subscribe` answers one `next`, and one the engine answers before executing, a request error
-/// or a context that cannot be built, answers `error`.
+/// or a context that cannot be built, answers `error`. A binary frame,
+/// like any message that does not parse, closes the connection with 4400.
+///
+/// Once the app drains, the connection reads no further message: each running operation ends with
+/// `complete`, and the connection closes with 1001 and the shutdown phrase. A `subscribe` read
+/// before the drain and handled after it began answers `error` with that phrase and opens no
+/// execution.
 ///
 /// The connect guards are graphql-transport-ws's only authorization point: they run once per
 /// connection, and no `Ws` guard, interceptor or error handler runs per `subscribe`, the gateway
@@ -442,9 +448,9 @@ impl<Q: Send + Sync + 'static> GraphqlWs<Q> {
 
 /// One operation: each response written as `next` until the stream ends with `complete`; a
 /// response from before execution, `RequestError` or `Failed`, written as `error`, which ends the
-/// operation without `complete`. A `complete`
-/// from the client or a disconnect cancels the execution and ends it silently; the drain ends it
-/// with `complete`, so the client learns the server stopped it.
+/// operation without `complete`. A `complete` from the client or a disconnect cancels the execution
+/// and nothing more is written for it; the drain ends it with `complete`, so the client learns the
+/// server stopped it.
 async fn run(
     conn: Connection,
     state: Arc<ConnState>,

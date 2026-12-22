@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::dependency::Dependencies;
 
 /// Typed per-module metadata that a transport reads, written through
-/// [`ModuleDef::meta`](crate::ModuleDef::meta). `ulo-http` stores its route middleware this way.
+/// [`ModuleDef::meta`](crate::ModuleDef::meta). `ulo-http` stores its pre-dispatch middleware and
+/// its upgrade handlers this way.
 ///
 /// A transport crate implements it on its configuration type, and an application writes the
 /// value through `m.meta::<T>()`. The module's first write builds the value,

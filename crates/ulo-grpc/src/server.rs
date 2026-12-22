@@ -78,7 +78,8 @@ const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// At shutdown the health statuses turn NOT_SERVING, then each connection receives a GOAWAY and
 /// its calls in flight run on until the app's drain timeout. A call still running at its end is
 /// answered UNAVAILABLE, a reply stream still open ends with UNAVAILABLE in its trailers, and the
-/// connections are then given half a second before they are aborted.
+/// connections are then given half a second before they are aborted. An open health `Watch` is a
+/// call in flight, so a client holding one makes the shutdown last the whole drain timeout.
 ///
 /// A gRPC method's path is its proto's, so a controller's `.at(prefix)` does not apply to it, and
 /// `wire()` refuses a prefix on a controller whose handlers are all gRPC methods.
@@ -165,17 +166,17 @@ impl Server {
     }
 
     /// Calls in flight across the server: 1,024 at `Count::Default` (`Count::DEFAULT_MAX_INFLIGHT`),
-    /// none at `Count::Unlimited`; over it a call is answered UNAVAILABLE, which clients treat as
+    /// no bound at `Count::Unlimited`; over it a call is answered UNAVAILABLE, which clients treat as
     /// retryable, with [`shed_retry_after`](Self::shed_retry_after) as its retry hint.
-    /// `Count::Max(0)` is refused.
+    /// `Count::Max(0)` fails `listen()`.
     pub fn max_inflight(mut self, calls: Count) -> Self {
         self.max_inflight = calls;
         self
     }
 
     /// Calls in flight per connection, refused UNAVAILABLE over it, with the same retry hint: no
-    /// bound of its own at `Count::Default`, the server's `max_inflight` alone. `Count::Max(0)` is
-    /// refused.
+    /// bound of its own at `Count::Default` or `Count::Unlimited`, the server's `max_inflight`
+    /// alone. `Count::Max(0)` fails `listen()`.
     pub fn max_per_connection(mut self, calls: Count) -> Self {
         self.max_per_connection = calls;
         self
@@ -193,14 +194,15 @@ impl Server {
     }
 
     /// `SETTINGS_MAX_CONCURRENT_STREAMS` per connection, excess streams refused with
-    /// `REFUSED_STREAM`: hyper's own at `Count::Default`. `Count::Max(0)` is refused.
+    /// `REFUSED_STREAM`: 200 at `Count::Default`, which is hyper's, and no limit advertised at
+    /// `Count::Unlimited`. `Count::Max(0)` fails `listen()`.
     pub fn max_concurrent_streams(mut self, streams: Count) -> Self {
         self.max_concurrent_streams = streams;
         self
     }
 
-    /// How long a TLS handshake may take: 30 seconds at `Bound::Default`.
-    /// `Bound::After(Duration::ZERO)` is refused in `prepare`.
+    /// How long a TLS handshake may take: 30 seconds at `Bound::Default`, no bound at
+    /// `Bound::Unbounded`. `Bound::After(Duration::ZERO)` fails `listen()`.
     pub fn handshake_timeout(mut self, timeout: Bound) -> Self {
         self.handshake_timeout = timeout;
         self
@@ -208,8 +210,8 @@ impl Server {
 
     /// How long the error handlers may take with the `Timeout` a passed `grpc-timeout` offers them
     /// before DEADLINE_EXCEEDED is sent instead: one second at `Bound::Default`, timed by the
-    /// app's `Timer`; `Bound::Unbounded` waits for them. `Bound::After(Duration::ZERO)` is refused
-    /// in `prepare`.
+    /// app's `Timer`; `Bound::Unbounded` waits for them. `Bound::After(Duration::ZERO)` fails
+    /// `listen()`.
     ///
     /// A client that enforces its own deadline, a tonic `Channel` among them, ends the call at that
     /// deadline and reads nothing the grace produces, so it sees only the failure its own deadline
@@ -221,7 +223,8 @@ impl Server {
     }
 
     /// Whether `grpc.reflection.v1` and `v1alpha` are served: `true` unset in a debug build,
-    /// `false` in a release build. They describe the descriptor sets given to
+    /// `false` in a release build, by whether `ulo-grpc` itself was compiled with debug assertions,
+    /// which a cargo profile can set per package. They describe the descriptor sets given to
     /// [`file_descriptor_set`](Self::file_descriptor_set); without one they list only the
     /// reflection service itself.
     pub fn reflection(mut self, enabled: bool) -> Self {
