@@ -23,6 +23,9 @@ tokio-rustls.workspace = true
 tokio-util = { workspace = true, features = ["compat"] }
 
 [dev-dependencies]
+# An app with no tokio runtime, whose refusal the handle tests assert.
+ulo-runtime-smol = { path = "../ulo-runtime-smol" }
+async-executor.workspace = true
 # The interop test: a client of either TCP link against a server of the other.
 ulo-rpc-tcp-smol = { path = "../ulo-rpc-tcp-smol" }
 ulo-transport = { path = "../ulo-transport" }

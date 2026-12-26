@@ -10,8 +10,9 @@
 //! ```
 //!
 //! The crate has no cargo features. It is tokio-bound: the link spawns through
-//! `ulo-runtime-tokio`, so it is built inside a tokio runtime or given one with
-//! [`Udp::with_handle`].
+//! `ulo-runtime-tokio`, so it needs a tokio runtime: the one current where it is built, or else
+//! the one current where `RpcClient::new` takes it or the app's `connect` or `listen` first reaches
+//! it, or one given with [`Udp::with_handle`].
 //!
 //! A server binds the link through [`ulo_rpc::Server`], and a client calls through
 //! [`ulo_rpc::RpcClient`] or [`ulo_rpc::RpcClientModule`]:

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -59,12 +59,13 @@ const WRITE_QUEUE: usize = 64;
 /// again. A reply queued as the app drops is sent, among them the `unavailable` a `close` cut by
 /// a spent `shutdown_timeout` queues in its one poll for each call the server still holds.
 ///
-/// The link's sockets and tasks live on the tokio runtime it holds, the one current where it was
-/// built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may be
-/// polled on any executor or on a plain thread. A link built outside a runtime and given none
-/// refuses in `usable`, so a client is refused where it
-/// takes the link and a server's `listen()` fails, and in `connect`. So does an endpoint that is
-/// neither an IP address and port nor a host name and port, and an inherited one.
+/// The link's sockets and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread. A link that finds no runtime either way refuses in `usable`, so a
+/// client is refused where it takes the link and a server's `listen()` fails, and in `connect`. So
+/// does an endpoint that is neither an IP address and port nor a host name and port, and an
+/// inherited one.
 ///
 /// A host name, `billing:7000`, is resolved through the system resolver, `ToSocketAddrs`, so
 /// `/etc/hosts`, nsswitch and the search list apply, on the held runtime's blocking pool
@@ -92,7 +93,7 @@ pub struct Udp {
     /// How a host name becomes addresses: the system resolver, or a test's.
     pub(crate) lookup: Lookup,
     pub(crate) codec: Codec,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     /// Set by `prepare`: the address, or each address a host name resolved to, in the resolver's
     /// order.
     pub(crate) prepared: Option<Vec<SocketAddr>>,
@@ -162,7 +163,7 @@ impl Udp {
             endpoint: endpoint.into(),
             lookup: Lookup::system(),
             codec: Codec::Json,
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             prepared: None,
             timer: None,
             receiving: Mutex::new(None),
@@ -188,15 +189,19 @@ impl Udp {
         self
     }
 
-    /// The tokio runtime the link's sockets and tasks run on, in place of the one current where
-    /// it was built.
+    /// The tokio runtime the link's sockets and tasks run on, in place of the one current where it
+    /// was built or at its first use.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// The endpoint as written on both sides: `resolve` would turn an address `ulo dev --listen`

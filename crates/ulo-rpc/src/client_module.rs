@@ -31,11 +31,11 @@ use crate::link::Link;
 ///
 /// The link connects lazily, on the client's first call, so `connect` does no network I/O for it.
 /// The module's init hook calls the link's [`Link::usable`], so a link that can never connect, a
-/// tokio-based one built outside a runtime and given none, fails `connect` as [`UnusableLink`]
-/// naming `.with_handle(..)`, as a server's link fails `listen()`.
-/// The client spawns its tasks on the app's runtime, which also times its calls, reading it as
-/// `Dep<dyn Runtime>`: an app without one, `.timer(..)` alone included, fails `wire()` naming the
-/// missing binding and `.runtime(..)`. The binding's `on_destroy` hook closes the client as
+/// tokio-based one with no runtime, given none and first used outside one, fails `connect` as
+/// [`UnusableLink`] naming `.with_handle(..)`, as a server's link fails `listen()`. The client
+/// spawns its tasks on the app's runtime, which also times its calls, reading it as `Dep<dyn
+/// Runtime>`: an app without one, `.timer(..)` alone included, fails `wire()` naming the missing
+/// binding and `.runtime(..)`. The binding's `on_destroy` hook closes the client as
 /// [`RpcClient::close`] does, so the client's connection ends with the app rather than when the
 /// runtime drops it, and a closed client stays closed: a call made after the hook fails
 /// `Unavailable` with "client closed" and opens no connection, so a client that outlives its app

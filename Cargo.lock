@@ -9936,6 +9936,7 @@ dependencies = [
 name = "ulo-rpc-tcp"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "async-executor",
  "futures-executor",
  "futures-util",
  "socket2 0.6.5",
@@ -9950,6 +9951,7 @@ dependencies = [
  "ulo-rpc-conformance",
  "ulo-rpc-tcp-core",
  "ulo-rpc-tcp-smol",
+ "ulo-runtime-smol",
  "ulo-runtime-tokio",
  "ulo-test-certs",
  "ulo-transport",
@@ -10221,6 +10223,7 @@ dependencies = [
 name = "ulo-ws-redis"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "async-executor",
  "bytes",
  "futures-core",
  "futures-executor",
@@ -10234,6 +10237,7 @@ dependencies = [
  "ulo",
  "ulo-conformance-support",
  "ulo-rpc-conformance",
+ "ulo-runtime-smol",
  "ulo-runtime-tokio",
  "ulo-ws",
  "ulo-ws-hyper",

@@ -12,8 +12,10 @@
 //!
 //! No cargo feature is for applications: `integration` and `conformance-probe` build the crate's
 //! own tests. `amqps://` selects TLS through lapin's default rustls support. The crate is
-//! tokio-bound: the link spawns through `ulo-runtime-tokio`, so it is built inside a tokio runtime
-//! or given one with [`RabbitMq::with_handle`]. A server's `listen` needs the app's `Timer`.
+//! tokio-bound: the link spawns through `ulo-runtime-tokio`, so it needs a tokio runtime: the one
+//! current where it is built, or else the one current where `RpcClient::new` takes it or the app's
+//! `connect` or `listen` first reaches it, or one given with [`RabbitMq::with_handle`]. A server's
+//! `listen` needs the app's `Timer`.
 //!
 //! A server binds the link through [`ulo_rpc::Server`], and a client calls through
 //! [`ulo_rpc::RpcClient`] or [`ulo_rpc::RpcClientModule`]:

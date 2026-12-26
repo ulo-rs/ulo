@@ -12,8 +12,9 @@
 //!
 //! The crate has no cargo feature for applications: `integration` and `conformance-probe` build its
 //! own test suite. TLS is always compiled in. The crate is tokio-bound: the link spawns its
-//! connections and tasks through `ulo-runtime-tokio`, so it is built inside a tokio runtime or
-//! given one with [`Mqtt::with_handle`].
+//! connections and tasks through `ulo-runtime-tokio`, so it needs a tokio runtime: the one current
+//! where it is built, or else the one current where `RpcClient::new` takes it or the app's
+//! `connect` or `listen` first reaches it, or one given with [`Mqtt::with_handle`].
 //!
 //! ```
 //! use ulo::module;
