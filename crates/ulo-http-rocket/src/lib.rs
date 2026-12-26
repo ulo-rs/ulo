@@ -7,9 +7,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-http-rocket = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-http-rocket = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! rocket = "0.5.4"
 //! ```
 //!

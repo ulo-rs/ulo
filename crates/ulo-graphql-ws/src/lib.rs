@@ -9,10 +9,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-graphql = "=0.1.0-alpha.3"
-//! ulo-graphql-ws = "=0.1.0-alpha.3"
-//! ulo-ws = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-graphql = "=0.1.0-alpha.4"
+//! ulo-graphql-ws = "=0.1.0-alpha.4"
+//! ulo-ws = "=0.1.0-alpha.4"
 //! futures-util = "0.3"
 //! ```
 //!

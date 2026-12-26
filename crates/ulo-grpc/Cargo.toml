@@ -11,14 +11,14 @@ keywords = ["ulo", "grpc", "tonic", "framework"]
 categories = ["network-programming", "web-programming"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-grpc-macros = { path = "../ulo-grpc-macros", version = "=0.1.0-alpha.3" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
-ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-grpc-macros = { path = "../ulo-grpc-macros", version = "=0.1.0-alpha.4" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
+ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.4" }
 # The accept loop's listener: tonic is tokio-only, so the server is too.
-ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.3" }
-ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.3" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.4" }
+ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.4" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 bytes.workspace = true
 # Compresses a reply's messages in gzip; tonic's `gzip` feature, below, inflates a request's.
 flate2.workspace = true
@@ -52,7 +52,7 @@ tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 
 [dev-dependencies]
-ulo-runtime-tokio = { path = "../ulo-runtime-tokio", version = "=0.1.0-alpha.3" }
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio", version = "=0.1.0-alpha.4" }
 
 [lints]
 workspace = true

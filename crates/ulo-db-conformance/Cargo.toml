@@ -19,13 +19,13 @@ exclude = ["support/"]
 tokio = ["ulo-conformance-support/tokio"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-config = { path = "../ulo-config", version = "=0.1.0-alpha.3" }
-ulo-db = { path = "../ulo-db", version = "=0.1.0-alpha.3" }
-ulo-health = { path = "../ulo-health", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-config = { path = "../ulo-config", version = "=0.1.0-alpha.4" }
+ulo-db = { path = "../ulo-db", version = "=0.1.0-alpha.4" }
+ulo-health = { path = "../ulo-health", version = "=0.1.0-alpha.4" }
 # `Slots`, `Budget`, `Harness`, `relay`, `startup_failed!`, `report` and `skipped`, shared with the
 # other suites and re-exported here, so a store author depends on the suite alone.
-ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.3" }
+ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.4" }
 # `select` and `join` for a scenario's timeouts and its overlapping connects, which need no runtime.
 futures-util.workspace = true
 

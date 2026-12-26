@@ -5,9 +5,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-rpc = "=0.1.0-alpha.3"
-//! ulo-rpc-mqtt = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-rpc = "=0.1.0-alpha.4"
+//! ulo-rpc-mqtt = "=0.1.0-alpha.4"
 //! ```
 //!
 //! The crate has no cargo feature for applications: `integration` and `conformance-probe` build its

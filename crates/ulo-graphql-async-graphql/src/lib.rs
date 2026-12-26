@@ -4,10 +4,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-graphql = "=0.1.0-alpha.3"
-//! ulo-graphql-async-graphql = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-graphql = "=0.1.0-alpha.4"
+//! ulo-graphql-async-graphql = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! async-graphql = "7"
 //! serde_json = "1"
 //! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

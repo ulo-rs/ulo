@@ -3,12 +3,12 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-ws = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-ws = "=0.1.0-alpha.4"
 //! # The HTTP server whose port the gateways share; `ulo-ws-hyper` serves a `port = own` gateway.
-//! ulo-http-hyper = "=0.1.0-alpha.3"
+//! ulo-http-hyper = "=0.1.0-alpha.4"
 //! # The runtime the example below runs on.
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! serde = { version = "1", features = ["derive"] }
 //! ```
 //!

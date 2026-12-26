@@ -17,11 +17,11 @@ default = ["subscriptions"]
 subscriptions = ["dep:ulo-graphql-ws"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-graphql = { path = "../ulo-graphql", version = "=0.1.0-alpha.3" }
-ulo-graphql-ws = { path = "../ulo-graphql-ws", version = "=0.1.0-alpha.3", optional = true }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-graphql = { path = "../ulo-graphql", version = "=0.1.0-alpha.4" }
+ulo-graphql-ws = { path = "../ulo-graphql-ws", version = "=0.1.0-alpha.4", optional = true }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 http.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

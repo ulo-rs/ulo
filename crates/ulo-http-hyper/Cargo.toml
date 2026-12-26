@@ -17,14 +17,14 @@ default = ["tokio"]
 tokio = ["dep:ulo-listener-tokio"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
 # The accept loop, the handshake timeout and the drain, shared with the gRPC and WebSocket servers,
 # and hyper's executor, timer and I/O over the app's runtime.
-ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.3" }
-ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.3", optional = true }
-ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.3" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.4" }
+ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.4", optional = true }
+ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.4" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 futures-util.workspace = true
 http.workspace = true
 # The connection builders, configured from the server's settings, and the per-request upgrade

@@ -15,14 +15,14 @@ categories = ["development-tools::testing", "web-programming::websocket"]
 exclude = ["support/"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 # `WithHttpStatus`: an error `/strict` refuses its handshake with names its HTTP status.
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
-ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.3" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
+ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.4" }
 # `Slots`, `startup_failed!`, `report`, `skipped`, `failures_dir` and `PARALLEL_VAR`, shared with the
 # other suites and re-exported here, so a server author depends on the suite alone.
-ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.3" }
+ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.4" }
 # The suite's client: `handshake` for the key and the accept value it derives. No runtime feature:
 # the client runs over the host's `futures-io` stream.
 async-tungstenite = { workspace = true, features = ["handshake"] }

@@ -4,10 +4,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-http = "=0.1.0-alpha.3"
-//! ulo-http-hyper = "=0.1.0-alpha.3"     # the standalone server backend
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"  # `run`, the runtime and signal handling
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-http = "=0.1.0-alpha.4"
+//! ulo-http-hyper = "=0.1.0-alpha.4"     # the standalone server backend
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"  # `run`, the runtime and signal handling
 //! serde = { version = "1", features = ["derive"] }
 //! ```
 //!

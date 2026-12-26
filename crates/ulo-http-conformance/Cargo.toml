@@ -20,21 +20,21 @@ tokio = ["dep:ulo-runtime-tokio", "dep:ulo-listener-tokio", "dep:tokio"]
 smol = ["dep:ulo-runtime-smol", "dep:ulo-listener-smol", "dep:async-net"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
 # `Slots`, `startup_failed!`, `report` and `failures_dir`, shared with the other suites and
 # re-exported here, so a host author depends on the suite alone.
-ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.3" }
+ulo-conformance-support = { path = "../ulo-conformance-support", version = "=0.1.0-alpha.4" }
 # The reference host, on the listener a host's runtime half names.
-ulo-http-hyper = { path = "../ulo-http-hyper", version = "=0.1.0-alpha.3", default-features = false }
+ulo-http-hyper = { path = "../ulo-http-hyper", version = "=0.1.0-alpha.4", default-features = false }
 # `FuturesIo` and `RuntimeExecutor`: the suite's client over a host's `futures-io` stream, its
 # HTTP/2 tasks on the app's runtime.
-ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.3" }
-ulo-listener-smol = { path = "../ulo-listener-smol", version = "=0.1.0-alpha.3", optional = true }
-ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.3", optional = true }
-ulo-runtime-smol = { path = "../ulo-runtime-smol", version = "=0.1.0-alpha.3", optional = true }
-ulo-runtime-tokio = { path = "../ulo-runtime-tokio", version = "=0.1.0-alpha.3", optional = true }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.4" }
+ulo-listener-smol = { path = "../ulo-listener-smol", version = "=0.1.0-alpha.4", optional = true }
+ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.4", optional = true }
+ulo-runtime-smol = { path = "../ulo-runtime-smol", version = "=0.1.0-alpha.4", optional = true }
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio", version = "=0.1.0-alpha.4", optional = true }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 async-net = { workspace = true, optional = true }
 bytes.workspace = true
 futures-channel.workspace = true

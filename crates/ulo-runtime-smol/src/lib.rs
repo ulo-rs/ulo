@@ -10,8 +10,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-runtime-smol = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-runtime-smol = "=0.1.0-alpha.4"
 //! ```
 //!
 //! No cargo features.

@@ -16,13 +16,13 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-grpc = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-grpc = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 //!
 //! [build-dependencies]
-//! ulo-build = "=0.1.0-alpha.3"
+//! ulo-build = "=0.1.0-alpha.4"
 //! ```
 //!
 //! `build.rs` compiles the protos, and a module includes what it wrote:

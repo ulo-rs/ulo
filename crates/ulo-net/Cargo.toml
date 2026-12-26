@@ -10,7 +10,7 @@ homepage.workspace = true
 categories = ["network-programming"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true, features = ["std"] }
 # The platform's trust store, which `ClientTls::system_roots` loads.

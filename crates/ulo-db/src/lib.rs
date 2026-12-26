@@ -11,9 +11,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-config = "=0.1.0-alpha.3"
-//! ulo-db = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-config = "=0.1.0-alpha.4"
+//! ulo-db = "=0.1.0-alpha.4"
 //! ```
 //!
 //! The crate has no cargo features. A store `Memory`, read from the section `database`:
