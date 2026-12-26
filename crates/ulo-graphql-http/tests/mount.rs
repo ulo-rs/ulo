@@ -225,6 +225,21 @@ async fn a_get_reads_the_query_string_and_refuses_a_mutation_with_405_and_allow(
     let refused = app.call("GET", "/graphql?query=query%20A%20%7B%20executed%20%7D%20mutation%20B%20%7B%20executed%20%7D&operationName=B", &[], b"").await;
     assert_eq!(refused.status, StatusCode::METHOD_NOT_ALLOWED, "the named mutation, written after a query");
 
+    // A document the scan cannot classify is refused as a mutation is: an engine's parser may read
+    // it as one (async-graphql runs `mutationM{..}` as the mutation `M`).
+    for query in [
+        "mutationM%7Bexecuted%7D",
+        "mutation%20%7B%20...F%20%7D%20fragmentF%20on%20M%20%7B%20executed%20%7D",
+        "query%20A%20%7B%20executed%20%7D%20mutationB%20%7Bexecuted%7D&operationName=B",
+        "mutation%20%7B%20tag(v%3A%20%5B%22%22%22%20%22%5D)%20%7D",
+        "%7B%20executed",
+    ] {
+        let refused = app.call("GET", &format!("/graphql?query={query}"), &[], b"").await;
+        assert_eq!(refused.status, StatusCode::METHOD_NOT_ALLOWED, "`{query}` is not read as a query: {}", refused.text());
+        assert!(refused.header("allow").is_some(), "the refusal carries `Allow`");
+    }
+    assert_eq!(seen.requests().len(), 3, "none of the unclassified documents reached the engine");
+
     // The draft's "invalid shape for `variables`": not a well-formed request, 422. JSON text that
     // does not parse in a query parameter is the same fault, a GET having no body to fail to parse.
     for variables in ["%5B1%5D", "%7Bnope"] {

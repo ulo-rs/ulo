@@ -90,9 +90,9 @@ struct GetParams {
 }
 
 /// A GET: the playground for a browser asking for HTML with no `query`, otherwise a query read from
-/// the query string. An `Accept` naming neither JSON type is refused with 406, and a mutation
-/// [`operation_kind`] recognises with 405, before anything executes. A document it cannot read goes
-/// to the engine, whose parser may accept it.
+/// the query string. An `Accept` naming neither JSON type is refused with 406, and a document
+/// [`operation_kind`] does not read as a query or subscription with 405, before anything executes:
+/// a mutation, and a document the scan cannot classify, which an engine may read as one.
 async fn get<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError> {
     let endpoint = cx.exec().get::<GraphqlEndpoint<Q>>().await?;
     let Query(params) = <Query<GetParams> as FromCall<Http>>::from_call(&cx).await?;
@@ -116,8 +116,14 @@ async fn get<Q: Send + Sync + 'static>(cx: HttpCx) -> Result<Response, BoxError>
         Err(response) => return render(&response, media),
     };
     let request = GqlRequest { query, operation_name: params.operation_name, variables, extensions };
-    if operation_kind(&request.query, request.operation_name.as_deref()) == Some(OperationKind::Mutation) {
-        return Err(mutation_over_get());
+    match operation_kind(&request.query, request.operation_name.as_deref()) {
+        Some(OperationKind::Query | OperationKind::Subscription) => {}
+        Some(OperationKind::Mutation) => return Err(refused_over_get("a mutation is not executed over GET; send it as a POST")),
+        None => {
+            return Err(refused_over_get(
+                "the operation's type could not be determined from the query string; send the request as a POST",
+            ));
+        }
     }
     let response = endpoint.engine.execute(request, cx.exec().clone()).await;
     render(&response, media)
@@ -312,15 +318,16 @@ fn not_acceptable() -> BoxError {
     BoxError::from(CallError::new(ErrorKind::BadRequest, refused.to_string()).with_source(refused))
 }
 
-/// The 405 for a GET whose operation is a mutation, which the specification forbids executing:
+/// The 405 for a GET whose operation is a mutation, which the specification forbids executing, or
+/// whose type the scan cannot tell, which an engine's own parser may read as one:
 /// a `BadRequest` whose source is [`MethodNotAllowed`] with `Allow` written out for the two routes
 /// the endpoint mounts, GET and POST on one path, plus the `HEAD` and `OPTIONS` the router adds.
 /// `tests/mount.rs` compares it with the router's own `OPTIONS` answer, so a third mounted method
 /// this value omits, or a change to the router's order, fails there. It is offered to the error
 /// handlers as the router's 405 is and rendered 405 with `Allow` when none claims it.
-fn mutation_over_get() -> BoxError {
+fn refused_over_get(message: &str) -> BoxError {
     let refused = MethodNotAllowed::new(Method::GET, HeaderValue::from_static("GET, HEAD, POST, OPTIONS"));
-    BoxError::from(CallError::new(ErrorKind::BadRequest, "a mutation is not executed over GET; send it as a POST").with_source(refused))
+    BoxError::from(CallError::new(ErrorKind::BadRequest, message).with_source(refused))
 }
 
 /// An operation's type.
@@ -332,8 +339,8 @@ enum OperationKind {
 }
 
 /// The type of the operation `document` selects: the one named `operation_name`, or its only
-/// operation. `None` when the scan cannot tell. The engine reports most such documents as a request
-/// error, and executes one its own parser reads more leniently than this scan.
+/// operation. `None` when the scan cannot tell, which a GET treats as a refusal: an engine's own
+/// parser reads some documents more leniently than this scan.
 ///
 /// A scan of the document's top level, not a parse: comments, strings and block strings are
 /// skipped, and what sits inside parentheses (variable defaults, directive arguments) never opens
