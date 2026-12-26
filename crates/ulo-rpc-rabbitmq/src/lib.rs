@@ -4,10 +4,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-rpc = "=0.1.0-alpha.4"
-//! ulo-rpc-rabbitmq = "=0.1.0-alpha.4"
-//! ulo-runtime-tokio = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-rpc = "=0.1.0-alpha.5"
+//! ulo-rpc-rabbitmq = "=0.1.0-alpha.5"
+//! ulo-runtime-tokio = "=0.1.0-alpha.5"
 //! ```
 //!
 //! No cargo feature is for applications: `integration` and `conformance-probe` build the crate's

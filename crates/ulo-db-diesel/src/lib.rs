@@ -7,9 +7,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-config = "=0.1.0-alpha.4"
-//! ulo-db-diesel = { version = "=0.1.0-alpha.4", features = ["postgres"] }
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-config = "=0.1.0-alpha.5"
+//! ulo-db-diesel = { version = "=0.1.0-alpha.5", features = ["postgres"] }
 //! diesel = "2"
 //! diesel-async = "0.9"
 //! diesel_migrations = "2"

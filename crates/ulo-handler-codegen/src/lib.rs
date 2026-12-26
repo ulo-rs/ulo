@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo-handler-codegen = "=0.1.0-alpha.4"
+//! ulo-handler-codegen = "=0.1.0-alpha.5"
 //! proc-macro2 = "1"
 //! quote = "1"
 //! syn = { version = "2", features = ["full"] }

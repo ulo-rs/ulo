@@ -18,11 +18,11 @@ The suite is a dev-dependency of the server crate. The example below runs it aga
 
 ```toml
 [dev-dependencies]
-ulo = "=0.1.0-alpha.4"
-ulo-http = "=0.1.0-alpha.4"
-ulo-runtime-tokio = "=0.1.0-alpha.4"
-ulo-ws-conformance = "=0.1.0-alpha.4"
-ulo-ws-hyper = "=0.1.0-alpha.4"
+ulo = "=0.1.0-alpha.5"
+ulo-http = "=0.1.0-alpha.5"
+ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo-ws-conformance = "=0.1.0-alpha.5"
+ulo-ws-hyper = "=0.1.0-alpha.5"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 ```

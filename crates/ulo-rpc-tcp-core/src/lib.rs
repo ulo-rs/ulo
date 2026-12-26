@@ -8,8 +8,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo-net = "=0.1.0-alpha.4"
-//! ulo-rpc-tcp-core = "=0.1.0-alpha.4"
+//! ulo-net = "=0.1.0-alpha.5"
+//! ulo-rpc-tcp-core = "=0.1.0-alpha.5"
 //! ```
 //!
 //! The crate has no cargo features.

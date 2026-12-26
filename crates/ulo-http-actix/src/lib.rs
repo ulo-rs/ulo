@@ -8,9 +8,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-http-actix = "=0.1.0-alpha.4"
-//! ulo-runtime-tokio = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-http-actix = "=0.1.0-alpha.5"
+//! ulo-runtime-tokio = "=0.1.0-alpha.5"
 //! actix-web = "4"
 //! ```
 //!

@@ -9,9 +9,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
 //! # `smol` for `OnSmol`, as below; `tokio` for `OnTokio`.
-//! ulo-conformance-support = { version = "=0.1.0-alpha.4", features = ["smol"] }
+//! ulo-conformance-support = { version = "=0.1.0-alpha.5", features = ["smol"] }
 //! ```
 //!
 //! # Cargo features

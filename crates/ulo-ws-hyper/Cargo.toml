@@ -22,15 +22,15 @@ tokio = ["dep:ulo-listener-tokio"]
 conformance-probe = ["ulo-ws/conformance-probe"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
 # `Upgraded`, the `futures-io` stream `ulo-ws`'s driver serves; `HttpBody`, the responses' bodies;
 # and the HTTP server's refusal of a request with no `Host`, which this server answers too.
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
-ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.4" }
-ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.4", optional = true }
-ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.4" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
-ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.4" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.5" }
+ulo-server-hyper = { path = "../ulo-server-hyper", version = "=0.1.0-alpha.5" }
+ulo-listener-tokio = { path = "../ulo-listener-tokio", version = "=0.1.0-alpha.5", optional = true }
+ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.5" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.5" }
+ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.5" }
 futures-util.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }

@@ -12,9 +12,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-ws = "=0.1.0-alpha.4"
-//! ulo-ws-redis = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-ws = "=0.1.0-alpha.5"
+//! ulo-ws-redis = "=0.1.0-alpha.5"
 //! ```
 //!
 //! ```

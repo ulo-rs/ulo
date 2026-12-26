@@ -5,9 +5,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-config = "=0.1.0-alpha.4"
-//! ulo-db-mongodb = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-config = "=0.1.0-alpha.5"
+//! ulo-db-mongodb = "=0.1.0-alpha.5"
 //! mongodb = "3"
 //! ```
 //!

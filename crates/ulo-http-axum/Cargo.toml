@@ -11,8 +11,8 @@ keywords = ["ulo", "axum", "embedding", "web"]
 categories = ["web-programming::http-server"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.5" }
 axum = { workspace = true, features = ["tokio", "http1", "http2", "original-uri"] }
 http.workspace = true
 # The upgrade future axum's server leaves in the request's extensions, and its I/O as tokio's traits.
