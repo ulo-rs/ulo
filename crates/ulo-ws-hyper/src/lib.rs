@@ -10,9 +10,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-ws = "=0.1.0-alpha.3"
-//! ulo-ws-hyper = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-ws = "=0.1.0-alpha.4"
+//! ulo-ws-hyper = "=0.1.0-alpha.4"
 //! ```
 //!
 //! Bind it beside the HTTP server, or alone when every gateway is `port = own`:

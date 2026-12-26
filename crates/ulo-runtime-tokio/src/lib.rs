@@ -9,8 +9,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! ```
 //!
 //! No cargo features. The crate enables tokio's `rt-multi-thread`, `time`, `signal`, `net` and

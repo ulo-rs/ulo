@@ -4,9 +4,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-rpc = "=0.1.0-alpha.3"
-//! ulo-rpc-tcp-smol = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-rpc = "=0.1.0-alpha.4"
+//! ulo-rpc-tcp-smol = "=0.1.0-alpha.4"
 //! ```
 //!
 //! The crate has no cargo features. No tokio is involved: the sockets are `async-io`'s, whose

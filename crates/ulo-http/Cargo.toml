@@ -11,10 +11,10 @@ keywords = ["ulo", "http", "web", "framework"]
 categories = ["web-programming::http-server", "asynchronous"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.3" }
-ulo-http-macros = { path = "../ulo-http-macros", version = "=0.1.0-alpha.3" }
-ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.3" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.3" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
+ulo-http-macros = { path = "../ulo-http-macros", version = "=0.1.0-alpha.4" }
+ulo-net = { path = "../ulo-net", version = "=0.1.0-alpha.4" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
 bytes.workspace = true
 futures-core.workspace = true
 # The I/O traits an upgraded connection implements.

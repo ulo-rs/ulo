@@ -4,9 +4,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-config = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-config = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! serde = { version = "1", features = ["derive"] }
 //! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 //! ```

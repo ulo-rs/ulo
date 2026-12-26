@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo-transport = "=0.1.0-alpha.3"
+//! ulo-transport = "=0.1.0-alpha.4"
 //! ```
 //!
 //! A pre-release is pinned with `=`: Cargo takes a later pre-release of the same version for a

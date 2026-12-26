@@ -3,10 +3,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-rpc = "=0.1.0-alpha.3"
-//! ulo-rpc-redis = "=0.1.0-alpha.3"            # features = ["tls"] for `rediss://`
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-rpc = "=0.1.0-alpha.4"
+//! ulo-rpc-redis = "=0.1.0-alpha.4"            # features = ["tls"] for `rediss://`
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! ```
 //!
 //! Cargo features:

@@ -13,11 +13,11 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-runtime-tokio = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-runtime-tokio = "=0.1.0-alpha.4"
 //! # For an HTTP server:
-//! ulo-http = "=0.1.0-alpha.3"
-//! ulo-http-hyper = "=0.1.0-alpha.3"
+//! ulo-http = "=0.1.0-alpha.4"
+//! ulo-http-hyper = "=0.1.0-alpha.4"
 //! # For an `async fn main`:
 //! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 //! ```
@@ -53,7 +53,7 @@
 //!   out of the process's panic messages.
 //!
 //! The guide at <https://ulo-rs.vercel.app/> covers each of these at length.
-//! `cargo install ulo-cli --version 0.1.0-alpha.3` then `ulo new my-app` writes a working project,
+//! `cargo install ulo-cli --version 0.1.0-alpha.4` then `ulo new my-app` writes a working project,
 //! and `examples/` in the repository holds one runnable application per concept.
 //!
 //! # A first application

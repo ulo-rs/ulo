@@ -6,9 +6,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-config = "=0.1.0-alpha.3"
-//! ulo-db-sqlx = { version = "=0.1.0-alpha.3", features = ["postgres"] }
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-config = "=0.1.0-alpha.4"
+//! ulo-db-sqlx = { version = "=0.1.0-alpha.4", features = ["postgres"] }
 //! # Only for `sqlx::migrate!`; see below.
 //! sqlx = { version = "0.9", default-features = false, features = ["macros"] }
 //! ```

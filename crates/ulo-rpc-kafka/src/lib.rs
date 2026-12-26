@@ -5,9 +5,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-rpc = "=0.1.0-alpha.3"
-//! ulo-rpc-kafka = "=0.1.0-alpha.3"
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-rpc = "=0.1.0-alpha.4"
+//! ulo-rpc-kafka = "=0.1.0-alpha.4"
 //! ```
 //!
 //! rdkafka compiles librdkafka from source, which needs a C toolchain. Cargo features:

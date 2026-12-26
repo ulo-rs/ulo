@@ -6,9 +6,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.3"
-//! ulo-config = "=0.1.0-alpha.3"
-//! ulo-db-seaorm = { version = "=0.1.0-alpha.3", features = ["postgres"] }
+//! ulo = "=0.1.0-alpha.4"
+//! ulo-config = "=0.1.0-alpha.4"
+//! ulo-db-seaorm = { version = "=0.1.0-alpha.4", features = ["postgres"] }
 //! sea-orm = "2"
 //! sea-orm-migration = "2"
 //! ```
