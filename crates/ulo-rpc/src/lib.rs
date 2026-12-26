@@ -9,10 +9,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-rpc = "=0.1.0-alpha.4"
-//! ulo-rpc-tcp = "=0.1.0-alpha.4"        # or ulo-rpc-udp, -nats, -redis, -rabbitmq, -mqtt, -kafka
-//! ulo-runtime-tokio = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-rpc = "=0.1.0-alpha.5"
+//! ulo-rpc-tcp = "=0.1.0-alpha.5"        # or ulo-rpc-udp, -nats, -redis, -rabbitmq, -mqtt, -kafka
+//! ulo-runtime-tokio = "=0.1.0-alpha.5"
 //! serde = { version = "1", features = ["derive"] }
 //! tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 //! ```

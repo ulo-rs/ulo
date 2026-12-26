@@ -11,17 +11,17 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
-ulo-grpc = { path = "../ulo-grpc", version = "=0.1.0-alpha.4" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
-ulo-rpc = { path = "../ulo-rpc", version = "=0.1.0-alpha.4" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
-ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
+ulo-grpc = { path = "../ulo-grpc", version = "=0.1.0-alpha.5" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.5" }
+ulo-rpc = { path = "../ulo-rpc", version = "=0.1.0-alpha.5" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.5" }
+ulo-ws = { path = "../ulo-ws", version = "=0.1.0-alpha.5" }
 futures-util.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [build-dependencies]
-ulo-build = { path = "../ulo-build", version = "=0.1.0-alpha.4" }
+ulo-build = { path = "../ulo-build", version = "=0.1.0-alpha.5" }
 
 [lints]
 workspace = true

@@ -6,9 +6,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-http-hyper = "=0.1.0-alpha.4"
-//! ulo-listener-tokio = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-http-hyper = "=0.1.0-alpha.5"
+//! ulo-listener-tokio = "=0.1.0-alpha.5"
 //! ```
 //!
 //! No cargo features.

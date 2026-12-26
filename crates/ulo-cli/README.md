@@ -4,7 +4,7 @@
 source changes.
 
 ```bash
-cargo install ulo-cli --version 0.1.0-alpha.4
+cargo install ulo-cli --version 0.1.0-alpha.5
 ```
 
 ## Create a project

@@ -20,7 +20,7 @@ backend, the reference host, which stands in for yours:
 
 ```toml
 [dev-dependencies]
-ulo-http-conformance = { version = "=0.1.0-alpha.4", features = ["tokio"] }
+ulo-http-conformance = { version = "=0.1.0-alpha.5", features = ["tokio"] }
 ```
 
 The crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which may

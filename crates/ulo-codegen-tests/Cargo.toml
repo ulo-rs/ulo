@@ -11,7 +11,7 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
-ulo-grpc = { path = "../ulo-grpc", version = "=0.1.0-alpha.4" }
+ulo-grpc = { path = "../ulo-grpc", version = "=0.1.0-alpha.5" }
 # No `prost`, `prost-types`, `tonic` or `tonic-prost` here: the library is the generated code
 # alone, and it compiling is the check that the code `ulo-build` writes reaches them through
 # `ulo-grpc`'s re-exports.
@@ -66,7 +66,7 @@ ulo-test-certs = { path = "../ulo-test-certs" }
 command-fds.workspace = true
 
 [build-dependencies]
-ulo-build = { path = "../ulo-build", version = "=0.1.0-alpha.4" }
+ulo-build = { path = "../ulo-build", version = "=0.1.0-alpha.5" }
 
 [lints]
 workspace = true

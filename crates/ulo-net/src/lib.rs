@@ -12,7 +12,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo-net = "=0.1.0-alpha.4"
+//! ulo-net = "=0.1.0-alpha.5"
 //! ```
 //!
 //! No cargo features.

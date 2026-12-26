@@ -22,8 +22,8 @@ ureq = ["dep:ureq"]
 reqwest-blocking = ["opentelemetry-otlp/reqwest-blocking-client", "dep:reqwest", "dep:rustls-platform-verifier"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
-ulo-otel = { path = "../ulo-otel", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
+ulo-otel = { path = "../ulo-otel", version = "=0.1.0-alpha.5" }
 async-trait.workspace = true
 bytes.workspace = true
 http.workspace = true

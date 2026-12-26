@@ -7,10 +7,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.4"
-//! ulo-http-hyper = { version = "=0.1.0-alpha.4", default-features = false }
-//! ulo-listener-smol = "=0.1.0-alpha.4"
-//! ulo-runtime-smol = "=0.1.0-alpha.4"
+//! ulo = "=0.1.0-alpha.5"
+//! ulo-http-hyper = { version = "=0.1.0-alpha.5", default-features = false }
+//! ulo-listener-smol = "=0.1.0-alpha.5"
+//! ulo-runtime-smol = "=0.1.0-alpha.5"
 //! ```
 //!
 //! No cargo features. `ulo-http-hyper`'s default `tokio` feature builds the tokio listener beside

@@ -14,9 +14,9 @@ which stands in for your link:
 
 ```toml
 [dev-dependencies]
-ulo = "=0.1.0-alpha.4"
-ulo-rpc-conformance = { version = "=0.1.0-alpha.4", features = ["tokio"] }
-ulo-rpc-tcp = "=0.1.0-alpha.4"
+ulo = "=0.1.0-alpha.5"
+ulo-rpc-conformance = { version = "=0.1.0-alpha.5", features = ["tokio"] }
+ulo-rpc-tcp = "=0.1.0-alpha.5"
 ```
 
 Each crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which may

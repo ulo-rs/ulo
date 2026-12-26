@@ -11,9 +11,9 @@ keywords = ["ulo", "rpc", "microservices", "framework"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
-ulo-rpc-macros = { path = "../ulo-rpc-macros", version = "=0.1.0-alpha.4" }
-ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
+ulo-rpc-macros = { path = "../ulo-rpc-macros", version = "=0.1.0-alpha.5" }
+ulo-transport = { path = "../ulo-transport", version = "=0.1.0-alpha.5" }
 # `serde` so `Bytes` and `Payload<Bytes>` travel as a CBOR byte string.
 bytes = { workspace = true, features = ["serde"] }
 ciborium.workspace = true

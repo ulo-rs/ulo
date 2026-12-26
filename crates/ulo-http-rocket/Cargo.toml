@@ -12,8 +12,8 @@ keywords = ["ulo", "rocket", "embedding", "web"]
 categories = ["web-programming::http-server"]
 
 [dependencies]
-ulo = { path = "../ulo", version = "=0.1.0-alpha.4" }
-ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.4" }
+ulo = { path = "../ulo", version = "=0.1.0-alpha.5" }
+ulo-http = { path = "../ulo-http", version = "=0.1.0-alpha.5" }
 bytes.workspace = true
 http.workspace = true
 http-body.workspace = true
