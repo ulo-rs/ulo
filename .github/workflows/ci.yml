@@ -935,7 +935,8 @@ jobs:
           workspaces: ". -> target/template-matrix"
           key: ${{ matrix.project }}
       # `ulo new` into a temporary directory, the workspace's crates patched in over crates.io,
-      # then `cargo test --locked` and `cargo clippy --all-targets --locked -- -D warnings`. A
+      # then `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings` and a start
+      # of the built binary. A
       # project whose tests print no `test <name> ... ok` line fails, as `unsafe_allowed.py miri`
       # fails an entry that ran none: both count with `scripts/ran_a_test.py`. A failing project's
       # whole log is printed. Before the build, the script's checks run against planted output.
