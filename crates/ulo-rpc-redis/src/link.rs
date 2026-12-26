@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -58,11 +58,11 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 /// `in_end`, and a `cancel` after the request it names. One publisher connection and one Pub/Sub
 /// connection keep that order to the server, the control channel included.
 ///
-/// The link's connections and tasks live on the tokio runtime it holds, the one current where it
-/// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
-/// be polled on any executor or on a plain thread. A link built outside a runtime and given none
-/// refuses in `usable`, so a client is refused where it
-/// takes the link and a server's `listen()` fails, and in `connect`.
+/// The link's connections and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread. A link that finds no runtime either way refuses in `usable`, so a
+/// client is refused where it takes the link and a server's `listen()` fails, and in `connect`.
 ///
 /// A link dropped without `close`, as a server's is when its app drops before the close step,
 /// aborts the tasks reading its Pub/Sub connections and its writers, so its connections close.
@@ -95,7 +95,7 @@ fn manager_config(within: Duration) -> ConnectionManagerConfig {
 pub struct Redis {
     pub(crate) url: String,
     pub(crate) codec: Codec,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     pub(crate) connect_within: Duration,
     /// The app's clock, from `prepare`, which times a server's `listen`; a server listening without
     /// one times it on the link's runtime. Asserted unwind-safe, as `app_runtime` is: it is only
@@ -151,7 +151,7 @@ impl Redis {
         Redis {
             url: url.into(),
             codec: Codec::Json,
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             connect_within: CONNECT_WITHIN,
             timer: AssertUnwindSafe(None),
             app_runtime: AssertUnwindSafe(None),
@@ -199,10 +199,10 @@ impl Redis {
         self
     }
 
-    /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built.
+    /// The tokio runtime the link's connections and tasks run on, in place of the one current where
+    /// it was built or at its first use.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
@@ -226,7 +226,11 @@ impl Redis {
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// What a `ConnectTimedOut` names the server by: the url's host and port, never its

@@ -30,6 +30,14 @@ For each project, in a fresh temporary directory:
     definition, the one `unsafe_allowed.py miri` counts with. No `--quiet`: it prints dots in place
     of the lines being counted.
  5. `cargo clippy --all-targets --locked -- -D warnings`.
+ 6. The built binary is started, since `cargo test` builds the application inside its own runtime and
+    never runs `main`. A project that needs no server must write a `listening` line, its `host:port`
+    overridden to port 0. A broker transport or a server database, with nothing to reach, must end
+    on the error that says so: the server's `failed to bind` or the store's `readiness check of`,
+    which come after the wiring and, for a broker, after the link's `prepare`. One that finds a
+    server on this machine must listen instead, or, a broker's writing no address, keep running.
+    `generate` is not started: it registers controllers for transports its project does not serve,
+    which the app refuses. Nor is `grpc-client`, whose `main` is `grpc`'s.
 
 `generate` writes an http project, runs each of the five kinds of `ulo generate` (controller on both
 transports), declares each file with the `mod ..;` line the CLI prints in `src/main.rs`, registers
@@ -88,6 +96,13 @@ GENERATED = [
 ]
 
 COMMAND_TIMEOUT = 3600
+
+# How long a started project has to write `listening`, or to end on the server it cannot reach. Kafka's
+# `connect_within` and a store's readiness bound are 30 seconds each, and nothing is written before.
+START_WAIT = 60
+# The line `run` writes for each address. A link's warning may use the word alone.
+LISTENING = re.compile(r"\blistening .*\baddress=")
+BROKERS = ["rpc-nats", "rpc-redis", "rpc-rabbitmq", "rpc-mqtt", "rpc-kafka"]
 
 
 def matrix():
@@ -174,6 +189,66 @@ def check_test_output(out):
     if ran == 0:
         return "`cargo test` ran no test: no `test <name> ... ok` line in its output"
     return None
+
+
+def needs_server(name):
+    """Whether the project named has a broker or database server to reach before it listens."""
+    return name in BROKERS or ("+" in name and not name.endswith("sqlite"))
+
+
+def start_finding(name, output, exited):
+    """The finding for a started project's output, `None` when it holds. `exited` is its exit status,
+    `None` while it still runs."""
+    if "panicked at" in output:
+        return "the started application panicked"
+    if "configuration failed" in output:
+        return "the started application reports a configuration failure"
+    if exited is None and (name in BROKERS or LISTENING.search(output)):
+        return None
+    if needs_server(name) and exited == 1:
+        unreached = "failed to bind" if name in BROKERS else "readiness check of"
+        if unreached in output:
+            return None
+    state = "still running" if exited is None else f"exited {exited}"
+    if needs_server(name):
+        return f"the started application neither listened nor reported its server unreachable ({state})"
+    return f"the started application wrote no `listening` line or did not stay up ({state})"
+
+
+def free_ports(config, env):
+    """`env` with each loopback `host:port` in the project's `[server]` table moved to port 0, so a
+    port already taken on this machine is not a finding."""
+    env = dict(env)
+    for key in re.findall(r'^(\w+) = "127\.0\.0\.1:\d+"$', config, re.MULTILINE):
+        env[f"APP_SERVER__{key.upper()}"] = "127.0.0.1:0"
+    return env
+
+
+def start_project(name, directory, env, log):
+    """Step 6 in `directory`; raises `Failure` on a start that does not hold."""
+    server = needs_server(name)
+    must(["cargo", "build", "--locked"], directory, env, log)
+    if not server:
+        env = free_ports((directory / "config" / "app.toml").read_text(), env)
+    binary = Path(env["CARGO_TARGET_DIR"]).resolve() / "debug" / project_name(name)
+    captured = directory / "start.log"
+    with open(captured, "w") as out:
+        process = subprocess.Popen([str(binary)], cwd=directory, env=env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + START_WAIT
+            while time.monotonic() < deadline and process.poll() is None:
+                if LISTENING.search(captured.read_text(errors="replace")):
+                    break
+                time.sleep(0.2)
+            exited = process.poll()
+        finally:
+            process.kill()
+            process.wait()
+    output = captured.read_text(errors="replace")
+    log.write(f"$ {binary}\n{output}\n")
+    finding = start_finding(name, output, exited)
+    if finding:
+        raise Failure(finding)
 
 
 def check_project(directory, env, log, clippy_args):
@@ -313,6 +388,9 @@ def one(name, ulo, base, env, patch, logdir, verbose):
                 clippy = ["-D", "warnings"]
             ran = check_project(directory, env, log, clippy)
             detail = f"{ran} tests ran"
+            if name not in (GENERATE, GRPC_CLIENT):
+                start_project(name, directory, env, log)
+                detail += ", started"
             ok = True
         except Failure as failure:
             detail, ok = str(failure), False
@@ -389,12 +467,40 @@ def self_test():
     except Failure:
         pass
     expect("matrix size", len(matrix()), 10 + 11 + 2)
+    listening = 'INFO ulo_runtime_tokio: listening ulo.transport="Rpc" address=127.0.0.1:1'
+    refused = "Error: error: configuration failed with 1 error\n  the TCP link has no tokio runtime"
+    unbound = "Error: transport `Rpc` failed to bind: Connection refused (os error 61)"
+    unready = "Error: readiness check of `Pool<Postgres>` failed after 5 attempts: timed out after 30s"
+    for label, name, output, exited in [
+        ("a listening start", "rpc-tcp", listening, None),
+        ("an unreachable broker", "rpc-nats", unbound, 1),
+        ("a reachable broker", "rpc-nats", "", None),
+        ("an unreachable database", "http+sqlx-postgres", unready, 1),
+        ("a reachable database", "http+sqlx-postgres", listening, None),
+    ]:
+        expect(label, start_finding(name, output, exited), None)
+    for label, name, output, exited in [
+        ("a refused start", "rpc-tcp", refused, 1),
+        ("a refused broker start", "rpc-nats", refused, 1),
+        ("a silent start", "rpc-tcp", "", None),
+        ("a start that ends after listening", "rpc-tcp", listening, 1),
+        ("a panicking start", "rpc-nats", "thread 'main' panicked at src/main.rs", 101),
+        ("a broker project that ends in silence", "rpc-nats", "", 0),
+        ("a broker project that does not wire", "rpc-nats", "Error: error: wiring failed with 1 error", 1),
+        ("a warning that says listening", "http+redis", "WARN every server instance listening on its pattern", None),
+        ("a database project that says nothing", "http+sqlx-postgres", "", None),
+    ]:
+        expect(f"{label} is refused", start_finding(name, output, exited) is not None, True)
+    expect("needs_server", [needs_server(n) for n in ["rpc-tcp", "rpc-nats", "http+sqlx-sqlite", "http+redis"]],
+           [False, True, False, True])
+    expect("free_ports", free_ports('[server]\naddress = "127.0.0.1:7000"\nurl = "nats://127.0.0.1:4222"\n', {}),
+           {"APP_SERVER__ADDRESS": "127.0.0.1:0"})
 
     if failures:
         for failure in failures:
             print("self-test:", failure)
         return 1
-    print("self-test: 4 violating outputs refused, 2 valid outputs accepted, the generate and client edits exact")
+    print("self-test: 13 violating outputs refused, 7 valid outputs accepted, the generate and client edits exact")
     return 0
 
 

@@ -3,7 +3,7 @@ use std::future::Future;
 use std::net::Ipv6Addr;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -108,10 +108,11 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its `in_end`, and a `cancel` after the request it names. A request's topic and the
 /// control topic are separate, so the broker can still deliver a `cancel` ahead of its request.
 ///
-/// The link's clients and tasks live on the tokio runtime it holds, the one current where it was
-/// built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may be
-/// polled on any executor or on a plain thread. A link built outside a runtime and given none is
-/// refused where a client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
+/// The link's clients and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread. A link that finds no runtime either way is refused where a client
+/// takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
 /// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `listen`.
 ///
 /// A server's `listen` returns once every consumer of its own is assigned, so a control record or
@@ -130,7 +131,7 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 /// next call connects again.
 pub struct Kafka {
     pub(crate) brokers: String,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     pub(crate) group: Option<String>,
     pub(crate) reply_topic: Option<String>,
     pub(crate) codec: Codec,
@@ -211,8 +212,9 @@ impl Kafka {
     /// `ssl://` entries mixed with plaintext ones are refused there too. Nothing connects here: the
     /// server side connects at `listen`, the client side on its first call.
     ///
-    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
-    /// it one with [`with_handle`](Self::with_handle).
+    /// The runtime the link spawns on is the tokio runtime current here; built outside one, the
+    /// link takes the runtime current at its first use, and [`with_handle`](Self::with_handle)
+    /// names one for a link used outside every runtime.
     ///
     /// ```
     /// let link = ulo_rpc_kafka::Kafka::brokers("kafka-1:9092, kafka-2:9092");
@@ -221,7 +223,7 @@ impl Kafka {
     pub fn brokers(brokers: impl Into<String>) -> Self {
         Kafka {
             brokers: brokers.into(),
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             group: None,
             reply_topic: None,
             codec: Codec::Json,
@@ -384,15 +386,19 @@ impl Kafka {
         self
     }
 
-    /// The tokio runtime the link's clients and tasks run on, in place of the one current where
-    /// it was built. A link built outside a runtime needs this.
+    /// The tokio runtime the link's clients and tasks run on, in place of the one current where it
+    /// was built or at its first use. A link never used inside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 }
 

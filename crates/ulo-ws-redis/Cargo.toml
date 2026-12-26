@@ -28,6 +28,9 @@ tracing.workspace = true
 integration = []
 
 [dev-dependencies]
+# An app with no tokio runtime, whose refusal the handle tests assert.
+ulo-runtime-smol = { path = "../ulo-runtime-smol" }
+async-executor.workspace = true
 # The relay helpers that start a container on a port no host listener shadows.
 ulo-rpc-conformance = { path = "../ulo-rpc-conformance" }
 ulo-ws-hyper = { path = "../ulo-ws-hyper" }

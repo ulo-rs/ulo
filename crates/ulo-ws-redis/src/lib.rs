@@ -50,11 +50,11 @@
 //! app's `Timer`, so the adapter's runtime needs no time driver.
 //!
 //! The adapter's connections and its subscription task live on the tokio runtime it holds, the one
-//! current where it was built or the one [`Redis::with_handle`] names, so `publish` and the
-//! subscription's stream may be polled on any executor. An adapter built outside a runtime and
-//! given none fails its `prepare`, naming `.with_handle(..)`, which `WsModule`'s init hook calls,
-//! so the app fails `connect` whether or not it serves a gateway. A publish reaching such an
-//! adapter anyway fails with the same refusal.
+//! [`Redis::with_handle`] names or the one current where it was built, or else the one current at
+//! its first use, which it keeps, so `publish` and the subscription's stream may be polled on any
+//! executor. An adapter that finds no runtime either way fails its `prepare`, naming
+//! `.with_handle(..)`, which `WsModule`'s init hook calls, so the app fails `connect` whether or
+//! not it serves a gateway. A publish reaching such an adapter anyway fails with the same refusal.
 //!
 //! The `integration` feature builds the crate's tests against a Redis server started in a
 //! container, and needs a running Docker daemon; applications leave it off.
@@ -64,7 +64,7 @@
 use std::fmt;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -90,7 +90,7 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 ///
 /// The URL is read in `prepare`, which refuses one the redis client does not read, and the
 /// connection is made lazily, at the first publish or subscribe; `rediss://` selects TLS. A clone
-/// shares the original's publishing connection.
+/// shares the original's publishing connection and its runtime, taken at the first use of either.
 ///
 /// ```
 /// use std::time::Duration;
@@ -101,7 +101,8 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Redis {
     pub(crate) url: String,
-    runtime: Option<Tokio>,
+    /// Shared by clones as `publisher` is: the connection's driver runs on this runtime.
+    runtime: Arc<OnceLock<Tokio>>,
     connect_within: Duration,
     publisher: Arc<Mutex<Option<MultiplexedConnection>>>,
 }
@@ -111,7 +112,7 @@ impl Redis {
     pub fn url(url: impl Into<String>) -> Self {
         Redis {
             url: url.into(),
-            runtime: Tokio::try_current(),
+            runtime: Arc::new(Tokio::try_current().map(OnceLock::from).unwrap_or_default()),
             connect_within: CONNECT_WITHIN,
             publisher: Arc::new(Mutex::new(None)),
         }
@@ -128,14 +129,18 @@ impl Redis {
     }
 
     /// The tokio runtime the adapter's connections and subscription run on, in place of the one
-    /// current where it was built.
+    /// current where it was built or at its first use.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = Arc::new(OnceLock::from(Tokio::from_handle(handle)));
         self
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// The URL as the redis client reads it, the one reading `prepare`, a publish and the

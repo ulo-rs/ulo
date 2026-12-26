@@ -18,9 +18,10 @@
 //!   the feature.
 //! - `integration` and `conformance-probe` build the crate's own test suite.
 //!
-//! The crate is tokio-bound: the link spawns its tasks through `ulo-runtime-tokio`, so it is built
-//! inside a tokio runtime or given one with [`Kafka::with_handle`]. librdkafka's own connections
-//! run on threads of its own.
+//! The crate is tokio-bound: the link spawns its tasks through `ulo-runtime-tokio`, so it needs a
+//! tokio runtime: the one current where it is built, or else the one current where
+//! `RpcClient::new` takes it or the app's `connect` or `listen` first reaches it, or one given with
+//! [`Kafka::with_handle`]. librdkafka's own connections run on threads of its own.
 //!
 //! ```
 //! use ulo::module;

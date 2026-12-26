@@ -124,14 +124,15 @@ pub trait Link: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// What the link refuses before any I/O and without an app, such as a tokio-based link built
-    /// outside a runtime and given none, a NATS, MQTT, Redis or Kafka url that does not parse, a
-    /// zero `connect_within`, or a TCP client endpoint that is neither an IP address and port nor a
-    /// host name and port. Each link's own `usable` lists what it refuses. [`RpcClient::new`](crate::RpcClient::new) calls it and
-    /// refuses the client, and `RpcClientModule` calls it from its init hook, failing the app's
-    /// `connect`, so a client's link that can never connect fails where it is set up rather than as
-    /// each call's `Unavailable`. It runs when a client takes the link, not when the link is built,
-    /// so `Tcp::new(addr).with_handle(h)` written off a runtime passes.
+    /// What the link refuses before any I/O and without an app, such as a tokio-based link with no
+    /// runtime, given none and first used outside one, a NATS, MQTT, Redis or Kafka url that does
+    /// not parse, a zero `connect_within`, or a TCP client endpoint that is neither an IP address
+    /// and port nor a host name and port. Each link's own `usable` lists what it refuses.
+    /// [`RpcClient::new`](crate::RpcClient::new) calls it and refuses the client, and
+    /// `RpcClientModule` calls it from its init hook, failing the app's `connect`, so a client's
+    /// link that can never connect fails where it is set up rather than as each call's
+    /// `Unavailable`. It runs when a client takes the link, not when the link is built, so
+    /// `Tcp::new(addr).with_handle(h)` written off a runtime passes.
     fn usable(&self) -> Result<(), BoxError> {
         Ok(())
     }

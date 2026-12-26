@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -184,11 +184,11 @@ const WRITE_QUEUE: usize = 64;
 /// `in_end`, and a `cancel` after the request it names. A request's lane and the control exchange
 /// are separate queues, so the broker can still deliver a `cancel` ahead of its request.
 ///
-/// The link's connections and tasks live on the tokio runtime it holds, the one current where it
-/// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
-/// be polled on any executor or on a plain thread. A link built outside a runtime and given none
-/// refuses in `usable`, so a client is refused where it
-/// takes the link and a server's `listen()` fails, and in `connect`.
+/// The link's connections and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread. A link that finds no runtime either way refuses in `usable`, so a
+/// client is refused where it takes the link and a server's `listen()` fails, and in `connect`.
 ///
 /// A server's `listen` needs the app's `Timer`, which `prepare` reads, and refuses with
 /// [`NoTimer`] on an app that has none.
@@ -206,7 +206,7 @@ pub struct RabbitMq {
     pub(crate) url: String,
     pub(crate) codec: Codec,
     pub(crate) prefetch: u16,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     pub(crate) connect_within: Duration,
     /// The app's clock, kept by `prepare` for `listen`.
     pub(crate) timer: Option<Arc<dyn Timer>>,
@@ -435,7 +435,7 @@ impl RabbitMq {
             url: url.into(),
             codec: Codec::Json,
             prefetch: UNLIMITED_PREFETCH,
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             connect_within: CONNECT_WITHIN,
             timer: None,
             app_runtime: None,
@@ -521,15 +521,19 @@ impl RabbitMq {
         self
     }
 
-    /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built.
+    /// The tokio runtime the link's connections and tasks run on, in place of the one current where
+    /// it was built or at its first use.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// The client side on a connection its connect opened: its writer and reply router spawned on
@@ -859,7 +863,7 @@ impl Link for RabbitMq {
             side.close_after_writes(tasks)
         });
         let mut failure = None;
-        if let (Some(connection), Some(runtime)) = (untaken, &self.runtime)
+        if let (Some(connection), Some(runtime)) = (untaken, self.runtime.get())
             && let Err(error) = close_on(runtime, async move { connection.close(200, "close".into()).await }).await
         {
             failure = Some(error);

@@ -71,14 +71,15 @@ const DOMAIN: &str = "ulo.rpc";
 /// # drop(link);
 /// ```
 ///
-/// The link's connections and tasks live on the tokio runtime it holds, the one current where it
-/// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
-/// be polled on any executor or on a plain thread: each connection is opened there and its task
-/// runs there, and a publish, a subscription, a flush or a drain reaches that task through
-/// async-nats's command channel. A link built outside a runtime and given none is refused where a
-/// client takes it ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers
-/// [`UnusableLink`](ulo_rpc::UnusableLink)), and fails a server's `listen`. A link dropped without
-/// `close` aborts its lanes and reply routers, and the connections they held close with them.
+/// The link's connections and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread: each connection is opened there and its task runs there, and a
+/// publish, a subscription, a flush or a drain reaches that task through async-nats's command
+/// channel. A link that finds no runtime either way is refused where a client takes it
+/// ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers [`UnusableLink`](ulo_rpc::UnusableLink)),
+/// and fails a server's `listen`. A link dropped without `close` aborts its lanes and reply
+/// routers, and the connections they held close with them.
 ///
 /// A panic in one of the link's tasks, a request lane, the control lane or a reply router, ends a
 /// server as a transport failure, the app's shutdown outcome naming the link and the task and
@@ -127,7 +128,7 @@ pub struct Nats {
     pub(crate) url: String,
     pub(crate) group: Option<String>,
     pub(crate) codec: Codec,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     /// The root module's full type path, written by `prepare` when no `group` is set.
     pub(crate) default_group: Option<String>,
     /// The server's `max_payload` from its `INFO`, zero until a connection reads it.
@@ -241,8 +242,9 @@ impl Nats {
     /// `RpcClient::new` as `UnusableLink`, or `RpcClientModule` failing the app's `connect`. The
     /// server side connects at `listen`, the client side on its first call.
     ///
-    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
-    /// it one with [`with_handle`](Self::with_handle).
+    /// The runtime the link spawns on is the tokio runtime current here; built outside one, the
+    /// link takes the runtime current at its first use, and [`with_handle`](Self::with_handle)
+    /// names one for a link used outside every runtime.
     ///
     /// ```
     /// let link = ulo_rpc_nats::Nats::url("tls://bus.internal:4222");
@@ -253,7 +255,7 @@ impl Nats {
             url: url.into(),
             group: None,
             codec: Codec::Json,
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             default_group: None,
             max_payload: Arc::new(AtomicU64::new(0)),
             roots: Roots::platform(),
@@ -368,10 +370,10 @@ impl Nats {
         self
     }
 
-    /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built. A link built outside a runtime needs this.
+    /// The tokio runtime the link's connections and tasks run on, in place of the one current where
+    /// it was built or at its first use. A link never used inside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
@@ -418,7 +420,11 @@ impl Nats {
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// The load of root certificates the servers in `url` connect with, started for every url:

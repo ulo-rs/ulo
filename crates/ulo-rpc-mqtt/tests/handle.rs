@@ -1,4 +1,5 @@
 //! A link built on a thread with no tokio runtime current, and given none with `with_handle`,
+//! takes the one current at its first use and keeps it. First used on a thread with none, it
 //! refuses to connect, whatever runtime the client hands it, and a client built on it is refused
 //! where it is built, each naming `.with_handle(..)`, before any I/O.
 
@@ -30,4 +31,18 @@ fn a_client_on_a_link_built_outside_a_runtime_and_given_none_is_refused_where_it
         Ok(_) => panic!("a client was built on a link with no tokio runtime"),
         Err(refused) => assert!(refused.to_string().contains("`.with_handle(..)`"), "the refusal names `.with_handle(..)`: {refused}"),
     }
+}
+
+/// The shape of `run(AppModule::new(config), Server::new(..))`, where the link is an argument
+/// evaluated before the runtime exists.
+#[test]
+fn a_link_built_outside_a_runtime_takes_the_one_current_at_its_first_use_and_keeps_it() {
+    assert!(tokio::runtime::Handle::try_current().is_err(), "the test's thread has a tokio runtime current");
+    let link = Mqtt::url("mqtt://127.0.0.1:1883");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
+    {
+        let _entered = runtime.enter();
+        link.usable().expect("a link first used inside a runtime takes it");
+    }
+    link.usable().expect("the link keeps the runtime it took");
 }

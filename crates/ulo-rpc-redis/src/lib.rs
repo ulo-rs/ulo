@@ -18,8 +18,10 @@
 //! - `integration` and `conformance-probe` build the crate's own tests and are not for
 //!   applications.
 //!
-//! The crate is tokio-bound: the link spawns through `ulo-runtime-tokio`, so it is built inside a
-//! tokio runtime or given one with [`Redis::with_handle`].
+//! The crate is tokio-bound: the link spawns through `ulo-runtime-tokio`, so it needs a tokio
+//! runtime: the one current where it is built, or else the one current where `RpcClient::new` takes
+//! it or the app's `connect` or `listen` first reaches it, or one given with
+//! [`Redis::with_handle`].
 //!
 //! A server binds the link through [`ulo_rpc::Server`], and a client calls through
 //! [`ulo_rpc::RpcClient`] or [`ulo_rpc::RpcClientModule`]:

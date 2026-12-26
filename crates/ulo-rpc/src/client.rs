@@ -212,11 +212,10 @@ impl fmt::Display for ZeroBytes {
 impl Error for ZeroBytes {}
 
 /// A link a client cannot use, refused before any call because its [`Link::usable`] failed. Among
-/// the causes: a tokio-based link built outside a runtime and given none, a NATS, MQTT, Redis or
-/// Kafka url that does not parse, a zero `connect_within`, or a TCP endpoint that is neither an IP
-/// address and port nor a host name and port.
-/// [`RpcClient::new`] answers it, and `RpcClientModule`'s init hook fails the app's `connect` with
-/// it.
+/// the causes: a tokio-based link with no runtime, given none and first used outside one, a NATS,
+/// MQTT, Redis or Kafka url that does not parse, a zero `connect_within`, or a TCP endpoint that is
+/// neither an IP address and port nor a host name and port. [`RpcClient::new`] answers it, and
+/// `RpcClientModule`'s init hook fails the app's `connect` with it.
 #[derive(Debug)]
 pub struct UnusableLink {
     site: &'static str,
@@ -433,10 +432,10 @@ impl RpcClient {
     ///
     /// A link that can never connect is refused here as [`UnusableLink`], where the mistake is
     /// made, rather than failing each call `Unavailable`. [`Link::usable`] decides. It refuses, for
-    /// example, a tokio-based link built outside a runtime and given none, a NATS, MQTT, Redis or
-    /// Kafka url that does not parse, a zero `connect_within`, and a TCP endpoint that is neither an
-    /// IP address and port nor a host name and port.
-    /// Nothing else about the link is checked before its first call.
+    /// example, a tokio-based link with no runtime, given none and first used outside one, a NATS,
+    /// MQTT, Redis or Kafka url that does not parse, a zero `connect_within`, and a TCP endpoint
+    /// that is neither an IP address and port nor a host name and port. Nothing else about the link
+    /// is checked before its first call.
     ///
     /// The client owns the link. Once its last clone and the last call it made are dropped, it
     /// releases its connection and spawns the link's `close` on `runtime`. A runtime that drops

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -98,11 +98,12 @@ fn library_bound(within: Duration) -> u64 {
 /// # drop(link);
 /// ```
 ///
-/// The link's connections and tasks live on the tokio runtime it holds, the one current where it
-/// was built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may
-/// be polled on any executor or on a plain thread: each connection's event loop runs there, and a
-/// publish, an unsubscribe or a disconnect reaches it through rumqttc's request channel. A link
-/// built outside a runtime and given none is refused where a client takes it
+/// The link's connections and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread: each connection's event loop runs there, and a publish, an
+/// unsubscribe or a disconnect reaches it through rumqttc's request channel. A link that finds no
+/// runtime either way is refused where a client takes it
 /// ([`RpcClient::new`](ulo_rpc::RpcClient::new) answers [`UnusableLink`](ulo_rpc::UnusableLink)),
 /// and fails a server's `listen`.
 ///
@@ -123,7 +124,7 @@ pub struct Mqtt {
     pub(crate) qos: QoS,
     pub(crate) connect_within: Duration,
     pub(crate) codec: Codec,
-    pub(crate) runtime: Option<Tokio>,
+    pub(crate) runtime: OnceLock<Tokio>,
     /// The app's clock, read by `prepare`, which times a server's [`CUT_GRACE`]. A server that
     /// listens without `prepare`, outside an app, times it on `runtime`.
     pub(crate) timer: Option<Arc<dyn Timer>>,
@@ -249,8 +250,9 @@ impl Mqtt {
     /// or `RpcClientModule` failing the app's `connect`. The server side connects at `listen`, the
     /// client side on its first call.
     ///
-    /// The runtime the link spawns on is the tokio runtime current here, if any; outside one, give
-    /// it one with [`with_handle`](Self::with_handle).
+    /// The runtime the link spawns on is the tokio runtime current here; built outside one, the
+    /// link takes the runtime current at its first use, and [`with_handle`](Self::with_handle)
+    /// names one for a link used outside every runtime.
     ///
     /// ```
     /// let link = ulo_rpc_mqtt::Mqtt::url("mqtt://broker:1883");
@@ -262,7 +264,7 @@ impl Mqtt {
             group: None,
             qos: QoS::AtLeastOnce,
             codec: Codec::Json,
-            runtime: Tokio::try_current(),
+            runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default(),
             connect_within: CONNECT_WITHIN,
             timer: None,
             default_group: None,
@@ -357,10 +359,10 @@ impl Mqtt {
         self
     }
 
-    /// The tokio runtime the link's connections and tasks run on, in place of the one current
-    /// where it was built. A link built outside a runtime needs this.
+    /// The tokio runtime the link's connections and tasks run on, in place of the one current where
+    /// it was built or at its first use. A link never used inside a runtime needs this.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
@@ -385,7 +387,11 @@ impl Mqtt {
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 
     /// The TLS configuration `target` connects with: the [`Roots`] for `mqtts://`, none for

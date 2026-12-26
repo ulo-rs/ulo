@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
@@ -50,14 +50,15 @@ use ulo_runtime_tokio::{NoIoDriver, Tokio};
 /// so a server still writing is not reset by it. A client whose runtime has shut down cannot bound
 /// a linger, and drops its connection without one.
 ///
-/// The link's sockets and tasks live on the tokio runtime it holds, the one current where it was
-/// built or the one [`with_handle`](Self::with_handle) names, so its futures and streams may be
-/// polled on any executor or on a plain thread. A link built outside a runtime and given none
-/// refuses in `usable`, so a client is refused where it takes the link and a server's `listen()`
-/// fails, and in `connect`. A runtime built without its IO driver (`enable_io`) is refused the
-/// same way ([`Tokio::require_io`]), a server's as a permanent `Configure`. A client's link also
-/// refuses in `usable` what its `connect` would refuse on every call: an endpoint that is neither
-/// an IP address and port nor a host name and port, an inherited socket, `tls` set, and, with
+/// The link's sockets and tasks live on the tokio runtime it holds, the one
+/// [`with_handle`](Self::with_handle) names or the one current where it was built, or else the one
+/// current at its first use, which it keeps, so its futures and streams may be polled on any
+/// executor or on a plain thread. A link that finds no runtime either way refuses in `usable`, so a
+/// client is refused where it takes the link and a server's `listen()` fails, and in `connect`. A
+/// runtime built without its IO driver (`enable_io`) is refused the same way
+/// ([`Tokio::require_io`]), a server's as a permanent `Configure`. A client's link also refuses in
+/// `usable` what its `connect` would refuse on every call: an endpoint that is neither an IP
+/// address and port nor a host name and port, an inherited socket, `tls` set, and, with
 /// `client_tls` set, a host name that is no DNS name and roots that do not load.
 ///
 /// A host name, `billing:7000`, is resolved through the system resolver, `ToSocketAddrs`, so
@@ -70,7 +71,7 @@ use ulo_runtime_tokio::{NoIoDriver, Tokio};
 /// fails that connect, the call failing `Unavailable` with the name and the resolver's error.
 pub struct Tcp {
     core: Core,
-    runtime: Option<Tokio>,
+    runtime: OnceLock<Tokio>,
 }
 
 impl Tcp {
@@ -79,7 +80,7 @@ impl Tcp {
     /// neither is refused in a server's `prepare` and where a client takes the link. A server may
     /// also listen on an inherited socket.
     pub fn new(endpoint: impl Into<EndpointSpec>) -> Self {
-        Tcp { core: Core::new(endpoint.into()), runtime: Tokio::try_current() }
+        Tcp { core: Core::new(endpoint.into()), runtime: Tokio::try_current().map(OnceLock::from).unwrap_or_default() }
     }
 
     /// TLS on the server's endpoint, loaded in `prepare`, with no ALPN. A client is refused a link
@@ -169,15 +170,19 @@ impl Tcp {
         self
     }
 
-    /// The tokio runtime the link's sockets and tasks run on, in place of the one current where
-    /// it was built.
+    /// The tokio runtime the link's sockets and tasks run on, in place of the one current where it
+    /// was built or at its first use.
     pub fn with_handle(mut self, handle: Handle) -> Self {
-        self.runtime = Some(Tokio::from_handle(handle));
+        self.runtime = OnceLock::from(Tokio::from_handle(handle));
         self
     }
 
     fn runtime(&self) -> Result<Tokio, BoxError> {
-        self.runtime.clone().ok_or_else(|| NO_RUNTIME.into())
+        if let Some(runtime) = self.runtime.get() {
+            return Ok(runtime.clone());
+        }
+        let current = Tokio::try_current().ok_or(NO_RUNTIME)?;
+        Ok(self.runtime.get_or_init(|| current).clone())
     }
 }
 
