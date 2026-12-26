@@ -101,15 +101,15 @@
 //! `application/graphql-response+json`, gets `application/json` on a 2xx and
 //! `application/graphql-response+json` otherwise, as the draft has it. An `Accept` naming neither
 //! is refused 406, a POST whose body is not `application/json` 415, and a GET whose operation is a
-//! mutation 405 with `Allow`, each through the error handlers as the router's refusals are. The
+//! mutation, or whose type the scan cannot tell, 405 with `Allow`, each through the error handlers as the router's refusals are. The
 //! draft's 294 for a result with both `data` and `errors` is not used: an executed request answers
 //! 200.
 //!
-//! The endpoint finds the mutation by scanning the document, not with the engine's parser. A
-//! document the scan cannot read is handed to the engine, and one the engine reads all the same
-//! executes over GET: async-graphql runs `mutationM{..}`, a keyword with no space before the name,
-//! as the mutation `M`. The 405 is therefore no defence against cross-site request forgery: a
-//! schema whose mutations act on a cookie needs a check of its own on GET.
+//! The endpoint finds the mutation by scanning the document, not with the engine's parser, so a GET
+//! executes only a document the scan positively reads as a query or subscription. One it cannot
+//! classify is refused 405 as a mutation is, because an engine may read it as one: async-graphql
+//! runs `mutationM{..}`, a keyword with no space before the name, as the mutation `M`. A valid
+//! query the scan cannot read, one with a list of strings written `[""" "]`, needs a POST.
 
 #![warn(missing_docs)]
 
