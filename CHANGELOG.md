@@ -9,6 +9,8 @@ any of them may break the one before.
 
 ### Changed
 
+- The crates that come with others, such as `ulo-macros` and `ulo-server-hyper`, say in their
+  crates.io description that applications do not, or seldom, list them. ([#564])
 - `ulo-cli`: `ulo new` writes `127.0.0.1:4100` as the address of an RPC TCP project. It wrote port
   7000, which macOS AirPlay Receiver listens on. ([#561])
 
@@ -163,3 +165,4 @@ The first pre-release of the rebuilt framework.
 [#558]: https://github.com/ulo-rs/ulo/pull/558
 [#559]: https://github.com/ulo-rs/ulo/pull/559
 [#561]: https://github.com/ulo-rs/ulo/pull/561
+[#564]: https://github.com/ulo-rs/ulo/pull/564

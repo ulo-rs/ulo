@@ -1,0 +1,704 @@
+# Every published crate and every capability an application can ask for. `tests/catalog.rs` holds this file to
+# the workspace and renders the root README's table from it.
+#
+# `[[crate]]`       one per published crate. `audience` is `app`, `transitive` (arrives as a
+#                   dependency) or `extension-author`. `runtime` is `any`, `tokio` or `smol`.
+# `[[capability]]`  one thing an application can ask for. Capabilities sharing a `want` share a row
+#                   of the README table. `also` comes with it in a new project and is not required.
+#                   `excludes` names a tag at most one capability of a project may carry.
+# `[[by_hand]]`     a row of the table that no capability covers, with the file showing it. `needs`
+#                   names capabilities it sits beside, `note` anything the crate names leave out.
+
+# In every project, whatever it serves.
+every_project = ["ulo", "ulo-runtime-tokio", "ulo-config"]
+
+[[capability]]
+id = "http"
+want = "Serve HTTP"
+crates = ["ulo-http", "ulo-http-hyper"]
+also = ["ulo-health", "ulo-health-http"]
+
+[[capability]]
+id = "ws"
+want = "Serve WebSocket gateways on the HTTP server's port"
+crates = ["ulo-ws"]
+needs = ["http"]
+
+[[capability]]
+id = "grpc"
+want = "Serve or call gRPC"
+crates = ["ulo-grpc"]
+build = ["ulo-build"]
+also = ["ulo-health", "ulo-health-grpc"]
+
+[[capability]]
+id = "graphql"
+want = "Serve GraphQL"
+crates = ["ulo-graphql", "ulo-graphql-http", "ulo-graphql-async-graphql"]
+needs = ["http"]
+
+[[capability]]
+id = "rpc-tcp"
+aliases = ["tcp"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-tcp"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-udp"
+aliases = ["udp"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-udp"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-nats"
+aliases = ["nats"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-nats"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-redis"
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-redis"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-mqtt"
+aliases = ["mqtt"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-mqtt"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-rabbitmq"
+aliases = ["rabbitmq"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-kafka"
+aliases = ["kafka"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-kafka"]
+excludes = ["served-link"]
+
+[[capability]]
+id = "rpc-tcp-client"
+aliases = ["tcp-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-tcp"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-udp-client"
+aliases = ["udp-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-udp"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-nats-client"
+aliases = ["nats-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-nats"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-redis-client"
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-redis"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-mqtt-client"
+aliases = ["mqtt-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-mqtt"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-rabbitmq-client"
+aliases = ["rabbitmq-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "rpc-kafka-client"
+aliases = ["kafka-client"]
+want = "Answer or send RPC calls and events"
+crates = ["ulo-rpc", "ulo-rpc-kafka"]
+excludes = ["rpc-client"]
+
+[[capability]]
+id = "sqlx-postgres"
+aliases = ["postgres"]
+want = "Use a SQL database"
+crates = ["ulo-db-sqlx"]
+excludes = ["sql-store"]
+features = { "ulo-db-sqlx" = ["postgres"] }
+
+[[capability]]
+id = "sqlx-mysql"
+aliases = ["mysql"]
+want = "Use a SQL database"
+crates = ["ulo-db-sqlx"]
+excludes = ["sql-store"]
+features = { "ulo-db-sqlx" = ["mysql"] }
+
+[[capability]]
+id = "sqlx-sqlite"
+aliases = ["sqlite"]
+want = "Use a SQL database"
+crates = ["ulo-db-sqlx"]
+excludes = ["sql-store"]
+features = { "ulo-db-sqlx" = ["sqlite"] }
+
+[[capability]]
+id = "seaorm-postgres"
+want = "Use a SQL database"
+crates = ["ulo-db-seaorm"]
+excludes = ["sql-store"]
+features = { "ulo-db-seaorm" = ["postgres"] }
+
+[[capability]]
+id = "seaorm-mysql"
+want = "Use a SQL database"
+crates = ["ulo-db-seaorm"]
+excludes = ["sql-store"]
+features = { "ulo-db-seaorm" = ["mysql"] }
+
+[[capability]]
+id = "seaorm-sqlite"
+want = "Use a SQL database"
+crates = ["ulo-db-seaorm"]
+excludes = ["sql-store"]
+features = { "ulo-db-seaorm" = ["sqlite"] }
+
+[[capability]]
+id = "diesel-postgres"
+want = "Use a SQL database"
+crates = ["ulo-db-diesel"]
+excludes = ["sql-store"]
+features = { "ulo-db-diesel" = ["postgres"] }
+
+[[capability]]
+id = "diesel-mysql"
+want = "Use a SQL database"
+crates = ["ulo-db-diesel"]
+excludes = ["sql-store"]
+features = { "ulo-db-diesel" = ["mysql"] }
+
+[[capability]]
+id = "diesel-sqlite"
+want = "Use a SQL database"
+crates = ["ulo-db-diesel"]
+excludes = ["sql-store"]
+features = { "ulo-db-diesel" = ["sqlite"] }
+
+[[capability]]
+id = "mongodb"
+want = "Use MongoDB"
+crates = ["ulo-db-mongodb"]
+
+[[capability]]
+id = "redis-store"
+want = "Keep data in Redis"
+crates = ["ulo-db-redis"]
+
+[[by_hand]]
+want = "Answer RPC calls over TCP on smol"
+crates = ["ulo-rpc", "ulo-rpc-tcp-smol"]
+see = "crates/ulo-rpc-tcp-smol/src/lib.rs"
+
+[[by_hand]]
+want = "Run on smol"
+crates = ["ulo-runtime-smol", "ulo-listener-smol"]
+note = "`ulo-http-hyper` with `default-features = false`"
+see = "examples/22-http-on-smol"
+
+[[by_hand]]
+want = "Run inside an existing HTTP server"
+crates = ["ulo-http"]
+one_of = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"]
+see = "examples/21-http-in-axum"
+
+[[by_hand]]
+want = "Serve gateways on a port of their own"
+crates = ["ulo-ws", "ulo-ws-hyper"]
+see = "examples/23-ws-gateway"
+
+[[by_hand]]
+want = "Broadcast to WebSocket clients across processes"
+crates = ["ulo-ws-redis"]
+needs = ["ws"]
+see = "examples/24-ws-rooms"
+
+[[by_hand]]
+want = "Write GraphQL resolvers with juniper"
+crates = ["ulo-graphql", "ulo-graphql-http", "ulo-graphql-juniper"]
+needs = ["http"]
+see = "crates/ulo-graphql-juniper/src/lib.rs"
+
+[[by_hand]]
+want = "Serve GraphQL subscriptions"
+crates = ["ulo-ws"]
+needs = ["graphql"]
+see = "examples/32-graphql-subscriptions"
+
+[[by_hand]]
+want = "Answer health probes over HTTP"
+crates = ["ulo-health", "ulo-health-http"]
+needs = ["http"]
+see = "examples/34-health"
+
+[[by_hand]]
+want = "Answer health probes over gRPC"
+crates = ["ulo-health", "ulo-health-grpc"]
+needs = ["grpc"]
+see = "crates/ulo-health-grpc/src/lib.rs"
+
+[[by_hand]]
+want = "Adopt a socket from a supervisor"
+crates = ["ulo-net"]
+see = "examples/40-socket-activation"
+
+[[by_hand]]
+want = "Export traces over OpenTelemetry"
+crates = ["ulo-otel", "ulo-otel-otlp"]
+see = "examples/38-tracing"
+
+[[by_hand]]
+want = "Create projects and rebuild on change (`cargo install`)"
+crates = ["ulo-cli"]
+see = "crates/ulo-cli/README.md"
+
+[[crate]]
+name = "ulo"
+audience = "app"
+use_when = "The core: modules, dependency injection and the lifecycle"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-build"
+audience = "app"
+use_when = "Generate gRPC service shapes from a .proto in a build script"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-cli"
+audience = "app"
+use_when = "Create projects and files, and rebuild on change"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-config"
+audience = "app"
+use_when = "Read configuration from files and the environment"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-conformance-support"
+audience = "extension-author"
+use_when = "Write a conformance suite of your own"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-db"
+audience = "transitive"
+use_when = "The policy every database store shares"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-db-conformance"
+audience = "extension-author"
+use_when = "Test a database store you wrote"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-db-diesel"
+audience = "app"
+use_when = "Use PostgreSQL, MySQL or SQLite through Diesel"
+rust = "1.89"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-db-mongodb"
+audience = "app"
+use_when = "Use MongoDB"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-db-redis"
+audience = "app"
+use_when = "Keep data in Redis"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-db-seaorm"
+audience = "app"
+use_when = "Use PostgreSQL, MySQL or SQLite through SeaORM"
+rust = "1.94"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-db-sqlx"
+audience = "app"
+use_when = "Use PostgreSQL, MySQL or SQLite through SQLx"
+rust = "1.94"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-graphql"
+audience = "app"
+use_when = "Serve GraphQL"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-graphql-async-graphql"
+audience = "app"
+use_when = "Write GraphQL resolvers with async-graphql"
+rust = "1.89"
+runtime = "any"
+
+[[crate]]
+name = "ulo-graphql-http"
+audience = "app"
+use_when = "Serve GraphQL over HTTP"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-graphql-juniper"
+audience = "app"
+use_when = "Write GraphQL resolvers with juniper"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-graphql-ws"
+audience = "transitive"
+use_when = "Serve GraphQL subscriptions"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-grpc"
+audience = "app"
+use_when = "Serve and call gRPC"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-grpc-macros"
+audience = "transitive"
+use_when = "The gRPC method attribute"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-handler-codegen"
+audience = "transitive"
+use_when = "Write a transport's attribute macro"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-health"
+audience = "app"
+use_when = "Answer liveness, readiness and startup probes"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-health-grpc"
+audience = "app"
+use_when = "Answer probes over grpc.health.v1"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-health-http"
+audience = "app"
+use_when = "Answer probes over HTTP"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-http"
+audience = "app"
+use_when = "Serve HTTP"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-http-actix"
+audience = "app"
+use_when = "Run inside an actix-web server"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-http-axum"
+audience = "app"
+use_when = "Run inside an axum server"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-http-conformance"
+audience = "extension-author"
+use_when = "Test an HTTP host you wrote"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-http-hyper"
+audience = "app"
+use_when = "The HTTP server"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-http-macros"
+audience = "transitive"
+use_when = "The HTTP handler attributes"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-http-poem"
+audience = "app"
+use_when = "Run inside a poem server"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-http-rocket"
+audience = "app"
+use_when = "Run inside a rocket server"
+rust = "1.89"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-http-salvo"
+audience = "app"
+use_when = "Run inside a salvo server"
+rust = "1.92"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-listener-smol"
+audience = "app"
+use_when = "Listen on smol's sockets"
+rust = "1.88"
+runtime = "smol"
+
+[[crate]]
+name = "ulo-listener-tokio"
+audience = "transitive"
+use_when = "Listen on tokio's sockets"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-macros"
+audience = "transitive"
+use_when = "The core's attribute macros"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-net"
+audience = "app"
+use_when = "Load TLS, name endpoints and adopt sockets"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-otel"
+audience = "app"
+use_when = "Trace with OpenTelemetry"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-otel-otlp"
+audience = "app"
+use_when = "Export traces over OTLP"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-rpc"
+audience = "app"
+use_when = "Answer RPC calls and events, and call them"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-rpc-conformance"
+audience = "extension-author"
+use_when = "Test an RPC link you wrote"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-rpc-kafka"
+audience = "app"
+use_when = "RPC over Kafka"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-macros"
+audience = "transitive"
+use_when = "The RPC message attributes"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-rpc-mqtt"
+audience = "app"
+use_when = "RPC over MQTT"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-nats"
+audience = "app"
+use_when = "RPC over NATS"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-rabbitmq"
+audience = "app"
+use_when = "RPC over RabbitMQ"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-redis"
+audience = "app"
+use_when = "RPC over Redis Pub/Sub"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-tcp"
+audience = "app"
+use_when = "RPC over TCP"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-rpc-tcp-core"
+audience = "transitive"
+use_when = "The TCP wire both TCP links share"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-rpc-tcp-smol"
+audience = "app"
+use_when = "RPC over TCP on smol"
+rust = "1.88"
+runtime = "smol"
+
+[[crate]]
+name = "ulo-rpc-udp"
+audience = "app"
+use_when = "RPC over UDP"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-runtime-conformance"
+audience = "extension-author"
+use_when = "Test a runtime you wrote"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-runtime-smol"
+audience = "app"
+use_when = "Run on smol"
+rust = "1.88"
+runtime = "smol"
+
+[[crate]]
+name = "ulo-runtime-tokio"
+audience = "app"
+use_when = "Run on tokio"
+rust = "1.88"
+runtime = "tokio"
+
+[[crate]]
+name = "ulo-server-hyper"
+audience = "transitive"
+use_when = "The accept loop the hyper servers share"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-transport"
+audience = "transitive"
+use_when = "What every transport shares"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-transport-macros"
+audience = "transitive"
+use_when = "Derives for errors and validation"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-ws"
+audience = "app"
+use_when = "Serve WebSocket gateways"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-ws-conformance"
+audience = "extension-author"
+use_when = "Test a WebSocket server you wrote"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-ws-hyper"
+audience = "app"
+use_when = "Serve gateways on a port of their own"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-ws-macros"
+audience = "transitive"
+use_when = "The WebSocket gateway attributes"
+rust = "1.88"
+runtime = "any"
+
+[[crate]]
+name = "ulo-ws-redis"
+audience = "app"
+use_when = "Broadcast to WebSocket clients across processes"
+rust = "1.88"
+runtime = "tokio"
