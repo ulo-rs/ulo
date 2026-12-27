@@ -182,3 +182,4 @@ The first pre-release of the rebuilt framework.
 [#565]: https://github.com/ulo-rs/ulo/pull/565
 [#566]: https://github.com/ulo-rs/ulo/pull/566
 [#567]: https://github.com/ulo-rs/ulo/pull/567
+[#569]: https://github.com/ulo-rs/ulo/pull/569
