@@ -148,6 +148,37 @@ pub struct NotesModule;
 # fn main() {}
 ```
 
+## Which crates to add
+
+Every application adds `ulo`, a runtime crate and usually `ulo-config`; the rest follows what it
+does. All `ulo-*` crates take the same version. A library a row builds on, such as `async-graphql`
+or `axum`, is added beside them.
+
+<!-- catalog:begin -->
+| I want to | Add |
+| --- | --- |
+| Serve HTTP | `ulo-http` and `ulo-http-hyper` |
+| Serve WebSocket gateways on the HTTP server's port | `ulo-ws`, beside "Serve HTTP" |
+| Serve or call gRPC | `ulo-grpc`, and `ulo-build` as a build dependency |
+| Serve GraphQL | `ulo-graphql`, `ulo-graphql-http` and `ulo-graphql-async-graphql` (Rust 1.89), beside "Serve HTTP" |
+| Answer or send RPC calls and events | `ulo-rpc`, with one of `ulo-rpc-tcp`, `ulo-rpc-udp`, `ulo-rpc-nats`, `ulo-rpc-redis`, `ulo-rpc-mqtt`, `ulo-rpc-rabbitmq`, `ulo-rpc-kafka` |
+| Use a SQL database | one of `ulo-db-sqlx` (Rust 1.94), `ulo-db-seaorm` (Rust 1.94), `ulo-db-diesel` (Rust 1.89), with the feature `postgres`, `mysql` or `sqlite` |
+| Use MongoDB | `ulo-db-mongodb` |
+| Keep data in Redis | `ulo-db-redis` |
+| Answer RPC calls over TCP on smol | `ulo-rpc` and `ulo-rpc-tcp-smol` |
+| Run on smol | `ulo-runtime-smol` and `ulo-listener-smol`, `ulo-http-hyper` with `default-features = false` |
+| Run inside an existing HTTP server | `ulo-http`, with one of `ulo-http-axum`, `ulo-http-actix`, `ulo-http-poem`, `ulo-http-rocket` (Rust 1.89), `ulo-http-salvo` (Rust 1.92) |
+| Serve gateways on a port of their own | `ulo-ws` and `ulo-ws-hyper` |
+| Broadcast to WebSocket clients across processes | `ulo-ws-redis`, beside "Serve WebSocket gateways on the HTTP server's port" |
+| Write GraphQL resolvers with juniper | `ulo-graphql`, `ulo-graphql-http` and `ulo-graphql-juniper`, beside "Serve HTTP" |
+| Serve GraphQL subscriptions | `ulo-ws`, beside "Serve GraphQL" |
+| Answer health probes over HTTP | `ulo-health` and `ulo-health-http`, beside "Serve HTTP" |
+| Answer health probes over gRPC | `ulo-health` and `ulo-health-grpc`, beside "Serve or call gRPC" |
+| Adopt a socket from a supervisor | `ulo-net` |
+| Export traces over OpenTelemetry | `ulo-otel` and `ulo-otel-otlp` |
+| Create projects and rebuild on change (`cargo install`) | `ulo-cli` |
+<!-- catalog:end -->
+
 ## What it serves
 
 | Transport | Crates |
