@@ -651,4 +651,307 @@ mod tests {
         }
         assert!(validate_project_name("my-app_2", &taken).is_ok());
     }
+
+    mod composed {
+        use std::collections::BTreeMap;
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        use clap::ValueEnum;
+
+        use super::super::{Capability, Catalog, Db, Plan, THIRD_PARTY, Transport, VERSION, render, template, value_name};
+        use crate::editor::{Edit, ModuleAt, Staged, Table};
+
+        type Files = BTreeMap<String, String>;
+
+        /// A generated project on disk, removed when dropped.
+        struct Project(PathBuf);
+
+        impl Project {
+            fn new(label: &str, transport: Transport, db: Option<Db>) -> Project {
+                let root = std::env::temp_dir().join(format!("ulo-cli-composed-{}-{label}", std::process::id()));
+                let _ = fs::remove_dir_all(&root);
+                for (path, text) in Plan::build("demo", transport, db).expect("a plan").files {
+                    let path = root.join(path);
+                    fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
+                    fs::write(path, text).expect("a file");
+                }
+                Project(root)
+            }
+
+            fn apply(&self, edits: &[Edit]) {
+                let mut staged = Staged::new(&self.0);
+                staged.stage(edits).unwrap_or_else(|refusal| panic!("{}: {refusal}", self.0.display()));
+                staged.commit().expect("written");
+            }
+
+            fn files(&self) -> Files {
+                fn walk(dir: &Path, root: &Path, files: &mut Files) {
+                    for entry in fs::read_dir(dir).expect("a directory") {
+                        let path = entry.expect("an entry").path();
+                        if path.is_dir() {
+                            walk(&path, root, files);
+                        } else {
+                            let name = path.strip_prefix(root).expect("below the root").display().to_string().replace('\\', "/");
+                            files.insert(name, fs::read_to_string(&path).expect("a file"));
+                        }
+                    }
+                }
+                let mut files = Files::new();
+                walk(&self.0, &self.0, &mut files);
+                files
+            }
+        }
+
+        impl Drop for Project {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// The argument of `m.import(..);`.
+        fn imported(statement: &str) -> Option<String> {
+            let squashed: String = statement.chars().filter(|c| !c.is_whitespace()).collect();
+            squashed.strip_prefix("m.import(").and_then(|rest| rest.strip_suffix(");")).map(str::to_owned)
+        }
+
+        /// What adding the capability `asked` to a project is, as far as the catalog's fields say.
+        fn additions(catalog: &Catalog, asked: &str) -> Vec<Edit> {
+            let main = || "src/main.rs".to_owned();
+            let infra = || "src/infra.rs".to_owned();
+            let named = |file: &str, name: &str| ModuleAt::Named { file: file.into(), name: name.into() };
+            let mut edits = Vec::new();
+            let chosen = catalog.closure(&[asked.to_owned()]).expect("a capability");
+            for capability in &chosen {
+                let position = catalog.capabilities.iter().position(|other| other.id == capability.id).expect("listed");
+                let later: &[Capability] = &catalog.capabilities[position + 1..];
+                let mut crates: BTreeMap<&str, Vec<&str>> =
+                    capability.crates.iter().chain(&capability.also).map(|name| (name.as_str(), Vec::new())).collect();
+                for (name, features) in &capability.features {
+                    crates.entry(name).or_default().extend(features.iter().map(String::as_str));
+                }
+                let dependency = |table, line: String| Edit::Dependency { table, line };
+                for (name, features) in &crates {
+                    let line = match features.as_slice() {
+                        [] => format!("{name} = \"={VERSION}\""),
+                        features => format!("{name} = {{ version = \"={VERSION}\", features = [\"{}\"] }}", features.join("\", \"")),
+                    };
+                    edits.push(dependency(Table::Dependencies, line));
+                }
+                for line in &capability.third_party {
+                    assert!(!THIRD_PARTY.contains(&line.as_str()));
+                    edits.push(dependency(Table::Dependencies, line.clone()));
+                }
+                for name in &capability.build {
+                    edits.push(dependency(Table::BuildDependencies, format!("{name} = \"={VERSION}\"")));
+                }
+                let names = crates.keys().copied().chain(capability.build.iter().map(String::as_str));
+                edits.push(Edit::RustVersion { version: catalog.rust_version(names) });
+                if let Some(setting) = &capability.config {
+                    edits.push(Edit::Config {
+                        file: "config/app.toml".into(),
+                        section: setting.path.clone(),
+                        key: setting.key.clone(),
+                        value: setting.value.clone(),
+                        before: later.iter().filter_map(|c| Some(c.config.as_ref()?.path.clone())).collect(),
+                    });
+                }
+                if let (Some(server), Some(setting)) = (&capability.server, &capability.config) {
+                    let top = |path: &str| path.split('.').next().unwrap_or(path).to_owned();
+                    edits.push(Edit::Settings {
+                        file: infra(),
+                        root: "AppConfig".into(),
+                        path: setting.path.split('.').map(str::to_owned).collect(),
+                        key: setting.key.clone(),
+                        before: later
+                            .iter()
+                            .filter(|c| c.server.is_some())
+                            .filter_map(|c| Some(top(&c.config.as_ref()?.path)))
+                            .filter(|field| *field != top(&setting.path))
+                            .collect(),
+                    });
+                    edits.push(Edit::Server {
+                        file: main(),
+                        expr: server.clone(),
+                        before: later
+                            .iter()
+                            .filter_map(|c| c.server.as_ref()?.split_once("new(").map(|(path, _)| format!("{path}new(")))
+                            .collect(),
+                    });
+                }
+                let client = capability.client.iter().map(|client| format!("m.reexport::<{}>();", client.ty));
+                for statement in capability.infra.iter().cloned().chain(client) {
+                    edits.push(Edit::Register {
+                        module: named("src/infra.rs", "Infra"),
+                        statement,
+                        before: later.iter().flat_map(|c| &c.infra).filter_map(|s| imported(s)).collect(),
+                    });
+                }
+                for statement in &capability.root {
+                    // A line this capability shares with a later one, as `http` and `grpc` share the
+                    // health module, marks no place for its other lines.
+                    let mut before: Vec<String> =
+                        later.iter().flat_map(|c| &c.root).filter(|s| !capability.root.contains(s)).filter_map(|s| imported(s)).collect();
+                    // The features come after whatever the application serves as a whole.
+                    before.push("crate::".into());
+                    edits.push(Edit::Register { module: ModuleAt::Root { main: main() }, statement: statement.clone(), before });
+                }
+                for file in &capability.files {
+                    let content = render(template(&file.template).expect("a template"), &[("version", VERSION)]).expect("rendered");
+                    edits.push(Edit::Create { file: file.path.clone(), content });
+                }
+                if let Some(sample) = capability.sample.as_ref().filter(|_| capability.id == asked) {
+                    let module = sample.file.trim_end_matches(".rs");
+                    let file = "src/greetings.rs".to_owned();
+                    edits.push(Edit::Mod { file, name: module.to_owned() });
+                    edits.push(Edit::Register {
+                        module: named("src/greetings.rs", "GreetingsModule"),
+                        statement: format!("m.controller::<{module}::{}>();", sample.ty),
+                        before: later
+                            .iter()
+                            .filter_map(|c| c.sample.as_ref())
+                            .map(|s| format!("{}::{}", s.file.trim_end_matches(".rs"), s.ty))
+                            .collect(),
+                    });
+                    edits.push(Edit::Create {
+                        file: format!("src/greetings/{}", sample.file),
+                        content: template(&format!("greetings/{}", sample.file)).expect("a template").to_owned(),
+                    });
+                }
+            }
+            edits
+        }
+
+        fn same(left: &Files, right: &Files, what: &str) {
+            let names = |files: &Files| files.keys().cloned().collect::<Vec<_>>();
+            assert_eq!(names(left), names(right), "{what}");
+            for (name, text) in left {
+                assert_eq!(text, &right[name], "{what}: {name}");
+            }
+        }
+
+        #[test]
+        fn a_database_added_later_writes_what_new_writes_with_it() {
+            let catalog = Catalog::read().expect("the catalog");
+            for &transport in Transport::value_variants() {
+                for &db in Db::value_variants() {
+                    let what = format!("{}-{}", value_name(transport), value_name(db));
+                    let added = Project::new(&format!("added-{what}"), transport, None);
+                    added.apply(&additions(&catalog, &db.capability()));
+                    let new = Project::new(&format!("new-{what}"), transport, Some(db));
+                    same(&added.files(), &new.files(), &what);
+                }
+            }
+        }
+
+        /// Every pair of transports a project can carry both of, each added to a project made for
+        /// the other, then a database and the first transport again.
+        #[test]
+        fn the_order_two_pieces_are_added_in_does_not_show() {
+            let catalog = Catalog::read().expect("the catalog");
+            let link = |transport: Transport| value_name(transport).starts_with("rpc-");
+            let all = Transport::value_variants();
+            for (index, &a) in all.iter().enumerate() {
+                for &b in &all[index + 1..] {
+                    if link(a) && link(b) {
+                        continue;
+                    }
+                    let (a_id, b_id) = (value_name(a), value_name(b));
+                    let what = format!("{a_id}+{b_id}");
+                    let first = Project::new(&format!("first-{what}"), a, None);
+                    first.apply(&additions(&catalog, &b_id));
+                    first.apply(&additions(&catalog, "sqlx-postgres"));
+                    let second = Project::new(&format!("second-{what}"), b, None);
+                    second.apply(&additions(&catalog, "sqlx-postgres"));
+                    second.apply(&additions(&catalog, &a_id));
+                    let files = first.files();
+                    same(&files, &second.files(), &what);
+                    first.apply(&additions(&catalog, &a_id));
+                    first.apply(&additions(&catalog, &b_id));
+                    same(&first.files(), &files, &format!("{what}, added twice"));
+                }
+            }
+        }
+
+        /// What `generate feature` asks of the editor: a new module, its handler file, and the
+        /// lines that reach them.
+        fn feature() -> Vec<Edit> {
+            let module = "use ulo::module;\n\nmod http;\n\n#[module(controllers = [http::UsersHttp])]\npub struct UsersModule;\n";
+            let handler = "use ulo::{controller, handlers};\n\n#[controller]\npub struct UsersHttp;\n\n#[handlers]\nimpl UsersHttp {\n    #[ulo_http::get(\"/users\")]\n    fn list(&self) -> &'static str {\n        \"[]\"\n    }\n}\n";
+            vec![
+                Edit::Create { file: "src/users.rs".into(), content: module.into() },
+                Edit::Create { file: "src/users/http.rs".into(), content: handler.into() },
+                Edit::Mod { file: "src/main.rs".into(), name: "users".into() },
+                Edit::Register {
+                    module: ModuleAt::Root { main: "src/main.rs".into() },
+                    statement: "m.import(crate::users::UsersModule);".into(),
+                    before: Vec::new(),
+                },
+            ]
+        }
+
+        #[test]
+        fn a_feature_is_added_to_a_project_of_every_template() {
+            for &transport in Transport::value_variants() {
+                for db in std::iter::once(None).chain(Db::value_variants().iter().copied().map(Some)) {
+                    let project = Project::new(&format!("feature-{}-{db:?}", value_name(transport)), transport, db);
+                    project.apply(&feature());
+                    let files = project.files();
+                    for (name, text) in &files {
+                        if name.ends_with(".rs") {
+                            syn::parse_file(text).unwrap_or_else(|error| panic!("{transport:?} {db:?} {name}: {error}"));
+                        } else if name.ends_with(".toml") {
+                            toml::from_str::<toml::Table>(text).unwrap_or_else(|error| panic!("{transport:?} {db:?} {name}: {error}"));
+                        }
+                    }
+                    let main = &files["src/main.rs"];
+                    assert!(main.contains("mod infra;\nmod users;\n"), "{main}");
+                    let app = &files["src/app.rs"];
+                    assert!(app.contains("GreetingsModule);\n        m.import(crate::users::UsersModule);\n    }"), "{app}");
+                }
+            }
+        }
+
+        /// Formats, tests and lints a project holding everything the editor can add to one, against the
+        /// crates of this repository. It needs their third-party dependencies in cargo's cache,
+        /// and builds into `CARGO_TARGET_DIR` when that is set:
+        /// `cargo test -p ulo-cli --bin ulo -- --ignored composed_project_compiles`.
+        #[test]
+        #[ignore = "compiles a generated project, which takes minutes"]
+        fn a_composed_project_compiles() {
+            let catalog = Catalog::read().expect("the catalog");
+            let project = Project::new("compiles", Transport::Http, None);
+            project.apply(&additions(&catalog, "ws"));
+            project.apply(&additions(&catalog, "grpc"));
+            project.apply(&additions(&catalog, "rpc-tcp"));
+            project.apply(&additions(&catalog, "sqlx-sqlite"));
+            project.apply(&feature());
+
+            let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("the repository");
+            let mut manifest = project.files()["Cargo.toml"].clone();
+            manifest.push_str("\n[workspace]\n\n[patch.crates-io]\n");
+            for entry in fs::read_dir(repository.join("crates")).expect("the crates") {
+                let path = entry.expect("an entry").path();
+                if path.join("Cargo.toml").is_file() {
+                    let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+                    manifest.push_str(&format!("{name} = {{ path = {:?} }}\n", path.display().to_string()));
+                }
+            }
+            fs::write(project.0.join("Cargo.toml"), manifest).expect("patched");
+            // The repository's lockfile holds versions already downloaded.
+            fs::copy(repository.join("Cargo.lock"), project.0.join("Cargo.lock")).expect("a lockfile");
+            for arguments in [
+                &["fmt", "--check"][..],
+                &["test", "--offline"],
+                &["clippy", "--offline", "--all-targets", "--", "-D", "warnings"],
+            ] {
+                let status = std::process::Command::new(env!("CARGO"))
+                    .args(arguments)
+                    .current_dir(&project.0)
+                    .status()
+                    .expect("cargo runs");
+                assert!(status.success(), "cargo {}", arguments.join(" "));
+            }
+        }
+    }
 }
