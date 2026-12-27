@@ -1,17 +1,9 @@
-@@uses@@
+use ulo::{Module, ModuleDef, ModuleIdentity};
+use ulo_config::Config;
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct AppConfig {
-    pub server: ServerConfig,
-}
+use crate::infra::Infra;
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct ServerConfig {
-    pub @@key@@: String,
-}
-
-/// The root module. It holds the `Config` because modules that read their own section, as the
-/// database module does, take it at registration, before anything is built.
+/// The root module: `Infra`, what the application serves as a whole, then one import per feature.
 pub struct AppModule {
     config: Config,
 }
@@ -35,18 +27,16 @@ impl Module for AppModule {
 #[cfg(test)]
 mod tests {
     use ulo::TestApp;
-    use ulo_config::{Config, Values};
+    use ulo_config::{Config, File};
     use ulo_runtime_tokio::Tokio;
 
     use super::AppModule;
 
+    /// Wires every feature with the values `config/app.toml` holds. Nothing is connected to.
     #[tokio::test]
     async fn the_application_wires() {
         let config = Config::builder()
-            .source(
-                Values::new()
-@@values@@
-            )
+            .source(File::toml("config/app.toml"))
             .load();
 
         TestApp::of(AppModule::new(config))

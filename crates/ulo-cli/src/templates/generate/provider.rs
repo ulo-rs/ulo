@@ -23,8 +23,14 @@ mod tests {
 
     #[tokio::test]
     async fn is_built_by_the_container() {
-        let app = TestApp::of(Root).connect().await.expect("the application connects");
+        let app = TestApp::of(Root)
+            .connect()
+            .await
+            .expect("the application connects");
 
-        let _provider = app.get::<super::@@pascal@@>().await.expect("the provider resolves");
+        let _provider = app
+            .get::<super::@@pascal@@>()
+            .await
+            .expect("the provider resolves");
     }
 }

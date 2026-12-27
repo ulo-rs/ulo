@@ -1,15 +1,20 @@
-//! `ulo new`: a project written from the templates under `src/templates/new/`, for one transport
-//! and optionally one database layer, and placed in the Cargo workspace it is created under.
+//! `ulo new`: a project laid out in feature folders, for one transport and optionally one database
+//! layer, and placed in the Cargo workspace it is created under.
+//!
+//! What a transport or a database adds to the project is its capability in `catalog.toml`, compiled
+//! into the binary; the files are the templates under `src/templates/new/`.
 //!
 //! `Plan::build` renders every file in memory first, so a template slot left unfilled fails
 //! before anything is written. `execute` then creates the directory, writes the files, and edits
 //! the ancestor workspace's manifest last.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use colored::Colorize;
+use serde::Deserialize;
 use tokio::fs;
 
 use super::workspace::{self, Placement};
@@ -20,9 +25,11 @@ use super::{is_keyword, render};
 /// would let a later release meet templates written for an earlier one.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The oldest compiler the framework's own crates build with; a store crate that needs a newer one
-/// raises it in the project's manifest.
-const BASE_RUST_VERSION: &str = "1.88";
+/// The third-party crates every project's own code names.
+const THIRD_PARTY: [&str; 2] = [
+    r#"serde = { version = "1", features = ["derive"] }"#,
+    r#"tracing-subscriber = { version = "0.3", features = ["env-filter"] }"#,
+];
 
 /// The project's one dev-dependency: its tests are `#[tokio::test]`, and `main` reaches tokio
 /// through `ulo-runtime-tokio`.
@@ -97,369 +104,170 @@ pub enum Db {
     Redis,
 }
 
-/// What differs between transports: the handler file, the server `main` binds, the crates and the
-/// modules `AppModule` imports.
-struct Layout {
-    /// The module holding the transport's handlers, and the file it is read from.
-    handler_module: &'static str,
-    handler: &'static str,
-    handler_type: &'static str,
-    main_uses: Vec<String>,
-    server: String,
-    /// The `[server]` key naming where it listens, and the value the template starts with.
-    key: &'static str,
-    value: &'static str,
-    app_uses: Vec<&'static str>,
-    register: Vec<&'static str>,
-    dependencies: Vec<String>,
-    /// Manifest sections after `[dependencies]`.
-    sections: &'static str,
-    files: Vec<(&'static str, &'static str)>,
-}
-
-/// One RPC transport's link crate.
-struct Link {
-    krate: &'static str,
-    import: &'static str,
-    constructor: &'static str,
-    key: &'static str,
-    value: &'static str,
-}
-
-impl Transport {
-    fn layout(self) -> Layout {
+impl Db {
+    /// The capability `--db` asks for. `redis` names the store here; the catalog keeps the bare word
+    /// apart from RPC over Redis.
+    fn capability(self) -> String {
         match self {
-            Transport::Http => Layout {
-                handler_module: "controller",
-                handler: include_str!("../templates/new/http/controller.rs"),
-                handler_type: "GreetingController",
-                main_uses: vec!["use ulo_http_hyper::Server;".into()],
-                server: "Server::new(address)".into(),
-                key: "address",
-                value: "127.0.0.1:3000",
-                app_uses: vec!["use ulo_health::HealthModule;", "use ulo_health_http::HealthHttp;"],
-                register: vec!["m.import(HealthModule::new());", "m.import(HealthHttp::new());"],
-                dependencies: lines(&[
-                    r#"ulo-health = "=@@version@@""#,
-                    r#"ulo-health-http = "=@@version@@""#,
-                    r#"ulo-http = "=@@version@@""#,
-                    r#"ulo-http-hyper = "=@@version@@""#,
-                ]),
-                sections: "",
-                files: Vec::new(),
-            },
-            Transport::Ws => Layout {
-                handler_module: "gateway",
-                handler: include_str!("../templates/new/ws/gateway.rs"),
-                handler_type: "GreetingGateway",
-                main_uses: vec!["use ulo_http_hyper::Server;".into()],
-                server: "Server::new(address)".into(),
-                key: "address",
-                value: "127.0.0.1:3000",
-                app_uses: vec![
-                    "use ulo_health::HealthModule;",
-                    "use ulo_health_http::HealthHttp;",
-                    "use ulo_ws::WsModule;",
-                ],
-                register: vec![
-                    "m.import(HealthModule::new());",
-                    "m.import(HealthHttp::new());",
-                    "m.import(WsModule::for_root());",
-                ],
-                dependencies: lines(&[
-                    r#"ulo-health = "=@@version@@""#,
-                    r#"ulo-health-http = "=@@version@@""#,
-                    r#"ulo-http-hyper = "=@@version@@""#,
-                    r#"ulo-ws = "=@@version@@""#,
-                ]),
-                sections: "",
-                files: Vec::new(),
-            },
-            Transport::Grpc => Layout {
-                handler_module: "controller",
-                handler: include_str!("../templates/new/grpc/controller.rs"),
-                handler_type: "GreeterController",
-                main_uses: vec!["use ulo_grpc::Server;".into()],
-                server: "Server::new(address)".into(),
-                key: "address",
-                value: "127.0.0.1:50051",
-                app_uses: vec![
-                    "use ulo_grpc::GrpcHealth;",
-                    "use ulo_health::HealthModule;",
-                    "use ulo_health_grpc::HealthGrpc;",
-                ],
-                register: vec![
-                    "m.import(HealthModule::new());",
-                    "m.import(GrpcHealth::module());",
-                    "m.import(HealthGrpc::new());",
-                ],
-                dependencies: lines(&[
-                    r#"ulo-grpc = "=@@version@@""#,
-                    r#"ulo-health = "=@@version@@""#,
-                    r#"ulo-health-grpc = "=@@version@@""#,
-                ]),
-                sections: "\n[build-dependencies]\nulo-build = \"=@@version@@\"\n",
-                files: vec![
-                    ("build.rs", include_str!("../templates/new/grpc/build.rs")),
-                    ("proto/greeter.proto", include_str!("../templates/new/grpc/greeter.proto")),
-                ],
-            },
-            Transport::RpcTcp
-            | Transport::RpcUdp
-            | Transport::RpcNats
-            | Transport::RpcRedis
-            | Transport::RpcRabbitmq
-            | Transport::RpcMqtt
-            | Transport::RpcKafka => {
-                let link = self.link();
-                Layout {
-                    handler_module: "controller",
-                    handler: include_str!("../templates/new/rpc/controller.rs"),
-                    handler_type: "GreetingController",
-                    main_uses: vec!["use ulo_rpc::Server;".into(), link.import.into()],
-                    server: format!("Server::new({}({}))", link.constructor, link.key),
-                    key: link.key,
-                    value: link.value,
-                    app_uses: Vec::new(),
-                    register: Vec::new(),
-                    dependencies: vec![
-                        r#"ulo-rpc = "=@@version@@""#.to_owned(),
-                        format!(r#"{} = "=@@version@@""#, link.krate),
-                    ],
-                    sections: "",
-                    files: Vec::new(),
-                }
+            Db::Redis => "redis-store".to_owned(),
+            _ => value_name(self),
+        }
+    }
+}
+
+/// `catalog.toml`, as far as a project is written from it. `tests/catalog.rs` holds the file.
+#[derive(Deserialize)]
+struct Catalog {
+    every_project: Vec<String>,
+    #[serde(rename = "crate")]
+    crates: Vec<Published>,
+    #[serde(rename = "capability")]
+    capabilities: Vec<Capability>,
+}
+
+#[derive(Deserialize)]
+struct Published {
+    name: String,
+    rust: String,
+}
+
+/// One thing a project can ask for. The fields are described at the head of `catalog.toml`.
+#[derive(Deserialize)]
+struct Capability {
+    id: String,
+    crates: Vec<String>,
+    #[serde(default)]
+    build: Vec<String>,
+    #[serde(default)]
+    also: Vec<String>,
+    #[serde(default)]
+    needs: Vec<String>,
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    third_party: Vec<String>,
+    server: Option<String>,
+    config: Option<Setting>,
+    #[serde(default)]
+    root: Vec<String>,
+    #[serde(default)]
+    infra: Vec<String>,
+    client: Option<Client>,
+    sample: Option<Sample>,
+    #[serde(default)]
+    files: Vec<Extra>,
+}
+
+/// One key of `config/app.toml`, under the section `path`, and the value the project starts with.
+#[derive(Deserialize)]
+struct Setting {
+    path: String,
+    key: String,
+    value: String,
+}
+
+/// The type a service injects to reach a database, and what to call the field.
+#[derive(Deserialize)]
+struct Client {
+    field: String,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+/// The handler file of the sample feature, and the controller it declares.
+#[derive(Deserialize)]
+struct Sample {
+    file: String,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+/// A file of the project and the template it is written from.
+#[derive(Deserialize)]
+struct Extra {
+    path: String,
+    template: String,
+}
+
+impl Catalog {
+    fn read() -> Result<Catalog> {
+        toml::from_str(include_str!("../../catalog.toml")).context("catalog.toml does not parse")
+    }
+
+    /// The capabilities `ids` name and every one they need, in the catalog's order, which is the
+    /// order their lines take in the files that hold several.
+    fn closure(&self, ids: &[String]) -> Result<Vec<&Capability>> {
+        let mut wanted: BTreeSet<&str> = BTreeSet::new();
+        let mut pending: Vec<&str> = ids.iter().map(String::as_str).collect();
+        while let Some(id) = pending.pop() {
+            let Some(capability) = self.capabilities.iter().find(|capability| capability.id == id) else {
+                bail!("catalog.toml has no capability `{id}`");
+            };
+            if wanted.insert(&capability.id) {
+                pending.extend(capability.needs.iter().map(String::as_str));
             }
         }
+        Ok(self.capabilities.iter().filter(|capability| wanted.contains(capability.id.as_str())).collect())
     }
 
-    /// The link crate of an RPC transport. Only called for one.
-    fn link(self) -> Link {
-        match self {
-            Transport::RpcUdp => Link {
-                krate: "ulo-rpc-udp",
-                import: "use ulo_rpc_udp::Udp;",
-                constructor: "Udp::new",
-                key: "address",
-                value: "127.0.0.1:7001",
-            },
-            Transport::RpcNats => Link {
-                krate: "ulo-rpc-nats",
-                import: "use ulo_rpc_nats::Nats;",
-                constructor: "Nats::url",
-                key: "url",
-                value: "nats://127.0.0.1:4222",
-            },
-            Transport::RpcRedis => Link {
-                krate: "ulo-rpc-redis",
-                import: "use ulo_rpc_redis::Redis;",
-                constructor: "Redis::url",
-                key: "url",
-                value: "redis://127.0.0.1:6379",
-            },
-            Transport::RpcRabbitmq => Link {
-                krate: "ulo-rpc-rabbitmq",
-                import: "use ulo_rpc_rabbitmq::RabbitMq;",
-                constructor: "RabbitMq::url",
-                key: "url",
-                value: "amqp://guest:guest@127.0.0.1:5672/%2f",
-            },
-            Transport::RpcMqtt => Link {
-                krate: "ulo-rpc-mqtt",
-                import: "use ulo_rpc_mqtt::Mqtt;",
-                constructor: "Mqtt::url",
-                key: "url",
-                value: "mqtt://127.0.0.1:1883",
-            },
-            Transport::RpcKafka => Link {
-                krate: "ulo-rpc-kafka",
-                import: "use ulo_rpc_kafka::Kafka;",
-                constructor: "Kafka::brokers",
-                key: "brokers",
-                value: "127.0.0.1:9092",
-            },
-            Transport::RpcTcp | Transport::Http | Transport::Ws | Transport::Grpc => Link {
-                krate: "ulo-rpc-tcp",
-                import: "use ulo_rpc_tcp::Tcp;",
-                constructor: "Tcp::new",
-                key: "address",
-                // 7000 is held by macOS AirPlay Receiver.
-                value: "127.0.0.1:4100",
-            },
-        }
+    /// The highest `rust-version` among `crates`.
+    fn rust_version<'a>(&self, crates: impl Iterator<Item = &'a str>) -> String {
+        let number = |version: &str| -> (u32, u32) {
+            let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+            (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+        };
+        crates
+            .filter_map(|name| self.crates.iter().find(|published| published.name == name))
+            .map(|published| published.rust.as_str())
+            .max_by_key(|version| number(version))
+            .unwrap_or_default()
+            .to_owned()
     }
 }
 
-/// What differs between databases: the module `AppModule` imports, the crates, the service
-/// template, and the configuration the module reads.
-struct Store {
-    app_use: &'static str,
-    import: &'static str,
-    dependencies: &'static [&'static str],
-    service: &'static str,
-    /// What `@@pool@@` stands for in the service template, where it has one.
-    pool: &'static str,
-    /// The `[database]` key holding the URL, and the value the template starts with.
-    key: &'static str,
-    url: &'static str,
-    /// A URL the wiring test can use without a server behind it.
-    test_url: &'static str,
-    rust_version: &'static str,
+/// The template a path under `src/templates/new/` names.
+fn template(path: &str) -> Result<&'static str> {
+    Ok(match path {
+        "greetings/grpc.rs" => include_str!("../templates/new/greetings/grpc.rs"),
+        "greetings/http.rs" => include_str!("../templates/new/greetings/http.rs"),
+        "greetings/rpc.rs" => include_str!("../templates/new/greetings/rpc.rs"),
+        "greetings/ws.rs" => include_str!("../templates/new/greetings/ws.rs"),
+        "grpc/build.rs" => include_str!("../templates/new/grpc/build.rs"),
+        "grpc/greetings.proto" => include_str!("../templates/new/grpc/greetings.proto"),
+        _ => bail!("catalog.toml names the template `{path}`, which the CLI does not hold"),
+    })
 }
 
-impl Db {
-    fn store(self) -> Store {
-        const SQLX_POSTGRES: &str = r#"ulo-db-sqlx = { version = "=@@version@@", features = ["postgres"] }"#;
-        const SQLX_MYSQL: &str = r#"ulo-db-sqlx = { version = "=@@version@@", features = ["mysql"] }"#;
-        const SQLX_SQLITE: &str = r#"ulo-db-sqlx = { version = "=@@version@@", features = ["sqlite"] }"#;
-        const SEAORM_POSTGRES: &str = r#"ulo-db-seaorm = { version = "=@@version@@", features = ["postgres"] }"#;
-        const SEAORM_MYSQL: &str = r#"ulo-db-seaorm = { version = "=@@version@@", features = ["mysql"] }"#;
-        const SEAORM_SQLITE: &str = r#"ulo-db-seaorm = { version = "=@@version@@", features = ["sqlite"] }"#;
-        const SEA_ORM: &str = r#"sea-orm = { version = "2.0", default-features = false }"#;
-        const DIESEL_POSTGRES: &str = r#"ulo-db-diesel = { version = "=@@version@@", features = ["postgres"] }"#;
-        const DIESEL_MYSQL: &str = r#"ulo-db-diesel = { version = "=@@version@@", features = ["mysql"] }"#;
-        const DIESEL_SQLITE: &str = r#"ulo-db-diesel = { version = "=@@version@@", features = ["sqlite"] }"#;
-        const POSTGRES_URL: &str = "postgres://postgres:postgres@localhost:5432/app";
-        // ulo-db-diesel does not negotiate TLS and refuses a url with no `sslmode`.
-        const DIESEL_POSTGRES_URL: &str = "postgres://postgres:postgres@localhost:5432/app?sslmode=disable";
-        const MYSQL_URL: &str = "mysql://root:root@localhost:3306/app";
-        const SQLX_SQLITE_URL: &str = "sqlite://app.db?mode=rwc";
+/// The lines of `register`, indented to its body.
+fn register_body<'a>(statements: impl Iterator<Item = &'a str>) -> String {
+    let mut seen = BTreeSet::new();
+    statements
+        .filter(|statement| seen.insert(*statement))
+        .flat_map(str::lines)
+        .map(|line| format!("        {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
-        let sqlx_template = include_str!("../templates/new/db/sqlx.rs");
-        let seaorm_template = include_str!("../templates/new/db/seaorm.rs");
-        let diesel_template = include_str!("../templates/new/db/diesel.rs");
-
-        match self {
-            Db::SqlxPostgres => Store {
-                app_use: "use ulo_db_sqlx::{Postgres, SqlxModule};",
-                import: r#"m.import(SqlxModule::<Postgres>::from_config(&self.config, "database"));"#,
-                dependencies: &[SQLX_POSTGRES],
-                service: sqlx_template,
-                pool: "PgPool",
-                key: "url",
-                url: POSTGRES_URL,
-                test_url: POSTGRES_URL,
-                rust_version: "1.94",
-            },
-            Db::SqlxMysql => Store {
-                app_use: "use ulo_db_sqlx::{MySql, SqlxModule};",
-                import: r#"m.import(SqlxModule::<MySql>::from_config(&self.config, "database"));"#,
-                dependencies: &[SQLX_MYSQL],
-                service: sqlx_template,
-                pool: "MySqlPool",
-                key: "url",
-                url: MYSQL_URL,
-                test_url: MYSQL_URL,
-                rust_version: "1.94",
-            },
-            Db::SqlxSqlite => Store {
-                app_use: "use ulo_db_sqlx::{Sqlite, SqlxModule};",
-                import: r#"m.import(SqlxModule::<Sqlite>::from_config(&self.config, "database"));"#,
-                dependencies: &[SQLX_SQLITE],
-                service: sqlx_template,
-                pool: "SqlitePool",
-                key: "url",
-                url: SQLX_SQLITE_URL,
-                test_url: "sqlite::memory:",
-                rust_version: "1.94",
-            },
-            Db::SeaormPostgres => Store {
-                app_use: "use ulo_db_seaorm::SeaOrmModule;",
-                import: r#"m.import(SeaOrmModule::from_config(&self.config, "database"));"#,
-                dependencies: &[SEA_ORM, SEAORM_POSTGRES],
-                service: seaorm_template,
-                pool: "",
-                key: "url",
-                url: POSTGRES_URL,
-                test_url: POSTGRES_URL,
-                rust_version: "1.94",
-            },
-            Db::SeaormMysql => Store {
-                app_use: "use ulo_db_seaorm::SeaOrmModule;",
-                import: r#"m.import(SeaOrmModule::from_config(&self.config, "database"));"#,
-                dependencies: &[SEA_ORM, SEAORM_MYSQL],
-                service: seaorm_template,
-                pool: "",
-                key: "url",
-                url: MYSQL_URL,
-                test_url: MYSQL_URL,
-                rust_version: "1.94",
-            },
-            Db::SeaormSqlite => Store {
-                app_use: "use ulo_db_seaorm::SeaOrmModule;",
-                import: r#"m.import(SeaOrmModule::from_config(&self.config, "database"));"#,
-                dependencies: &[SEA_ORM, SEAORM_SQLITE],
-                service: seaorm_template,
-                pool: "",
-                key: "url",
-                url: SQLX_SQLITE_URL,
-                test_url: "sqlite::memory:",
-                rust_version: "1.94",
-            },
-            Db::DieselPostgres => Store {
-                app_use: "use ulo_db_diesel::{DieselModule, Postgres};",
-                import: r#"m.import(DieselModule::<Postgres>::from_config(&self.config, "database"));"#,
-                dependencies: &[DIESEL_POSTGRES],
-                service: diesel_template,
-                pool: "PgPool",
-                key: "url",
-                url: DIESEL_POSTGRES_URL,
-                test_url: DIESEL_POSTGRES_URL,
-                rust_version: "1.89",
-            },
-            Db::DieselMysql => Store {
-                app_use: "use ulo_db_diesel::{DieselModule, MySql};",
-                import: r#"m.import(DieselModule::<MySql>::from_config(&self.config, "database"));"#,
-                dependencies: &[DIESEL_MYSQL],
-                service: diesel_template,
-                pool: "MySqlPool",
-                key: "url",
-                url: MYSQL_URL,
-                test_url: MYSQL_URL,
-                rust_version: "1.89",
-            },
-            Db::DieselSqlite => Store {
-                app_use: "use ulo_db_diesel::{DieselModule, Sqlite};",
-                import: r#"m.import(DieselModule::<Sqlite>::from_config(&self.config, "database"));"#,
-                dependencies: &[DIESEL_SQLITE],
-                service: diesel_template,
-                pool: "SqlitePool",
-                key: "url",
-                url: "app.db",
-                test_url: ":memory:",
-                rust_version: "1.89",
-            },
-            Db::Mongodb => Store {
-                app_use: "use ulo_db_mongodb::MongoModule;",
-                import: r#"m.import(MongoModule::from_config(&self.config, "database"));"#,
-                dependencies: &[r#"mongodb = "3.9""#, r#"ulo-db-mongodb = "=@@version@@""#],
-                service: include_str!("../templates/new/db/mongodb.rs"),
-                pool: "",
-                key: "uri",
-                url: "mongodb://localhost:27017",
-                test_url: "mongodb://localhost:27017",
-                rust_version: BASE_RUST_VERSION,
-            },
-            Db::Redis => Store {
-                app_use: "use ulo_db_redis::RedisModule;",
-                import: r#"m.import(RedisModule::from_config(&self.config, "database"));"#,
-                dependencies: &[
-                    r#"redis = { version = "1", features = ["aio", "connection-manager", "tokio-comp"] }"#,
-                    r#"ulo-db-redis = "=@@version@@""#,
-                ],
-                service: include_str!("../templates/new/db/redis.rs"),
-                pool: "",
-                key: "url",
-                url: "redis://localhost:6379",
-                test_url: "redis://localhost:6379",
-                rust_version: BASE_RUST_VERSION,
-            },
-        }
+/// `AppConfig` and the structs under it, one per section of `setting`'s path, down to the key.
+fn settings_structs(setting: &Setting) -> String {
+    let pascal = |segment: &str| {
+        let mut chars = segment.chars();
+        chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+    };
+    let mut name = "AppConfig".to_owned();
+    let mut structs = Vec::new();
+    for segment in setting.path.split('.') {
+        let next = format!("{}Config", pascal(segment));
+        structs.push((name, format!("pub {segment}: {next},")));
+        name = next;
     }
-}
-
-fn lines(lines: &[&str]) -> Vec<String> {
-    lines.iter().map(|line| (*line).to_owned()).collect()
+    structs.push((name, format!("pub {}: String,", setting.key)));
+    structs
+        .into_iter()
+        .map(|(name, field)| format!("#[derive(Clone, Debug, Default, Deserialize)]\npub struct {name} {{\n    {field}\n}}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// A project, as the files it is written as.
@@ -468,6 +276,8 @@ struct Plan {
     files: Vec<(String, String)>,
     /// The names of the crates the project depends on, which its own name may not equal.
     dependencies: Vec<String>,
+    /// The `field: Dep<..>` a service declares to reach the database, with `--db`.
+    client: Option<String>,
 }
 
 impl Plan {
@@ -486,21 +296,32 @@ impl Plan {
     }
 
     fn build(name: &str, transport: Transport, db: Option<Db>) -> Result<Plan> {
-        let layout = transport.layout();
-        let store = db.map(Db::store);
+        let catalog = Catalog::read()?;
+        let mut asked = vec![value_name(transport)];
+        asked.extend(db.map(Db::capability));
+        let chosen = catalog.closure(&asked)?;
         let version = [("version", VERSION)];
+        let pin = |name: &str| format!(r#"{name} = "={VERSION}""#);
 
-        let mut dependencies: Vec<String> = lines(&[
-            r#"serde = { version = "1", features = ["derive"] }"#,
-            r#"tracing-subscriber = { version = "0.3", features = ["env-filter"] }"#,
-            r#"ulo = "=@@version@@""#,
-            r#"ulo-config = "=@@version@@""#,
-            r#"ulo-runtime-tokio = "=@@version@@""#,
-        ]);
-        dependencies.extend(layout.dependencies.iter().cloned());
-        if let Some(store) = &store {
-            dependencies.extend(store.dependencies.iter().map(|line| (*line).to_owned()));
+        let mut crates: BTreeMap<&str, Vec<&str>> =
+            catalog.every_project.iter().map(|name| (name.as_str(), Vec::new())).collect();
+        for capability in &chosen {
+            for name in capability.crates.iter().chain(&capability.also) {
+                crates.entry(name).or_default();
+            }
+            for (name, features) in &capability.features {
+                crates.entry(name).or_default().extend(features.iter().map(String::as_str));
+            }
         }
+        let build: BTreeSet<&str> =
+            chosen.iter().flat_map(|capability| &capability.build).map(String::as_str).collect();
+
+        let mut dependencies: Vec<String> = THIRD_PARTY.iter().map(|line| (*line).to_owned()).collect();
+        dependencies.extend(chosen.iter().flat_map(|capability| capability.third_party.iter().cloned()));
+        dependencies.extend(crates.iter().map(|(name, features)| match features.as_slice() {
+            [] => pin(name),
+            features => format!(r#"{name} = {{ version = "={VERSION}", features = ["{}"] }}"#, features.join(r#"", ""#)),
+        }));
         dependencies.sort();
         let dependency_names: Vec<String> = dependencies
             .iter()
@@ -509,92 +330,73 @@ impl Plan {
             .filter_map(|line| line.split_whitespace().next())
             .map(str::to_owned)
             .collect();
-        let dependencies = render(&dependencies.join("\n"), &version)?;
-        let sections = render(layout.sections, &version)?;
 
-        let rust_version = store.as_ref().map_or(BASE_RUST_VERSION, |store| store.rust_version);
+        let sections = match build.is_empty() {
+            true => String::new(),
+            false => {
+                let lines: Vec<String> = build.iter().map(|name| pin(name)).collect();
+                format!("\n[build-dependencies]\n{}\n", lines.join("\n"))
+            }
+        };
+        let rust_version = catalog.rust_version(crates.keys().chain(&build).copied());
         let manifest = render(
             include_str!("../templates/new/Cargo.txt"),
             &[
                 ("name", name),
-                ("rust_version", rust_version),
-                ("dependencies", dependencies.as_str()),
+                ("rust_version", rust_version.as_str()),
+                ("dependencies", dependencies.join("\n").as_str()),
                 ("sections", sections.as_str()),
                 ("dev_dependencies", DEV_DEPENDENCY),
             ],
         )?;
 
-        let env_key = layout.key.to_uppercase();
+        let mut served = chosen.iter().filter_map(|capability| Some((capability.server.as_ref()?, capability.config.as_ref()?)));
+        let (Some((server, listens)), None) = (served.next(), served.next()) else {
+            bail!("catalog.toml gives `{}` no single server with a setting", asked.join("`, `"));
+        };
         let mut config = render(
             include_str!("../templates/new/config.toml"),
-            &[("key", layout.key), ("env_key", env_key.as_str()), ("value", layout.value)],
+            &[("path", listens.path.as_str()), ("key", &listens.key), ("value", &listens.value)],
         )?;
-        if let Some(store) = &store {
-            config.push_str(&format!("\n[database]\n{} = \"{}\"\n", store.key, store.url));
+        for setting in chosen.iter().filter(|capability| capability.server.is_none()).filter_map(|c| c.config.as_ref()) {
+            config.push_str(&format!("\n[{}]\n{} = \"{}\"\n", setting.path, setting.key, setting.value));
         }
 
-        let mut modules = vec!["mod app;".to_owned(), format!("mod {};", layout.handler_module), "mod greeter;".to_owned()];
-        let mut main_uses = vec![
-            "use app::{AppConfig, AppModule};".to_owned(),
-            "use ulo_config::{Config, Env, File, Section};".to_owned(),
+        let main = render(include_str!("../templates/new/common/main.rs"), &[("server", server.as_str())])?;
+
+        let clients: Vec<&Client> = chosen.iter().filter_map(|capability| capability.client.as_ref()).collect();
+        let mut infra = vec![
+            "m.import(ConfigModule::<AppConfig>::new(&self.config));".to_owned(),
+            "m.reexport::<AppConfig>();".to_owned(),
         ];
-        main_uses.extend(layout.main_uses.iter().cloned());
-        main_uses.sort();
-        if store.is_some() {
-            modules.push("mod database;".to_owned());
+        for capability in &chosen {
+            infra.extend(capability.infra.iter().cloned());
+            infra.extend(capability.client.iter().map(|client| format!("m.reexport::<{}>();", client.ty)));
         }
+        let infra = render(
+            include_str!("../templates/new/common/infra.rs"),
+            &[("settings", &settings_structs(listens)), ("register", &register_body(infra.iter().map(String::as_str)))],
+        )?;
+
+        let root = ["m.import(Infra::new(&self.config));"]
+            .into_iter()
+            .chain(chosen.iter().flat_map(|capability| &capability.root).map(String::as_str))
+            .chain(["m.import(crate::greetings::GreetingsModule);"]);
+        let app = render(include_str!("../templates/new/common/app.rs"), &[("register", &register_body(root))])?;
+
+        // A capability another one needs brings its server and its crates, and not its sample.
+        let requested: Vec<&&Capability> = chosen.iter().filter(|capability| asked.contains(&capability.id)).collect();
+        let samples: Vec<&Sample> = requested.iter().filter_map(|capability| capability.sample.as_ref()).collect();
+        let module = |sample: &Sample| sample.file.trim_end_matches(".rs").to_owned();
+        let mut modules: Vec<String> = samples.iter().map(|sample| format!("mod {};", module(sample))).collect();
+        modules.push("mod service;".to_owned());
+        // The order `rustfmt` gives `mod` lines.
         modules.sort();
-        let main_uses = main_uses.join("\n");
-        let modules = modules.join("\n");
-        let main = render(
-            include_str!("../templates/new/common/main.rs"),
-            &[
-                ("uses", main_uses.as_str()),
-                ("modules", modules.as_str()),
-                ("key", layout.key),
-                ("server", layout.server.as_str()),
-            ],
-        )?;
-
-        let mut external: Vec<String> = [
-            "use serde::Deserialize;",
-            "use ulo::{Module, ModuleDef, ModuleIdentity};",
-            "use ulo_config::{Config, ConfigModule};",
-        ]
-        .iter()
-        .chain(layout.app_uses.iter())
-        .map(|line| (*line).to_owned())
-        .collect();
-        let mut local = vec![
-            format!("use crate::{}::{};", layout.handler_module, layout.handler_type),
-            "use crate::greeter::Greeter;".to_owned(),
-        ];
-        let mut register = vec!["m.import(ConfigModule::<AppConfig>::new(&self.config));".to_owned()];
-        register.extend(layout.register.iter().map(|line| (*line).to_owned()));
-        let mut values = vec![format!("                    .set(\"server.{}\", \"{}\")", layout.key, layout.value)];
-        if let Some(store) = &store {
-            external.push(store.app_use.to_owned());
-            local.push("use crate::database::Database;".to_owned());
-            register.push(store.import.to_owned());
-            register.push("m.provide::<Database>();".to_owned());
-            values.push(format!("                    .set(\"database.{}\", \"{}\")", store.key, store.test_url));
-        }
-        register.push("m.provide::<Greeter>();".to_owned());
-        register.push(format!("m.controller::<{}>();", layout.handler_type));
-        external.sort();
-        local.sort();
-        let register: Vec<String> = register.iter().map(|line| format!("        {line}")).collect();
-        let uses = format!("{}\n\n{}", external.join("\n"), local.join("\n"));
-        let register = register.join("\n");
-        let values = values.join("\n");
-        let app = render(
-            include_str!("../templates/new/common/app.rs"),
-            &[
-                ("uses", uses.as_str()),
-                ("key", layout.key),
-                ("register", register.as_str()),
-                ("values", values.as_str()),
-            ],
+        let controllers: Vec<String> =
+            samples.iter().map(|sample| format!("{}::{}", module(sample), sample.ty)).collect();
+        let greetings = render(
+            include_str!("../templates/new/common/greetings.rs"),
+            &[("modules", &modules.join("\n")), ("controller", &controllers.join(",\n        "))],
         )?;
 
         let mut files = vec![
@@ -603,16 +405,19 @@ impl Plan {
             ("config/app.toml".to_owned(), config),
             ("src/main.rs".to_owned(), main),
             ("src/app.rs".to_owned(), app),
-            ("src/greeter.rs".to_owned(), include_str!("../templates/new/common/greeter.rs").to_owned()),
-            (format!("src/{}.rs", layout.handler_module), layout.handler.to_owned()),
+            ("src/infra.rs".to_owned(), infra),
+            ("src/greetings.rs".to_owned(), greetings),
+            ("src/greetings/service.rs".to_owned(), include_str!("../templates/new/greetings/service.rs").to_owned()),
         ];
-        if let Some(store) = &store {
-            files.push(("src/database.rs".to_owned(), render(store.service, &[("pool", store.pool)])?));
+        for sample in samples {
+            let content = template(&format!("greetings/{}", sample.file))?;
+            files.push((format!("src/greetings/{}", sample.file), content.to_owned()));
         }
-        for (path, content) in &layout.files {
-            files.push(((*path).to_owned(), render(content, &version)?));
+        for extra in requested.iter().flat_map(|capability| &capability.files) {
+            files.push((extra.path.clone(), render(template(&extra.template)?, &version)?));
         }
-        Ok(Plan { files, dependencies: dependency_names })
+        let client = clients.first().map(|client| format!("{}: Dep<{}>", client.field, client.ty));
+        Ok(Plan { files, dependencies: dependency_names, client })
     }
 }
 
@@ -653,6 +458,10 @@ pub async fn execute(args: NewArgs) -> Result<()> {
         placement = Placement::Standalone { manifest: manifest.clone(), reason: error.to_string() };
     }
 
+    let inject = match &plan.client {
+        Some(client) => format!("\n\nInject the database client in a service as `{client}`."),
+        None => String::new(),
+    };
     let transport = value_name(args.transport);
     let layers = match args.db {
         Some(db) => format!("transport {transport}, database {}", value_name(db)),
@@ -671,7 +480,7 @@ pub async fn execute(args: NewArgs) -> Result<()> {
     println!(
         "\n{}",
         format!(
-            "Created project '{name}' ({layers}).\n\nNext steps:\n  cd {name}\n  cargo test\n  cargo run\n\nThe addresses it serves on and connects to are in config/app.toml.",
+            "Created project '{name}' ({layers}).\n\nNext steps:\n  cd {name}\n  cargo test\n  cargo run\n\nThe addresses it serves on and connects to are in config/app.toml.{inject}",
             name = args.project_name,
         )
         .green()
@@ -736,15 +545,64 @@ mod tests {
     }
 
     #[test]
-    fn every_project_in_the_matrix_is_written_with_no_slot_left() {
+    fn every_transport_is_written_with_its_server_and_sample_and_no_slot_left() {
         for &transport in Transport::value_variants() {
-            let dbs: Vec<Option<Db>> = std::iter::once(None).chain(Db::value_variants().iter().copied().map(Some)).collect();
+            let dbs = std::iter::once(None).chain(Db::value_variants().iter().copied().map(Some));
             for db in dbs {
                 let plan = Plan::build("demo", transport, db).unwrap_or_else(|error| panic!("{transport:?} {db:?}: {error}"));
                 for (path, text) in &plan.files {
                     assert!(!text.contains("@@"), "{transport:?} {db:?}: {path} holds an unfilled slot");
                 }
+                assert!(file(&plan, "src/main.rs").contains("Server::new("), "{transport:?}: no server");
+                let sample = plan.files.iter().filter(|(path, _)| path.starts_with("src/greetings/")).count();
+                assert_eq!(sample, 2, "{transport:?}: the service and one handler file");
             }
+        }
+    }
+
+    #[test]
+    fn every_database_is_imported_and_re_exported_by_infra() {
+        for &db in Db::value_variants() {
+            let plan = Plan::build("demo", Transport::Http, Some(db)).expect("a plan");
+            let infra = file(&plan, "src/infra.rs");
+            assert!(infra.contains("Module::") && infra.contains("::from_config("), "{db:?}: no store\n{infra}");
+            let client = plan.client.as_deref().unwrap_or_else(|| panic!("{db:?}: no client"));
+            let ty = client.split_once("Dep<").and_then(|(_, rest)| rest.strip_suffix('>')).expect(client);
+            assert!(infra.contains(&format!("m.reexport::<{ty}>();")), "{db:?}: `{ty}` is not re-exported\n{infra}");
+        }
+    }
+
+    #[test]
+    fn a_feature_holds_the_service_and_one_handler_per_transport() {
+        let plan = Plan::build("demo", Transport::Ws, None).expect("a plan");
+        let module = file(&plan, "src/greetings.rs");
+        assert!(module.contains("mod service;\nmod ws;"), "{module}");
+        assert!(module.contains("ws::GreetingsWs,"), "{module}");
+        // `ws` needs `http`: its server and settings, and not its handler.
+        assert!(!module.contains("http::"), "{module}");
+        assert!(plan.files.iter().all(|(path, _)| path != "src/greetings/http.rs"));
+        assert!(file(&plan, "config/app.toml").contains("[http]\naddress = "));
+        assert!(file(&plan, "src/infra.rs").contains("m.import(ulo_ws::WsModule::for_root());"));
+    }
+
+    #[test]
+    fn a_link_has_a_config_section_and_settings_of_its_own() {
+        let plan = Plan::build("demo", Transport::RpcNats, None).expect("a plan");
+        let config = file(&plan, "config/app.toml");
+        assert!(config.contains("[rpc.nats]\nurl = "), "{config}");
+        let infra = file(&plan, "src/infra.rs");
+        for line in ["pub rpc: RpcConfig,", "pub nats: NatsConfig,", "pub url: String,"] {
+            assert!(infra.contains(line), "no `{line}`\n{infra}");
+        }
+        assert!(file(&plan, "src/main.rs").contains("Nats::url(settings.rpc.nats.url)"));
+    }
+
+    #[test]
+    fn the_rust_version_is_the_highest_a_dependency_needs() {
+        for (db, rust) in [(None, "1.88"), (Some(Db::DieselSqlite), "1.89"), (Some(Db::SqlxSqlite), "1.94")] {
+            let plan = Plan::build("demo", Transport::Http, db).expect("a plan");
+            let manifest = file(&plan, "Cargo.toml");
+            assert!(manifest.contains(&format!("rust-version = \"{rust}\"")), "{db:?}:\n{manifest}");
         }
     }
 
@@ -781,7 +639,7 @@ mod tests {
     #[test]
     fn a_grpc_project_writes_the_proto_and_build_script() {
         let plan = Plan::build("demo", Transport::Grpc, None).expect("a plan");
-        file(&plan, "proto/greeter.proto");
+        file(&plan, "proto/greetings.proto");
         file(&plan, "build.rs");
     }
 

@@ -9,6 +9,12 @@ any of them may break the one before.
 
 ### Changed
 
+- `ulo-cli`: `ulo new` lays a project out by feature. The sample is `src/greetings.rs` with
+  `src/greetings/`, a global module in `src/infra.rs` holds the settings and the database client that
+  every feature can inject, and `src/database.rs` is gone. `config/app.toml` has one section per
+  server or store, so a new project reads `APP_HTTP__ADDRESS` where an earlier one reads
+  `APP_SERVER__ADDRESS`. A gRPC project compiles every `.proto` under `proto/`, and a new project is
+  `rustfmt`-clean. Existing projects are unaffected. ([#566])
 - The crates that come with others, such as `ulo-macros` and `ulo-server-hyper`, say in their
   crates.io description that applications do not, or seldom, list them. ([#564])
 - `ulo-cli`: `ulo new` writes `127.0.0.1:4100` as the address of an RPC TCP project. It wrote port
@@ -171,3 +177,4 @@ The first pre-release of the rebuilt framework.
 [#561]: https://github.com/ulo-rs/ulo/pull/561
 [#564]: https://github.com/ulo-rs/ulo/pull/564
 [#565]: https://github.com/ulo-rs/ulo/pull/565
+[#566]: https://github.com/ulo-rs/ulo/pull/566

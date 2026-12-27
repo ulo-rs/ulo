@@ -1,4 +1,4 @@
-# Read by `main` at startup and layered under the environment: `APP_SERVER__@@env_key@@`
-# overrides `server.@@key@@`.
-[server]
+# Read by `main` at startup and layered under the environment. A variable is `APP_`, then the
+# section and the key joined by `__`: `APP_RPC__NATS__URL` overrides `url` in `[rpc.nats]`.
+[@@path@@]
 @@key@@ = "@@value@@"

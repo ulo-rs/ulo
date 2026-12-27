@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ulo::{Dep, controller, handlers};
 use ulo_ws::Payload;
 
-use crate::greeter::Greeter;
+use super::GreetingsService;
 
 #[derive(Debug, Deserialize)]
 pub struct Greet {
@@ -15,16 +15,18 @@ pub struct Greeting {
 }
 
 #[controller]
-pub struct GreetingGateway {
-    greeter: Dep<Greeter>,
+pub struct GreetingsWs {
+    greetings: Dep<GreetingsService>,
 }
 
 #[handlers]
 #[ulo_ws::gateway(path = "/ws")]
-impl GreetingGateway {
+impl GreetingsWs {
     #[ulo_ws::message("greet")]
     fn greet(&self, request: Payload<Greet>) -> Greeting {
-        Greeting { message: self.greeter.greet(&request.0.name) }
+        Greeting {
+            message: self.greetings.greet(&request.0.name),
+        }
     }
 }
 
@@ -35,14 +37,18 @@ mod tests {
     use ulo::Dep;
     use ulo_ws::Payload;
 
-    use super::{Greet, GreetingGateway};
-    use crate::greeter::Greeter;
+    use super::{Greet, GreetingsWs};
+    use crate::greetings::GreetingsService;
 
     #[test]
     fn greets_the_name_in_the_message() {
-        let gateway = GreetingGateway { greeter: Dep::from_arc(Arc::new(Greeter)) };
+        let gateway = GreetingsWs {
+            greetings: Dep::from_arc(Arc::new(GreetingsService)),
+        };
 
-        let reply = gateway.greet(Payload(Greet { name: "Ada".to_owned() }));
+        let reply = gateway.greet(Payload(Greet {
+            name: "Ada".to_owned(),
+        }));
 
         assert_eq!(reply.message, "Hello, Ada!");
     }

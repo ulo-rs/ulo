@@ -928,7 +928,7 @@ jobs:
       # 1.88 to 1.94, all below it.
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
-          components: clippy
+          components: clippy, rustfmt
       # cmake builds librdkafka for `rpc-kafka`; libsqlite3-dev is what `diesel-sqlite` links.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libsqlite3-dev
       # The generated projects build into target/template-matrix, which the script shares between
@@ -938,9 +938,9 @@ jobs:
           workspaces: ". -> target/template-matrix"
           key: ${{ matrix.project }}
       # `ulo new` into a temporary directory, the workspace's crates patched in over crates.io,
-      # then `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings` and a start
-      # of the built binary. A
-      # project whose tests print no `test <name> ... ok` line fails, as `unsafe_allowed.py miri`
+      # then `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`,
+      # `cargo fmt --check`, a start of the built binary and, with a database, the tests again with
+      # its client injected. A project whose tests print no `test <name> ... ok` line fails, as `unsafe_allowed.py miri`
       # fails an entry that ran none: both count with `scripts/ran_a_test.py`. A failing project's
       # whole log is printed. Before the build, the script's checks run against planted output.
       # Each project resolves its own lockfile, so third-party crates are the newest the
