@@ -42,6 +42,10 @@ pub struct GenerateArgs {
     #[arg(long)]
     ws: bool,
 
+    /// gRPC methods in the feature, with their `proto/<name>.proto`
+    #[arg(long)]
+    grpc: bool,
+
     /// Create, read, update and delete over a list in memory
     #[arg(long)]
     crud: bool,
@@ -112,12 +116,13 @@ struct Generated {
 /// no Rust identifier or is a keyword, when no project is found, or when the file exists.
 pub async fn execute(args: GenerateArgs) -> Result<()> {
     if args.transport.is_some() && args.kind != Kind::Controller {
-        bail!("`--transport` applies to `controller` alone; `feature` takes `--http`, `--rpc` and `--ws`");
+        bail!("`--transport` applies to `controller` alone; `feature` takes `--http`, `--rpc`, `--ws` and `--grpc`");
     }
     let flags = [
         ("--http", args.http),
         ("--rpc", args.rpc),
         ("--ws", args.ws),
+        ("--grpc", args.grpc),
         ("--crud", args.crud),
         ("--entity", args.entity.is_some()),
         ("--no-edit", args.no_edit),
@@ -139,6 +144,7 @@ pub async fn execute(args: GenerateArgs) -> Result<()> {
             http: args.http,
             rpc: args.rpc,
             ws: args.ws,
+            grpc: args.grpc,
             crud: args.crud,
             entity: args.entity,
             no_edit: args.no_edit,

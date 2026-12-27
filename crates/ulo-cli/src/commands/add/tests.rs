@@ -173,7 +173,7 @@ fn a_deleted_sample_is_not_written_back_and_the_command_that_writes_a_handler_is
         "No handler was written for `rpc-nats`: there is no src/greetings/service.rs.",
         "ulo generate feature <name> --rpc",
         "ulo generate feature <name> --ws",
-        "examples/29-grpc-service",
+        "ulo generate feature <name> --grpc",
         "add a feature's query object to `Query`",
     ] {
         assert!(said.contains(part), "no `{part}`:\n{said}");

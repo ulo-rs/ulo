@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package @@snake@@.v1;
+
+service @@pascal@@ {
+  rpc List(ListRequest) returns (ListReply);
+}
+
+message ListRequest {}
+
+message ListReply {
+  repeated @@message@@ items = 1;
+}
+
+message @@message@@ {
+  uint64 id = 1;
+  string name = 2;
+}

@@ -217,7 +217,7 @@ would need.
 ## Add a feature
 
 ```bash
-ulo generate feature <name> [--http] [--rpc] [--ws] [--crud] [--entity <Name>] [--no-edit] [--dry-run]
+ulo generate feature <name> [--http] [--rpc] [--ws] [--grpc] [--crud] [--entity <Name>] [--no-edit] [--dry-run]
 ```
 
 ```bash
@@ -237,27 +237,38 @@ curl http://127.0.0.1:3000/users
 ```
 
 `resource` is another word for `feature`, and `ulo g` for `ulo generate`. The feature is written for
-the transports named by `--http`, `--rpc` and `--ws`, or else for every one the project serves:
+the transports named by `--http`, `--rpc`, `--ws` and `--grpc`, or else for every one the project
+serves:
 
 | Transport | Served when the code under `src/` names | Handlers |
 | --- | --- | --- |
 | HTTP | `ulo_http_hyper::Server`, or the project depends on a host such as `ulo-http-axum` | `GET /users` |
 | RPC | `ulo_rpc::Server` | `users.list` |
 | WebSocket | `ulo_ws::WsModule`, with HTTP served | `list`, on a gateway at `/ws/users` |
+| gRPC | `ulo_grpc::Server` | `users.v1.Users/List`, declared in `proto/users.proto` |
 
 A transport the project does not serve is refused, since an application does not start with handlers
 no server answers. The refusal names the `ulo add` command that adds it, or prints the lines where
-`Cargo.toml` already lists its crates. `generate feature` does not write gRPC handlers.
+`Cargo.toml` already lists its crates.
+
+A gRPC feature has a `.proto` of its own, `proto/<name>.proto` in the package `<name>.v1`, with a
+service named after the feature. The build script `ulo new` and `ulo add` write compiles every
+`.proto` under `proto/` and takes no edit, and a project with no build script is given that one. The
+command also takes a script that gives `compile` a list naming `proto/<name>.proto`. It refuses any
+other script, and one that sets `out_dir`, writing nothing and printing the line to add, since the handlers would include code
+nothing generates. It also refuses where a `.proto` of the project already declares the package
+`<name>` or `<name>.v1`, a name that is not words with one `_` between them, and one the `.proto`
+gives a message, such as `list_request`.
 
 With `--crud` the feature creates, finds, updates and deletes as well, over a list in memory, and has
 an `error.rs` whose `UsersError` answers as not found on every transport, which adds `thiserror`:
 
-| HTTP | RPC, prefixed `users.`, and WebSocket |
-| --- | --- |
-| `GET /users`, `GET /users/{id}` | `list`, `find` |
-| `POST /users` | `create` |
-| `PATCH /users/{id}` | `update` |
-| `DELETE /users/{id}` | `delete` |
+| HTTP | RPC, prefixed `users.`, and WebSocket | gRPC, on `users.v1.Users` |
+| --- | --- | --- |
+| `GET /users`, `GET /users/{id}` | `list`, `find` | `List`, `Find` |
+| `POST /users` | `create` | `Create` |
+| `PATCH /users/{id}` | `update` | `Update` |
+| `DELETE /users/{id}` | `delete` | `Delete` |
 
 The type of one of them is named by dropping the `s`: `users` holds `User`. A name with no final `s`,
 or ending in `ss`, `us`, `is`, `ws`, `ies` or `ses`, such as `status` or `billing`, is asked for, and
@@ -268,9 +279,10 @@ A feature's routes, patterns and gateway path are not compared with what the pro
 `ulo generate controller users` and `ulo generate feature users` both register `GET /users`, which
 compiles and fails when the application starts.
 
-It edits three files, each only by inserting: `mod users;` in `src/main.rs`, or `src/lib.rs` in a
+It edits three existing files, each only by inserting: `mod users;` in `src/main.rs`, or `src/lib.rs` in a
 project whose modules are a library's, the import in the root
-module's `register` or `#[module(..)]`, and the dependencies `Cargo.toml` lacks. Where it cannot
+module's `register` or `#[module(..)]`, and the dependencies `Cargo.toml` lacks, `ulo-build` among the build
+dependencies for gRPC. It never edits a build script. Where it cannot
 place one, it writes nothing and prints them. `--no-edit` writes the new files and prints the lines,
 and `--dry-run` prints the plan alone. `--no-edit` also writes a transport the
 command finds no server for, for a project that names its server in a way the table above misses. It refuses when `src/users.rs` or `src/users/` exists, and

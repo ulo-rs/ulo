@@ -29,6 +29,19 @@ impl Project {
         project
     }
 
+    /// A project holding everything `words` name.
+    fn holding(words: &[&str]) -> Project {
+        let project = Project::new(Transport::Http);
+        fs::remove_dir_all(&project.0).expect("removed");
+        let catalog = Catalog::read().expect("the catalog");
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let ids = catalog.resolve(&words).expect("words");
+        for (path, text) in Plan::compose(&catalog, "demo", &ids).expect("a plan").files {
+            project.write(&path, &text);
+        }
+        project
+    }
+
     fn write(&self, file: &str, text: &str) {
         let path = self.0.join(file);
         fs::create_dir_all(path.parent().expect("a parent")).expect("a directory");
@@ -89,7 +102,7 @@ fn feature(name: &str) -> Options {
 
 /// The handler files of the feature `users`.
 fn handlers(project: &Project) -> Vec<&'static str> {
-    ["http", "ws", "rpc"].into_iter().filter(|file| project.0.join(format!("src/users/{file}.rs")).is_file()).collect()
+    ["http", "ws", "grpc", "rpc"].into_iter().filter(|file| project.0.join(format!("src/users/{file}.rs")).is_file()).collect()
 }
 
 #[test]
@@ -180,12 +193,6 @@ fn a_link_the_manifest_holds_with_no_server_is_refused_with_the_lines() {
         assert!(why.contains(line), "no `{line}`:\n{why}");
     }
     assert!(!why.contains("ulo add"), "{why}");
-}
-
-#[test]
-fn a_project_serving_grpc_alone_is_refused() {
-    let why = Project::new(Transport::Grpc).refused(&feature("users"));
-    assert!(why.contains("serves gRPC"), "{why}");
 }
 
 #[test]
@@ -415,4 +422,263 @@ fn a_main_that_only_calls_the_library_leaves_the_edits_to_the_library() {
     assert!(project.read("src/lib.rs").contains("mod users;"));
     assert!(project.read("src/app.rs").contains("m.import(crate::users::UsersModule);"));
     assert_eq!(project.read("src/main.rs"), main);
+}
+
+#[test]
+fn a_grpc_feature_takes_a_proto_the_build_script_already_compiles() {
+    let project = Project::new(Transport::Grpc);
+    let script = project.read("build.rs");
+    let printed = project.generate(&feature("users")).expect("written");
+    assert!(printed.contains("proto/users.proto") && printed.contains("src/users/grpc.rs"), "{printed}");
+    assert_eq!(handlers(&project), ["grpc"]);
+    assert_eq!(project.read("build.rs"), script);
+    let proto = project.read("proto/users.proto");
+    for part in ["package users.v1;", "service Users {", "rpc List(ListRequest) returns (ListReply);", "message User {"] {
+        assert!(proto.contains(part), "no `{part}`:\n{proto}");
+    }
+    let handler = project.read("src/users/grpc.rs");
+    for part in ["include_proto!(\"users.v1\")", "pb::users::List", "pub struct UsersGrpc"] {
+        assert!(handler.contains(part), "no `{part}`:\n{handler}");
+    }
+    assert!(project.read("src/users.rs").contains("grpc::UsersGrpc"));
+    assert_eq!(project.read("Cargo.toml").matches("ulo-build").count(), 1);
+}
+
+#[test]
+fn a_second_grpc_feature_has_a_package_of_its_own() {
+    let project = Project::new(Transport::Grpc);
+    project.generate(&feature("users")).expect("written");
+    let users = project.read("proto/users.proto");
+    project.generate(&Options { crud: true, ..feature("order_lines") }).expect("written");
+    assert_eq!(project.read("proto/users.proto"), users);
+    let proto = project.read("proto/order_lines.proto");
+    assert!(proto.contains("package order_lines.v1;") && proto.contains("service OrderLines {"), "{proto}");
+    let handler = project.read("src/order_lines/grpc.rs");
+    for method in ["List", "Find", "Create", "Update", "Delete"] {
+        assert!(proto.contains(&format!("rpc {method}(")), "no {method}:\n{proto}");
+        assert!(handler.contains(&format!("pb::order_lines::{method})")), "no {method}:\n{handler}");
+    }
+    assert!(project.read("src/order_lines/error.rs").contains("use ulo_grpc::Classify;"));
+    let app = project.read("src/app.rs");
+    assert!(app.contains("UsersModule") && app.contains("OrderLinesModule"), "{app}");
+}
+
+#[test]
+fn grpc_sits_beside_the_other_transports() {
+    let project = Project::holding(&["http", "ws", "grpc", "tcp"]);
+    project.generate(&Options { crud: true, ..feature("users") }).expect("written");
+    assert_eq!(handlers(&project), ["http", "ws", "grpc", "rpc"]);
+    let module = project.read("src/users.rs");
+    let at = |part: &str| module.find(part).unwrap_or_else(|| panic!("no `{part}`:\n{module}"));
+    assert!(at("http::UsersHttp") < at("ws::UsersWs") && at("grpc::UsersGrpc") < at("rpc::UsersRpc"), "{module}");
+
+    let named = Project::holding(&["http", "grpc"]);
+    named.generate(&Options { grpc: true, ..feature("users") }).expect("written");
+    assert_eq!(handlers(&named), ["grpc"]);
+}
+
+#[test]
+fn a_message_and_a_marker_module_are_cased_as_the_generated_code_cases_them() {
+    let project = Project::new(Transport::Grpc);
+    project.generate(&Options { entity: Some("HTTPLog".into()), ..feature("HTTPLogs") }).expect("written");
+    let handler = project.read("src/http_logs/grpc.rs");
+    assert!(handler.contains("pb::HttpLog") && handler.contains("pb::http_logs::List"), "{handler}");
+    assert!(project.read("proto/http_logs.proto").contains("message HttpLog {"));
+}
+
+#[test]
+fn grpc_no_server_answers_is_refused_with_the_command_that_adds_it() {
+    let why = Project::new(Transport::Http).refused(&Options { grpc: true, ..feature("users") });
+    assert!(why.contains("serves no gRPC") && why.contains("ulo add grpc"), "{why}");
+
+    let project = Project::new(Transport::Http);
+    project.replace("Cargo.toml", "[dependencies]\n", "[dependencies]\nulo-grpc = \"=0\"\n");
+    let why = project.refused(&Options { grpc: true, ..feature("users") });
+    for line in ["ulo-build", "[grpc]", "ulo_grpc::Server::new(", "src/main.rs"] {
+        assert!(why.contains(line), "no `{line}`:\n{why}");
+    }
+}
+
+#[test]
+fn no_edit_writes_grpc_for_a_project_that_names_no_server() {
+    let project = Project::new(Transport::Http);
+    let manifest = project.read("Cargo.toml");
+    let printed = project.generate(&Options { grpc: true, no_edit: true, ..feature("users") }).expect("written");
+    assert_eq!(project.read("Cargo.toml"), manifest);
+    assert!(project.read("build.rs").contains("fn protos("));
+    assert!(project.0.join("proto/users.proto").is_file());
+    assert!(printed.contains("ulo-build = "), "{printed}");
+}
+
+#[test]
+fn a_project_with_no_build_script_is_given_one() {
+    let project = Project::new(Transport::Grpc);
+    fs::remove_file(project.0.join("build.rs")).expect("removed");
+    let printed = project.generate(&feature("users")).expect("written");
+    assert!(printed.contains("build.rs"), "{printed}");
+    assert_eq!(project.read("build.rs"), include_str!("../../templates/new/grpc/build.rs"));
+}
+
+/// A build script that would leave the new file out, and what is said of it.
+#[test]
+fn a_build_script_that_would_not_compile_the_proto_refuses_the_whole_feature() {
+    type Change = fn(&Project);
+    let cases: [(&str, Change); 8] = [
+        ("build.rs: is not known to compile", |p| {
+            p.replace("build.rs", "fn main()", "const LATER: &str = \"proto/users.proto\";\n\nfn main()");
+            p.replace("build.rs", "&protos(Path::new(\"proto\"))?", "&[\"proto/greetings.proto\"]");
+        }),
+        // `include_proto!` reads `OUT_DIR`.
+        ("build.rs: writes the generated code to an `out_dir`", |p| {
+            p.replace("build.rs", ".build_client(false)", ".out_dir(\"src/generated\")");
+        }),
+        ("build.rs: writes the generated code to an `out_dir`", |p| {
+            p.write("build.rs", "fn main() {\n    ulo_build::configure().out_dir(\"src\").compile(&[\"proto/users.proto\"], &[\"proto\"]).unwrap();\n}\n");
+        }),
+        ("build.rs: is not known to compile proto/users.proto", |p| {
+            p.write("build.rs", "fn main() {\n    ulo_build::configure().compile(&[\"proto/greetings.proto\"], &[\"proto\"]).unwrap();\n}\n");
+        }),
+        // A `protos` that leaves files out.
+        ("build.rs: is not known to compile", |p| p.replace("build.rs", "found.sort();", "found.truncate(1);")),
+        // The function is whole and nothing compiles what it finds.
+        ("build.rs: is not known to compile", |p| {
+            p.replace("build.rs", ".compile(&protos(Path::new(\"proto\"))?, &[\"proto\"])", ".compile(&[\"proto/greetings.proto\"], &[\"proto\"])");
+        }),
+        ("build.rs: does not call `ulo_build`", |p| {
+            p.write("build.rs", "fn main() {\n    tonic_prost_build::compile_protos(\"proto/users.proto\").unwrap();\n}\n");
+        }),
+        ("Cargo.toml: `package.build` keeps cargo", |p| p.replace("Cargo.toml", "[package]\n", "[package]\nbuild = false\n")),
+    ];
+    for (said, change) in cases {
+        let project = Project::new(Transport::Grpc);
+        change(&project);
+        for dry_run in [false, true] {
+            let why = project.refused(&Options { dry_run, ..feature("users") });
+            assert!(why.contains(said), "no `{said}`:\n{why}");
+            assert!(why.contains("proto/users.proto") && why.contains("mod users;"), "{why}");
+        }
+    }
+}
+
+#[test]
+fn a_listed_build_script_given_the_line_it_was_told_to_is_accepted() {
+    let project = Project::new(Transport::Grpc);
+    let listed = "fn main() {\n    ulo_build::configure().compile(&[\"proto/greetings.proto\"], &[\"proto\"]).unwrap();\n}\n";
+    project.write("build.rs", listed);
+    let why = project.refused(&feature("users"));
+    let line = why.lines().map(str::trim).find(|line| line.starts_with("ulo_build::")).expect("a line").to_owned();
+    project.replace("build.rs", ".unwrap();\n", &format!(".unwrap();\n    {line}\n"));
+    project.replace("build.rs", "?;", ".unwrap();");
+    let script = project.read("build.rs");
+    project.generate(&feature("users")).expect("written");
+    assert_eq!(project.read("build.rs"), script);
+}
+
+#[test]
+fn a_list_compile_is_given_by_name_is_accepted() {
+    for list in [
+        "const FILES: &[&str] = &[\"proto/users.proto\"];\nfn main() {\n    ulo_build::configure().compile(FILES, &[\"proto\"]).unwrap();\n}\n",
+        "fn main() {\n    let files: [&str; 1] = [\"./proto/users.proto\"];\n    ulo_build::configure().compile(&files, &[\"proto\"]).unwrap();\n}\n",
+    ] {
+        let project = Project::new(Transport::Grpc);
+        project.write("build.rs", list);
+        project.generate(&feature("users")).expect("written");
+    }
+}
+
+#[test]
+fn a_feature_named_as_a_message_of_its_proto_is_refused() {
+    let project = Project::new(Transport::Grpc);
+    let named = |crud| Options { entity: Some("Thing".into()), crud, ..feature("update_request") };
+    assert!(project.refused(&named(true)).contains("`UpdateRequest` is a message"));
+    project.generate(&named(false)).expect("written");
+}
+
+#[test]
+fn a_hand_edit_that_still_compiles_every_proto_is_accepted() {
+    let project = Project::new(Transport::Grpc);
+    project.replace("build.rs", "        .build_client(false)\n", "");
+    project.replace("build.rs", "fn protos(", "/// Mine.\nfn protos(");
+    project.replace("build.rs", "found.sort();", "// In order.\n    found.sort();");
+    project.generate(&feature("users")).expect("written");
+}
+
+#[test]
+fn no_edit_beside_a_listed_build_script_says_what_to_write_there() {
+    let project = Project::new(Transport::Grpc);
+    project.write("build.rs", "fn main() {\n    ulo_build::configure();\n}\n");
+    let printed = project.generate(&Options { no_edit: true, ..feature("users") }).expect("written");
+    assert!(printed.contains("\"proto/users.proto\"") && printed.contains("build.rs is not known"), "{printed}");
+    assert_eq!(project.read("build.rs"), "fn main() {\n    ulo_build::configure();\n}\n");
+}
+
+#[test]
+fn a_refusal_for_the_build_script_names_the_transports_it_does_not_stop() {
+    let project = Project::holding(&["http", "grpc"]);
+    project.write("build.rs", "fn main() {}\n");
+    let why = project.refused(&feature("users"));
+    assert!(why.contains("`--http` writes the feature without gRPC."), "{why}");
+    project.generate(&Options { http: true, ..feature("users") }).expect("written");
+}
+
+#[test]
+fn a_name_a_proto_already_holds_is_refused() {
+    for (name, text, said) in [
+        ("users", "syntax = \"proto3\";\npackage users.v1;\n", "package users.v1;"),
+        ("users", "package users;\n", "package users;"),
+        // A service of the feature's name in its own package is refused for the package.
+        ("users", "package users.v1;\nservice Users {}\n", "package users.v1;"),
+    ] {
+        let project = Project::new(Transport::Grpc);
+        project.write("proto/accounts/a.proto", text);
+        let why = project.refused(&feature(name));
+        assert!(why.contains(said) && why.contains("proto/accounts/a.proto"), "{why}");
+    }
+
+    let project = Project::new(Transport::Grpc);
+    project.write("proto/users.proto", "");
+    assert!(project.refused(&feature("users")).contains("proto/users.proto already exists"));
+
+    let project = Project::new(Transport::Grpc);
+    project.write(
+        "proto/a.proto",
+        "// package users.v1;\n/* service Users {} */\noption go_package = \"package users.v1;\";\npackage a.v1;\n",
+    );
+    project.write("target/x.proto", "package users.v1;\n");
+    project.generate(&feature("users")).expect("written");
+}
+
+#[test]
+fn a_service_of_the_feature_s_name_in_another_package_is_accepted() {
+    let project = Project::new(Transport::Grpc);
+    let theirs = "syntax = \"proto3\";\npackage accounts.v1;\nservice Users {}\n";
+    project.write("proto/accounts.proto", theirs);
+    project.generate(&feature("users")).expect("written");
+    assert!(project.read("proto/users.proto").contains("package users.v1;"));
+    assert_eq!(project.read("proto/accounts.proto"), theirs);
+}
+
+#[test]
+fn an_entity_the_proto_already_names_is_refused() {
+    let project = Project::new(Transport::Grpc);
+    for entity in ["Users", "ListReply", "ListRequest", "Message", "From", "UsersGrpc"] {
+        let why = project.refused(&Options { entity: Some(entity.into()), ..feature("users") });
+        assert!(why.contains("already use"), "{entity}: {why}");
+    }
+    let why = project.refused(&Options { entity: Some("FindRequest".into()), crud: true, ..feature("users") });
+    assert!(why.contains("already use"), "{why}");
+}
+
+#[test]
+fn a_name_the_generated_code_would_spell_otherwise_is_refused_for_grpc_alone() {
+    for name in ["mod_", "users_", "_users", "order__lines"] {
+        let why = Project::new(Transport::Grpc).refused(&Options { entity: Some("Thing".into()), ..feature(name) });
+        assert!(why.contains("protobuf package"), "{name}: {why}");
+    }
+    let http = Project::new(Transport::Http);
+    http.generate(&Options { entity: Some("Thing".into()), ..feature("users_") }).expect("written");
+    for name in ["oauth2_tokens", "s3_buckets", "user_2fa"] {
+        let project = Project::new(Transport::Grpc);
+        project.generate(&Options { entity: Some("Thing".into()), ..feature(name) }).expect("written");
+    }
 }

@@ -61,10 +61,12 @@ client is generated against the newest tonic-build the requirements admit: a ton
 whose client code `ulo-build` cannot bind to `ulo_grpc::tonic` fails here, in a project whose
 manifest names no `tonic`, before a user's build script meets it.
 
-`feature` and `feature-crud` write an `http`, a `ws` and an `rpc-tcp` project and run `ulo generate
-feature` in each, the second with `--crud`: a `users` feature on the transports the project serves,
-which covers HTTP and WebSocket together on `ws`, and there an `orders` feature with `--ws` alone.
-Each project then runs steps 3 to 7.
+`feature` and `feature-crud` write an `http`, a `ws`, an `rpc-tcp`, a `grpc` and a project holding
+HTTP, WebSocket, gRPC and TCP RPC together, and run `ulo generate feature` in each, the second with
+`--crud`: a `users` feature on the transports the project serves, on `ws` an `orders` feature with
+`--ws` alone, and on `grpc` an `orders` feature beside `users`, so that two `.proto`s are compiled.
+Each project then runs steps 3 to 7, and one serving gRPC is started on a free port and each
+feature's service is called.
 
 `compose-all` is one project holding everything `ulo new` can put in one: every server but a second
 RPC link, GraphQL, an RPC client, a SQL store, MongoDB and Redis. It runs steps 3 to 7, where the
@@ -121,7 +123,13 @@ FEATURE_PROJECTS = [
     ("http", [["users"]]),
     ("ws", [["users"], ["orders", "--ws"]]),
     ("rpc-tcp", [["users"]]),
+    ("grpc", [["users"], ["orders"]]),
+    ("feature-mixed", [["users"]]),
 ]
+# The feature projects `ulo new` is given words for.
+FEATURE_WORDS = {"feature-mixed": ["http", "ws", "grpc", "tcp"]}
+# The gRPC services each feature project's commands write, and the servers it then listens with.
+FEATURE_SERVICES = {"grpc": (["users", "orders"], 1), "feature-mixed": (["users"], 3)}
 # The capabilities a composed leg names to one `ulo new`.
 COMPOSE_ALL = "compose-all"
 COMPOSE_LIVE = "compose-live"
@@ -172,6 +180,8 @@ def arguments(name):
     without a database."""
     if name in COMPOSED:
         return COMPOSED[name]
+    if name in FEATURE_WORDS:
+        return FEATURE_WORDS[name]
     if name in ADDED:
         return ADDED[name][0]
     if "+" in name:
@@ -689,6 +699,70 @@ def feature_commands(name, commands):
     return [["generate", "feature", *command, *crud] for command in commands]
 
 
+def feature_calls(crud):
+    """What a generated gRPC service is asked, as `(method, request, reply)`, the messages in
+    protobuf. A `reply` of `None` is a call that must end with an error."""
+    # Field 1 is the id 1, field 2 the name; a list holds each as its field 1.
+    def entry(name):
+        return b"\x08\x01\x12" + bytes([len(name)]) + name
+
+    def listed(name):
+        return b"\x0a" + bytes([len(entry(name))]) + entry(name)
+
+    if not crud:
+        return [("List", b"", listed(b"example"))]
+    one = b"\x08\x01"
+    return [
+        ("Create", b"\x0a\x03Ada", entry(b"Ada")),
+        ("Update", one + b"\x12\x05Grace", entry(b"Grace")),
+        ("Find", one, entry(b"Grace")),
+        ("List", b"", listed(b"Grace")),
+        ("Delete", one, entry(b"Grace")),
+        ("List", b"", b""),
+        ("Find", one, None),
+    ]
+
+
+def call_feature(port, feature, crud):
+    service = f"/{feature}.v1.{feature.capitalize()}"
+    for method, request, want in feature_calls(crud):
+        path = f"{service}/{method}"
+        try:
+            got = grpc(port, path, request)
+        except Failure as failure:
+            if want is None and "ended with no message" in str(failure):
+                continue
+            raise
+        expect_answer(f"gRPC {path}", got, want)
+
+
+def call_features(transport, directory, crud, env, log):
+    """Starts a feature project that serves gRPC and calls each of its features."""
+    features, servers = FEATURE_SERVICES[transport]
+    port = free_port()
+    env = free_ports((directory / "config" / "app.toml").read_text(), env)
+    env["APP_GRPC__ADDRESS"] = f"127.0.0.1:{port}"
+    binary = Path(env["CARGO_TARGET_DIR"]).resolve() / "debug" / project_name(transport)
+    captured = directory / "live.log"
+    with open(captured, "w") as out:
+        process = subprocess.Popen([str(binary)], cwd=directory, env=env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + START_WAIT
+            while len(LISTENING.findall(captured.read_text(errors="replace"))) < servers:
+                if time.monotonic() > deadline or process.poll() is not None:
+                    raise Failure(f"the {transport} feature project did not listen on {servers} addresses")
+                time.sleep(0.2)
+            for feature in features:
+                call_feature(port, feature, crud)
+            log.write(f"answered gRPC for {', '.join(features)}\n")
+        except (OSError, ValueError) as error:
+            raise Failure(f"a call to the {transport} feature project failed: {error!r}")
+        finally:
+            process.kill()
+            process.wait()
+            log.write(f"$ {binary}\n{captured.read_text(errors='replace')}\n")
+
+
 def run_feature(name, ulo, base, env, log, patch):
     """Both kinds of feature leg: every project written, then checked and started."""
     ran = 0
@@ -699,7 +773,9 @@ def run_feature(name, ulo, base, env, log, patch):
         ran += check_project(directory, env, log, ["-D", "warnings"])
         must(["cargo", "fmt", "--check"], directory, env, log)
         start_project(transport, directory, env, log)
-    return f"{ran} tests ran, formatted, started"
+        if transport in FEATURE_SERVICES:
+            call_features(transport, directory, name == FEATURE_CRUD, env, log)
+    return f"{ran} tests ran, formatted, started, gRPC answered"
 
 
 def delete_starter(directory):
@@ -873,6 +949,13 @@ def self_test():
     expect("feature_commands", feature_commands(FEATURE, [["users"]]), [["generate", "feature", "users"]])
     expect("feature_commands with --crud", feature_commands(FEATURE_CRUD, [["users"], ["orders", "--ws"]]),
            [["generate", "feature", "users", "--crud"], ["generate", "feature", "orders", "--ws", "--crud"]])
+    expect("a feature project's words", arguments("feature-mixed"), ["http", "ws", "grpc", "tcp"])
+    expect("feature_calls", feature_calls(False), [("List", b"", b"\x0a\x0b\x08\x01\x12\x07example")])
+    expect("feature_calls with --crud ends on a missing one", feature_calls(True)[-1], ("Find", b"\x08\x01", None))
+    expect("every service is one a command writes", [
+        service for name, (services, _) in FEATURE_SERVICES.items() for service in services
+        if [service] not in dict(FEATURE_PROJECTS)[name]
+    ], [])
     listening = 'INFO ulo_runtime_tokio: listening ulo.transport="Rpc" address=127.0.0.1:1'
     refused = "Error: error: configuration failed with 1 error\n  the TCP link has no tokio runtime"
     unbound = "Error: transport `Rpc` failed to bind: Connection refused (os error 61)"

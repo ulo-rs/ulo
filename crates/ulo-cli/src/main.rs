@@ -43,6 +43,9 @@ enum Commands {
     Add(commands::add::AddArgs),
     /// Add a feature to a project: `ulo generate feature users`; or write one module, provider,
     /// controller, gateway or resolver file and print the lines that register it
+    ///
+    /// A feature takes `--http`, `--rpc`, `--ws` and `--grpc`, or else every transport the project
+    /// serves. gRPC comes with `proto/<name>.proto`.
     #[command(visible_alias = "g")]
     Generate(commands::generate::GenerateArgs),
     /// Run the application, rebuilding and restarting on file changes
