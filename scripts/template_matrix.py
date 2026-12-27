@@ -8,11 +8,12 @@
     python3 scripts/template_matrix.py grpc-client            # the grpc project generating its client
     python3 scripts/template_matrix.py feature feature-crud   # `ulo generate feature`, then as any project
     python3 scripts/template_matrix.py compose-all compose-live   # several capabilities in one `ulo new`
+    python3 scripts/template_matrix.py add-live add-deleted   # projects `ulo add` edited
     python3 scripts/template_matrix.py --self-test            # the checks, run against planted output
 
 The matrix is every transport with no database (`http`, `ws`, `grpc`, `rpc-tcp`, `rpc-udp`,
 `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka`) and every database on `http`
-(`http+sqlx-postgres` and the ten after it), plus `generate`, `grpc-client`, `feature`, `feature-crud`, `compose-all` and `compose-live`. A database touches `src/infra.rs`,
+(`http+sqlx-postgres` and the ten after it), plus `generate`, `grpc-client`, `feature`, `feature-crud`, `compose-all`, `compose-live`, `add-live` and `add-deleted`. A database touches `src/infra.rs`,
 the manifest and `config/app.toml` only, so the full cross of 120 adds nothing the eleven do not. The names are the `ValueEnum`s of `crates/ulo-cli/src/commands/new.rs`, and `--list`
 is checked against the CLI's own `--help` before anything runs.
 
@@ -76,6 +77,11 @@ runs steps 3 to 8, then adds a route that calls the RPC handler through the inje
 the binary on free ports and calls it: HTTP, GraphQL, a WebSocket message, a gRPC call, a TCP RPC
 frame and the relaying route.
 
+`add-live` writes the `http` project and runs `ulo add` with the rest of `compose-live`'s words, then
+everything `compose-live` does: CI compiles, starts and calls a project that was edited in place.
+`add-deleted` removes the starter `greetings` feature before `ulo add`, which then writes no handler;
+the project runs steps 3 to 7.
+
 All projects share one target directory (`--target-dir`, `target/template-matrix` by default), so
 the framework compiles once per run. Standard library only, and Python 3.9.
 """
@@ -123,6 +129,13 @@ COMPOSED = {
     COMPOSE_ALL: ["http", "ws", "grpc", "graphql", "nats", "tcp-client", "postgres", "mongodb", "redis-store"],
     COMPOSE_LIVE: ["http", "ws", "grpc", "graphql", "tcp", "tcp-client", "sqlite"],
 }
+# The projects `ulo add` edits: what `ulo new` is given, then what `ulo add` is.
+ADD_LIVE = "add-live"
+ADD_DELETED = "add-deleted"
+ADDED = {
+    ADD_LIVE: (["http"], COMPOSED[COMPOSE_LIVE][1:]),
+    ADD_DELETED: (["http"], ["ws", "grpc", "graphql", "tcp", "sqlite"]),
+}
 # The servers `compose-live` writes a `listening` line each for: HTTP, gRPC and TCP RPC.
 LIVE_SERVERS = 3
 # The call in the grpc template's `build.rs` that `grpc-client` removes.
@@ -151,7 +164,7 @@ BROKERS = ["rpc-nats", "rpc-redis", "rpc-rabbitmq", "rpc-mqtt", "rpc-kafka"]
 
 def matrix():
     """Every project name in the matrix."""
-    return TRANSPORTS + [f"http+{db}" for db in DATABASES] + [GENERATE, GRPC_CLIENT, FEATURE, FEATURE_CRUD, *COMPOSED]
+    return TRANSPORTS + [f"http+{db}" for db in DATABASES] + [GENERATE, GRPC_CLIENT, FEATURE, FEATURE_CRUD, *COMPOSED, *ADDED]
 
 
 def arguments(name):
@@ -159,6 +172,8 @@ def arguments(name):
     without a database."""
     if name in COMPOSED:
         return COMPOSED[name]
+    if name in ADDED:
+        return ADDED[name][0]
     if "+" in name:
         transport, db = name.split("+", 1)
         return ["--transport", transport, "--db", db]
@@ -285,7 +300,7 @@ def start_project(name, directory, env, log):
     must(["cargo", "build", "--locked"], directory, env, log)
     # A composed project's ports are moved even where it has a server to reach, so that one taken
     # here is not read as that server missing.
-    if not server or name in COMPOSED:
+    if not server or name in COMPOSED or name in ADDED:
         env = free_ports((directory / "config" / "app.toml").read_text(), env)
     binary = Path(env["CARGO_TARGET_DIR"]).resolve() / "debug" / project_name(name)
     captured = directory / "start.log"
@@ -687,6 +702,34 @@ def run_feature(name, ulo, base, env, log, patch):
     return f"{ran} tests ran, formatted, started"
 
 
+def delete_starter(directory):
+    """Removes the `greetings` feature and the two lines that reach it."""
+    for file, line in [
+        ("src/main.rs", "mod greetings;\n"),
+        ("src/app.rs", "        m.import(crate::greetings::GreetingsModule);\n"),
+    ]:
+        path = directory / file
+        text = path.read_text()
+        if text.count(line) != 1:
+            raise Failure(f"{file} has no single `{line.strip()}` to remove")
+        path.write_text(text.replace(line, ""))
+    shutil.rmtree(directory / "src" / "greetings")
+    (directory / "src" / "greetings.rs").unlink()
+
+
+def run_add(name, ulo, base, env, log, patch):
+    """A project `ulo new` wrote and `ulo add` then edited, and what the two printed."""
+    directory, printed = new_project(ulo, name, base, env, log, patch)
+    if name == ADD_DELETED:
+        delete_starter(directory)
+    added = must([str(ulo), "add", *ADDED[name][1]], directory, env, log)
+    skipped = "No handler was written" in added
+    handler = (directory / "src" / "greetings" / "rpc.rs").is_file()
+    if (skipped, handler) != ((True, False) if name == ADD_DELETED else (False, True)):
+        raise Failure(f"`ulo add` wrote the sample handlers wrongly: skipped {skipped}, written {handler}")
+    return directory, printed + added
+
+
 def run_written(name, ulo, base, env, log, patch):
     """Every other leg: one project, written and checked."""
     if name == GENERATE:
@@ -694,6 +737,9 @@ def run_written(name, ulo, base, env, log, patch):
         clippy = ["-D", "warnings", "-A", "dead_code"] if dead_code else ["-D", "warnings"]
     elif name == GRPC_CLIENT:
         directory = run_grpc_client(ulo, base, env, log, patch)
+        clippy = ["-D", "warnings"]
+    elif name in ADDED:
+        directory, printed = run_add(name, ulo, base, env, log, patch)
         clippy = ["-D", "warnings"]
     else:
         directory, printed = new_project(ulo, name, base, env, log, patch)
@@ -704,10 +750,10 @@ def run_written(name, ulo, base, env, log, patch):
         must(["cargo", "fmt", "--check"], directory, env, log)
         start_project(name, directory, env, log)
         detail += ", formatted, started"
-        if "+" in name or name in COMPOSED:
+        if "+" in name or name in COMPOSED or name == ADD_LIVE:
             inject_client(directory, printed, env, log)
             detail += ", clients injected"
-        if name == COMPOSE_LIVE:
+        if name in (COMPOSE_LIVE, ADD_LIVE):
             run_live(name, directory, env, log)
             detail += ", answered on every transport"
     return detail
@@ -821,7 +867,8 @@ def self_test():
             failures.append(f"{label} was accepted")
         except Failure:
             pass
-    expect("matrix size", len(matrix()), 10 + 11 + 6)
+    expect("matrix size", len(matrix()), 10 + 11 + 8)
+    expect("an edited leg's arguments", arguments(ADD_LIVE) + ADDED[ADD_LIVE][1], COMPOSED[COMPOSE_LIVE])
     expect("a composed leg's arguments", arguments(COMPOSE_LIVE)[-2:], ["tcp-client", "sqlite"])
     expect("feature_commands", feature_commands(FEATURE, [["users"]]), [["generate", "feature", "users"]])
     expect("feature_commands with --crud", feature_commands(FEATURE_CRUD, [["users"], ["orders", "--ws"]]),

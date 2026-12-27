@@ -37,7 +37,7 @@ ulo new my-app && cd my-app && cargo run
 ```
 
 Name what the application needs after it, as in `ulo new shop http postgres nats`, and the project
-holds all of it.
+holds all of it. `ulo add` takes the same words in a project that exists.
 
 To try it without building on your own machine, open the repository in a
 [Codespace](https://codespaces.new/ulo-rs/ulo), which has the CLI installed and opens on the
@@ -204,7 +204,7 @@ Around them: `ulo-config` (layered configuration), `ulo-health` with `ulo-health
 `ulo-health-grpc` (probes), `ulo-db` with `ulo-db-sqlx`, `-seaorm`, `-diesel`, `-mongodb` and
 `-redis` (a database as a module; each store passes `ulo-db-conformance`, the suite a store written
 outside this repository runs too), `ulo-otel` with `ulo-otel-otlp` (trace context across
-transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
+transports), and `ulo-cli` (`ulo new`, `ulo add`, `ulo generate`, `ulo dev`).
 
 ## Will it work for me
 

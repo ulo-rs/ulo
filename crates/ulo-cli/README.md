@@ -1,7 +1,7 @@
 # ulo-cli
 
-`ulo` creates projects for the `ulo` framework, adds features and files to them, and runs a project,
-rebuilding it when its source changes.
+`ulo` creates projects for the `ulo` framework, adds servers, databases, features and files to them,
+and runs a project, rebuilding it when its source changes.
 
 ## Install
 
@@ -126,6 +126,60 @@ Created below a Cargo workspace, the project is added to the nearest workspace r
 `cargo new` does (a line says so), unless they already match it or its `exclude` covers it; a root
 that cannot be parsed or edited leaves the project with an empty `[workspace]` table of its own.
 
+## Add to a project
+
+```bash
+ulo add <WHAT..> [--dry-run]
+ulo add --list
+```
+
+`ulo add` takes the words `ulo new` does, in a project `ulo new` wrote or one laid out like it, from
+any directory inside it.
+
+```bash
+ulo add nats
+#   Cargo.toml            + ulo-rpc = "=0.1.0-alpha.5"
+#   Cargo.toml            + ulo-rpc-nats = "=0.1.0-alpha.5"
+#   config/app.toml       + [rpc.nats] url = "nats://127.0.0.1:4222"
+#   src/infra.rs          + the setting `url: String` at `rpc.nats` in `AppConfig`
+#   src/main.rs           + the server ulo_rpc::Server::new(ulo_rpc_nats::Nats::url(settings.rpc.nats.url))
+#   src/greetings.rs      + mod rpc;
+#   src/greetings.rs      + m.controller::<rpc::GreetingsRpc>();
+#   src/greetings/rpc.rs  new
+#
+# Start these first:
+#   NATS
+#     docker run --rm -p 4222:4222 nats:2
+# Run `cargo check`: `ulo add` does not build what it edits.
+```
+
+On a new project, `ulo new shop postgres` followed by `ulo add nats` writes what
+`ulo new shop postgres nats` does, except that the `http` added for a project of databases and
+clients alone stays.
+
+The dependencies, settings and the server or client are added together or not at all. Where a line
+has nowhere to go, nothing is written, the command prints every line to add by hand and exits with a
+failure. It only inserts into existing files, `rust-version` in `Cargo.toml` being the one value it
+replaces.
+
+The sample handler is written while the starter feature is as `ulo new` left it:
+`src/greetings/service.rs` unchanged, `src/greetings.rs` declaring, re-exporting and exporting it
+and imported by the root module, and no handler file of that name. Otherwise the server is added without a handler, the
+command exits successfully and names the command that writes one. `graphql` then gets a
+`src/graphql.rs` with a query of its own, `{ ping }`.
+
+A capability is already added when `Cargo.toml` lists its crates, and adding it again changes
+nothing. When no code under `src/` names its server or module, as after `cargo add ulo-ws`, the
+command writes nothing and prints the lines that are missing. An HTTP host such as `ulo-http-axum` counts as `http`. A link's server and
+client share their crates and are told apart by `[rpc.<link>]` and `[rpc.<link>_client]` in
+`config/app.toml`.
+
+It refuses, writing nothing: a second SQL store, RPC server or RPC client; a project whose `ulo`
+requirement is not the CLI's version; one that takes `ulo` by path, git or workspace, for which it
+prints the lines; a smol project; a read-only file; a settings struct that code under `src/` or
+`tests/` writes out field by field; and an installed `rustc` older than the project
+would need.
+
 ## Add a feature
 
 ```bash
@@ -157,8 +211,9 @@ the transports named by `--http`, `--rpc` and `--ws`, or else for every one the 
 | RPC | `ulo_rpc::Server` | `users.list` |
 | WebSocket | `ulo_ws::WsModule`, with HTTP served | `list`, on a gateway at `/ws/users` |
 
-A transport the project does not serve is refused with the lines that add it, since an application
-does not start with handlers no server answers. `generate feature` does not write gRPC handlers.
+A transport the project does not serve is refused, since an application does not start with handlers
+no server answers. The refusal names the `ulo add` command that adds it, or prints the lines where
+`Cargo.toml` already lists its crates. `generate feature` does not write gRPC handlers.
 
 With `--crud` the feature creates, finds, updates and deletes as well, over a list in memory, and has
 an `error.rs` whose `UsersError` answers as not found on every transport, which adds `thiserror`:

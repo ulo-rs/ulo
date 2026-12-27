@@ -53,6 +53,11 @@ pub(crate) fn test_only(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+/// Whether the item or statement is compiled only under some configuration.
+fn conditional(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
 fn path_names(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|segment| segment.ident.to_string()).collect()
 }
@@ -73,6 +78,9 @@ pub(super) fn module_line(text: &str, name: &str, public: bool) -> Result<Vec<Sp
             continue;
         }
         if plain(&module.ident) == name {
+            if conditional(&module.attrs) {
+                return Err(format!("`mod {name}` is under `#[cfg]`"));
+            }
             return match module.content {
                 None => Ok(Vec::new()),
                 Some(_) => Err(format!("`mod {name}` is written inline")),
@@ -444,7 +452,12 @@ fn in_register(
     let matches = |found: &Option<(Kind, &str)>, test: &dyn Fn(&str) -> bool| {
         found.is_some_and(|(other, code)| other == kind && test(code))
     };
-    if existing.iter().any(|found| matches(found, &|code| squash(code) == squash(argument))) {
+    if let Some(at) = existing.iter().position(|found| matches(found, &|code| squash(code) == squash(argument))) {
+        if let syn::Stmt::Expr(syn::Expr::MethodCall(call), _) = &statements[at]
+            && conditional(&call.attrs)
+        {
+            return Err(format!("`{argument}` is registered under `#[cfg]`"));
+        }
         return Ok(Vec::new());
     }
     let anchor = existing.iter().position(|found| found.is_some_and(|(_, code)| is_later(code, before)));
@@ -635,6 +648,16 @@ fn taken(file: &syn::File, name: &str) -> bool {
         syn::Item::Use(item) => used(&item.tree, name, &mut Vec::new()),
         _ => false,
     })
+}
+
+/// Whether `text` holds a literal of the struct `name` that lists every field. Text that does not
+/// parse holds none.
+pub(crate) fn written_out(text: &str, name: &str) -> bool {
+    let mut literal = Literal { name, in_impl: false, found: false };
+    if let Ok(file) = parse(text) {
+        literal.visit_file(&file);
+    }
+    literal.found
 }
 
 /// Finds a literal of the struct `name` that lists every field, which a new field would break.

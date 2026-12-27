@@ -9,6 +9,11 @@ any of them may break the one before.
 
 ### Added
 
+- `ulo-cli`: `ulo add nats postgres` adds to a project what `ulo new` takes by name. It adds the
+  dependencies, settings and the server or client, or writes nothing and prints the lines, and writes
+  a sample handler while the starter feature is unchanged. `--dry-run` shows the changes and `--list`
+  the capabilities. `ulo generate feature` names the `ulo add` command for a transport the project
+  does not serve. ([#573])
 - `ulo-cli`: `ulo new shop http postgres nats` writes one project holding everything named: several
   servers, GraphQL, an RPC client, a SQL store, MongoDB and Redis. It prints what it chose and what
   to start first, and `--dry-run` prints every file and writes nothing. `--transport` and `--db`
@@ -203,3 +208,4 @@ The first pre-release of the rebuilt framework.
 [#570]: https://github.com/ulo-rs/ulo/pull/570
 [#571]: https://github.com/ulo-rs/ulo/pull/571
 [#572]: https://github.com/ulo-rs/ulo/pull/572
+[#573]: https://github.com/ulo-rs/ulo/pull/573
