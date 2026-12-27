@@ -27,10 +27,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]
-# What the README's examples name.
-async-graphql.workspace = true
-ulo-graphql-async-graphql = { path = "../ulo-graphql-async-graphql" }
-ulo-http-hyper = { path = "../ulo-http-hyper" }
 ulo-net = { path = "../ulo-net" }
 ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 # `WsModule`, which the application imports once for the subscription gateway to be reachable.

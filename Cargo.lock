@@ -9215,6 +9215,8 @@ dependencies = [
  "tracing",
  "ulo",
  "ulo-graphql",
+ "ulo-graphql-http",
+ "ulo-http-hyper",
  "ulo-runtime-tokio",
 ]
 
@@ -9222,7 +9224,6 @@ dependencies = [
 name = "ulo-graphql-http"
 version = "0.1.0-alpha.5"
 dependencies = [
- "async-graphql",
  "futures-util",
  "http 1.5.0",
  "http-body",
@@ -9231,10 +9232,8 @@ dependencies = [
  "tokio",
  "ulo",
  "ulo-graphql",
- "ulo-graphql-async-graphql",
  "ulo-graphql-ws",
  "ulo-http",
- "ulo-http-hyper",
  "ulo-net",
  "ulo-runtime-tokio",
  "ulo-transport",

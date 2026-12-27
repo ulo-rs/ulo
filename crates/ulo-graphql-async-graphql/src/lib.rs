@@ -107,6 +107,12 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+// `ulo-graphql-http`'s README serves this engine. It compiles here because that crate's Rust floor
+// is below this one's, so it cannot name this crate even as a dev-dependency.
+#[cfg(doctest)]
+#[doc = include_str!("../../ulo-graphql-http/README.md")]
+struct HttpReadmeDoctests;
+
 use std::marker::PhantomData;
 use std::sync::Arc;
 

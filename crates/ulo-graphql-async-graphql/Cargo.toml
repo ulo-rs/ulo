@@ -19,6 +19,9 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# What `ulo-graphql-http`'s README example names.
+ulo-graphql-http = { path = "../ulo-graphql-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
 ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 # `macros` and `rt`: `#[tokio::test]`, the one runtime the app is given; `time`: the deadline each test runs under.
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
