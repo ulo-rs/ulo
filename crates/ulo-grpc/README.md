@@ -101,14 +101,15 @@ async fn main() -> Result<(), BoxError> {
 
 - **Rust 1.88** or later, on tokio. No Cargo features.
 - gRPC serves on a port of its own, not on the HTTP server's.
-- Unary and streaming calls, gzip, TLS, `grpc.health.v1` and reflection. Reflection is served in
-  debug builds unless `.reflection(true)` is set.
+- Unary and streaming calls, gzip, TLS, `grpc.health.v1` and reflection. Reflection is on in
+  debug builds and off in release builds unless `.reflection(..)` says otherwise, and lists the
+  services of the descriptor sets given to `.file_descriptor_set(..)`.
 - A handler's error is answered as a gRPC status.
 
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-grpc): request types, errors, health, limits, TLS and clients.
-- [Example 34](https://github.com/ulo-rs/ulo/tree/master/examples/34-grpc-hello): the first gRPC application.
+- [Example 29](https://github.com/ulo-rs/ulo/tree/master/examples/29-grpc-service): a service with a unary and a streaming method.
 - [`ulo-build`](https://crates.io/crates/ulo-build): the `build.rs` step.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).

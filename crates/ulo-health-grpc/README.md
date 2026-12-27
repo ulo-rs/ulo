@@ -33,13 +33,13 @@ fn main() -> Result<(), ulo::BoxError> {
 }
 ```
 
-`cargo run`, then, with [grpcurl](https://github.com/fullstorydev/grpcurl):
+`cargo run`, then, with [grpc_health_probe](https://github.com/grpc-ecosystem/grpc-health-probe):
 
 ```bash
-grpcurl -plaintext 127.0.0.1:50051 grpc.health.v1.Health/Check
+grpc_health_probe -addr=127.0.0.1:50051
 ```
 
-The answer is `{"status": "SERVING"}`.
+It prints `status: SERVING`.
 
 ## Will it work for me
 

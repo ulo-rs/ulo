@@ -73,15 +73,14 @@ async fn main() -> Result<(), BoxError> {
 ## Will it work for me
 
 - **Rust 1.89** or later, on tokio.
-- `postgres`, `mysql`, `sqlite`: one feature for each database, none on by default. The
-  `integration` feature is test support.
+- `postgres`, `mysql`, `sqlite`: one feature for each database, none on by default.
 - SQLite needs the system's `libsqlite3`.
 - Embedded migrations run at startup under a lock.
 
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-db-diesel): options, connecting, health checks and errors.
-- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-databases): a store in an application.
+- [Example 37](https://github.com/ulo-rs/ulo/tree/master/examples/37-db-diesel): a store in an application.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

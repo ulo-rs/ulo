@@ -1,7 +1,7 @@
 # ulo-graphql
 
 The types shared by Ulo's GraphQL crates: the `Engine` trait, `GqlRequest` and `GqlResponse`. An
-application seldom starts here. It adds one engine and one or both bindings, and names this crate
+application seldom starts here. It adds one engine and the HTTP binding, and names this crate
 where it takes the engine as `Dep<dyn Engine>`.
 
 ## Install

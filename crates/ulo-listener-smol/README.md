@@ -58,7 +58,7 @@ fn main() -> Result<(), ulo::BoxError> {
 
 - [API docs](https://docs.rs/ulo-listener-smol): TLS and what the listener supports.
 - [`ulo-runtime-smol`](https://crates.io/crates/ulo-runtime-smol): the runtime.
-- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-smol-hello): HTTP on smol.
+- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-http-on-smol): HTTP on smol.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

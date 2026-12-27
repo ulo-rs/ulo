@@ -81,7 +81,7 @@ The answer is `{"data":{"greeting":"Hello, Ada!"}}`.
 
 - **Rust 1.88** or later; the async-graphql engine needs 1.89.
 - `subscriptions`, on by default: GraphQL over WebSocket, set up with
-  `GraphqlConfig::subscriptions`. `default-features = false` serves HTTP alone, with no WebSocket
+  `GraphqlConfig::subscriptions` and an import of `ulo-ws`'s `WsModule`. `default-features = false` serves HTTP alone, with no WebSocket
   crate.
 - A GET cannot run a mutation.
 

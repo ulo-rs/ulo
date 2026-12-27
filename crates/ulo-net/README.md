@@ -72,7 +72,8 @@ The answer is `Hello from ulo!`.
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-net): endpoints, inherited sockets and TLS on both sides.
-- [Example 23](https://github.com/ulo-rs/ulo/tree/master/examples/23-socket-activation): a socket handed to the application.
+- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-http-tls): HTTPS, with its tests.
+- [Example 40](https://github.com/ulo-rs/ulo/tree/master/examples/40-socket-activation): a socket handed to the application.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

@@ -60,8 +60,7 @@ Send `{"event":"greet","id":1,"data":"Ada"}` and the answer is `{"id":1,"data":"
 - HTTP/1.1 upgrades only.
 - `tokio`, on by default: the tokio listener and the `Server` alias. To serve on smol, set
   `default-features = false` and name the server
-  `ulo_ws_hyper::ServerOn::<ulo_listener_smol::SmolListener>`. The `conformance-probe` feature is
-  test support.
+  `ulo_ws_hyper::ServerOn::<ulo_listener_smol::SmolListener>`.
 
 ## Where to go next
 

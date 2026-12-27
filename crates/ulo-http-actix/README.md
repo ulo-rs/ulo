@@ -75,7 +75,8 @@ The answers are `Hello from ulo!` and `Hello from actix!`. Ctrl-C stops both.
 ## Will it work for me
 
 - **Rust 1.88 or later**.
-- actix-web 4, serving HTTP/1.1. For HTTP/2, enable actix-web's own `http2` feature.
+- actix-web 4. HTTP/2 is served where actix-web's `http2` feature is on, which its defaults
+  include. An HTTP/2 connection still open at shutdown holds it for the whole drain window.
 - A WebSocket gateway cannot share the port: `listen()` refuses one.
 - Values actix middleware puts on a request do not reach handlers unless a `forward` copy carries
   them, and response trailers are dropped.

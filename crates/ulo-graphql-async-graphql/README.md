@@ -1,6 +1,6 @@
 # ulo-graphql-async-graphql
 
-Runs a async-graphql schema inside an application built with [`ulo`](https://crates.io/crates/ulo), so that resolvers reach the
+Runs an async-graphql schema inside an application built with [`ulo`](https://crates.io/crates/ulo), so that resolvers reach the
 application's providers. [`ulo-graphql-http`](https://crates.io/crates/ulo-graphql-http) serves it over HTTP and WebSocket.
 
 ## Install

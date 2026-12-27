@@ -80,7 +80,7 @@ The answer is `200`. A check that returns down, or does not answer in time, make
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-health): checks, their bounds and the shutdown order.
-- [Example 19](https://github.com/ulo-rs/ulo/tree/master/examples/19-health): health checks in an application.
+- [Example 34](https://github.com/ulo-rs/ulo/tree/master/examples/34-health): health checks in an application.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

@@ -78,8 +78,7 @@ async fn main() -> Result<(), BoxError> {
 
 ## Will it work for me
 
-- **Rust 1.88** or later, on tokio. The MongoDB driver 3. The `integration` feature is test
-  support.
+- **Rust 1.88** or later, on tokio. The MongoDB driver 3.
 - TLS is compiled in by the driver.
 - There are no migrations, since MongoDB has no migrator.
 - A `mongodb+srv` URL resolves DNS while the application is being built.
@@ -87,7 +86,7 @@ async fn main() -> Result<(), BoxError> {
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-db-mongodb): options, connecting, health checks and errors.
-- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-databases): a store in an application.
+- [Example 35](https://github.com/ulo-rs/ulo/tree/master/examples/35-db-sqlx): a store in an application, there SQLx's.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

@@ -70,7 +70,7 @@ async fn main() -> Result<(), BoxError> {
 
 - **Rust 1.94** or later, on tokio.
 - `postgres`, `mysql`, `sqlite`: one feature for each database, none on by default. `tls`, on by
-  default: rustls with the platform's roots. The `integration` feature is test support.
+  default: rustls with the platform's roots.
 - Migrations run at startup under a lock, so one instance migrates.
 - Name SQLx through this crate, `ulo_db_sqlx::sqlx`. Depend on `sqlx` itself only for
   `sqlx::migrate!`.
@@ -78,7 +78,7 @@ async fn main() -> Result<(), BoxError> {
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-db-sqlx): options, connecting, health checks and errors.
-- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-databases): a store in an application.
+- [Example 35](https://github.com/ulo-rs/ulo/tree/master/examples/35-db-sqlx): a store in an application.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

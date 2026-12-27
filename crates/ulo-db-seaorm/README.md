@@ -72,14 +72,14 @@ async fn main() -> Result<(), BoxError> {
 
 - **Rust 1.94** or later, on tokio. SeaORM 2.
 - `postgres`, `mysql`, `sqlite`: one feature for each database, none on by default. `tls`, on by
-  default. The `integration` feature is test support.
+  default.
 - The database is chosen by the URL's scheme.
 - Migrations run at startup under a lock.
 
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-db-seaorm): options, connecting, health checks and errors.
-- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-databases): a store in an application.
+- [Example 35](https://github.com/ulo-rs/ulo/tree/master/examples/35-db-sqlx): a store in an application, there SQLx's.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

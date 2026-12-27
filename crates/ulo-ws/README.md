@@ -56,8 +56,7 @@ Send `{"event":"greet","id":1,"data":"Ada"}` and the answer is `{"id":1,"data":"
 
 ## Will it work for me
 
-- **Rust 1.88** or later. The crate names no runtime; the `conformance-probe` feature is test
-  support.
+- **Rust 1.88** or later. The crate names no runtime.
 - A message is `{"event": .., "id": .., "data": ..}`, as JSON or MessagePack. A message without an
   `id` gets no answer unless it fails.
 - Broadcast reaches one process. [`ulo-ws-redis`](https://crates.io/crates/ulo-ws-redis) carries it
@@ -67,7 +66,7 @@ Send `{"event":"greet","id":1,"data":"Ada"}` and the answer is `{"id":1,"data":"
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-ws): rooms, sessions, connection hooks and the envelope.
-- [Example 15](https://github.com/ulo-rs/ulo/tree/master/examples/15-websocket): a chat with rooms.
+- [Example 24](https://github.com/ulo-rs/ulo/tree/master/examples/24-ws-rooms): rooms and broadcast.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

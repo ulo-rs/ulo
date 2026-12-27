@@ -65,7 +65,7 @@ The answer is `Hello from ulo!`. Ctrl-C stops the server.
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-http-hyper): TLS, timeouts, limits and shutdown.
-- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-smol-hello): the same server on smol.
+- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-http-on-smol): the same server on smol.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

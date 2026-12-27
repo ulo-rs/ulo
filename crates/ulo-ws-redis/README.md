@@ -77,7 +77,7 @@ The first receives `{"event":"said","data":"hi"}`.
 
 ## Will it work for me
 
-- **Rust 1.88** or later, on tokio. The `integration` feature is test support.
+- **Rust 1.88** or later, on tokio.
 - Best effort: a broadcast published while a process's subscription is reconnecting is lost to that
   process.
 - Room membership stays in each process; none is stored in Redis.

@@ -53,13 +53,14 @@ fn main() -> Result<(), ulo::BoxError> {
 ## Will it work for me
 
 - **Rust 1.88** or later. No Cargo features.
-- gRPC and the tokio broker links do not run on smol: they need tokio.
+- gRPC, the databases, WebSocket broadcast over Redis and every RPC link but
+  [`ulo-rpc-tcp-smol`](https://crates.io/crates/ulo-rpc-tcp-smol) need tokio.
 - Libraries that call `tokio::spawn` or use tokio's sockets do not run here.
 
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-runtime-smol): executors, signals and testing.
-- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-smol-hello): HTTP on smol.
+- [Example 22](https://github.com/ulo-rs/ulo/tree/master/examples/22-http-on-smol): HTTP on smol.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

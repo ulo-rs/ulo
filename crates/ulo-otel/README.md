@@ -89,7 +89,7 @@ fn main() -> Result<(), ulo::BoxError> {
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-otel): sampling, shutdown and which variables are read.
-- [Example 29](https://github.com/ulo-rs/ulo/tree/master/examples/29-otel): a traced application.
+- [Example 38](https://github.com/ulo-rs/ulo/tree/master/examples/38-tracing): one trace across HTTP, RPC and gRPC.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

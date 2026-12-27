@@ -80,8 +80,7 @@ async fn main() -> Result<(), BoxError> {
 
 ## Will it work for me
 
-- **Rust 1.88** or later. The `conformance-probe` feature is test support; an application leaves
-  it off.
+- **Rust 1.88** or later. The crate names no runtime.
 - Unary, server-streaming, client-streaming and bidirectional calls, as far as the link carries
   them. A handler the link cannot carry is refused at startup.
 - Payloads are JSON unless the link is set to CBOR.
@@ -89,7 +88,7 @@ async fn main() -> Result<(), BoxError> {
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-rpc): handlers, extractors, the client, errors and how to write a link.
-- [Example 06](https://github.com/ulo-rs/ulo/tree/master/examples/06-rpc-hello): the first RPC application.
+- [Example 25](https://github.com/ulo-rs/ulo/tree/master/examples/25-rpc-basics): calls and events by pattern.
 - [Example 28](https://github.com/ulo-rs/ulo/tree/master/examples/28-rpc-links): one application over each link.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).

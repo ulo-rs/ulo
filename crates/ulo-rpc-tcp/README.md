@@ -69,7 +69,7 @@ async fn main() -> Result<(), BoxError> {
 - **Rust 1.88** or later, on tokio. No Cargo features.
 - At most once, ordered per connection, and every call shape.
 - A frame is at most 1 MiB unless both sides set another limit.
-- TLS is set on each side.
+- TLS, set on the server's link and on the client's.
 - An event declared `every_instance` is refused at startup: the caller names one server.
 - The wire is the same as `ulo-rpc-tcp-smol`'s, and a client of either calls a server of the other.
 

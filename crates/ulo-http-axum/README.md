@@ -79,7 +79,7 @@ The answers are `Hello from ulo!` and `Hello from axum!`. Ctrl-C stops both.
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-http-axum): `HostLayer`, limits, what crosses from axum, and shutdown.
-- [Example 03](https://github.com/ulo-rs/ulo/tree/master/examples/03-embed-axum): an application inside axum, run by the other hosts the same way.
+- [Example 21](https://github.com/ulo-rs/ulo/tree/master/examples/21-http-in-axum): an application inside axum, with its tests.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

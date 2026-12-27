@@ -89,7 +89,7 @@ source that set it.
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-config): sources, sections, secrets and unread keys.
-- [Example 21](https://github.com/ulo-rs/ulo/tree/master/examples/21-config): defaults, a file and the environment.
+- [Example 33](https://github.com/ulo-rs/ulo/tree/master/examples/33-config): defaults, a file and the environment.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 

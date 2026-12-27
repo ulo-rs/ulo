@@ -77,15 +77,15 @@ async fn main() -> Result<(), BoxError> {
 
 ## Will it work for me
 
-- **Rust 1.88** or later.
-- `tls`: `rediss://` URLs. `smol-comp`: the connection runs on a smol runtime too. Both off by
-  default, and the `integration` feature is test support.
+- **Rust 1.88** or later, on tokio.
+- `tls`: `rediss://` URLs. `smol-comp`: keeps the connection on tokio in a build where another crate
+  enables redis-rs's own `smol-comp`. Both are off by default.
 - A wrong password stops the startup at once; an unreachable server is retried.
 
 ## Where to go next
 
 - [API docs](https://docs.rs/ulo-db-redis): options, connecting, health checks and errors.
-- [Example 20](https://github.com/ulo-rs/ulo/tree/master/examples/20-databases): a store in an application.
+- [Example 35](https://github.com/ulo-rs/ulo/tree/master/examples/35-db-sqlx): a store in an application, there SQLx's.
 - [The guide](https://ulo-rs.vercel.app/) and the
   [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
 
