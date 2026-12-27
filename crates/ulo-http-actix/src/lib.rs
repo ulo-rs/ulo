@@ -91,8 +91,9 @@
 //!
 //! HTTP/2 is `DrainHttp2::Reset`. The adapter builds actix-web without its `http2` feature, so on
 //! its own it serves HTTP/1.1 alone, but Cargo unifies features: any crate in the application
-//! that enables actix-web's `http2` turns it on here too, and a server listening with
-//! `listen_auto_h2c` or over TLS with ALPN then serves HTTP/2. actix's graceful stop sends such a
+//! that enables actix-web's `http2` turns it on here too. A server listening over TLS with ALPN, or
+//! with `listen_auto_h2c`, then serves HTTP/2; so does a plain `bind` on actix-web 4.25, where on
+//! 4.15 it serves HTTP/1.1 alone. actix's graceful stop sends such a
 //! connection no GOAWAY. It stays open, its requests reaching the draining app and answered 503,
 //! until `shutdown_timeout`, which `run` sets to the drain window, and is then reset; while one is
 //! open, the app's `close` takes the whole window.

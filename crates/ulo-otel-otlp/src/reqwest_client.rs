@@ -55,6 +55,10 @@ impl ReqwestClient {
 fn tls_config() -> Result<rustls::ClientConfig, BoxError> {
     use rustls_platform_verifier::BuilderVerifierExt;
 
+    // rustls 0.23.48 deprecates `ring::default_provider` for lacking post-quantum key exchange and
+    // offers no other way to build the `ring` provider. `allow` rather than `expect`, since older 0.23
+    // releases carry no deprecation.
+    #[allow(deprecated)]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS)
