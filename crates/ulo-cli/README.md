@@ -1,7 +1,7 @@
 # ulo-cli
 
-`ulo` creates projects and files for the `ulo` framework and runs a project, rebuilding it when its
-source changes.
+`ulo` creates projects for the `ulo` framework, adds features and files to them, and runs a project,
+rebuilding it when its source changes.
 
 ## Install
 
@@ -87,23 +87,98 @@ Created below a Cargo workspace, the project is added to the nearest workspace r
 `cargo new` does (a line says so), unless they already match it or its `exclude` covers it; a root
 that cannot be parsed or edited leaves the project with an empty `[workspace]` table of its own.
 
+## Add a feature
+
+```bash
+ulo generate feature <name> [--http] [--rpc] [--ws] [--crud] [--entity <Name>] [--no-edit] [--dry-run]
+```
+
+```bash
+ulo generate feature users
+# Entity: User
+#   src/users.rs          new
+#   src/users/dto.rs      new
+#   src/users/service.rs  new
+#   src/users/http.rs     new
+#   src/main.rs           + mod users;
+#   src/app.rs            + m.import(crate::users::UsersModule);
+#
+# Created the users feature.
+cargo run
+curl http://127.0.0.1:3000/users
+# [{"id":1,"name":"example"}]
+```
+
+`resource` is another word for `feature`, and `ulo g` for `ulo generate`. The feature is written for
+the transports named by `--http`, `--rpc` and `--ws`, or else for every one the project serves:
+
+| Transport | Served when the code under `src/` names | Handlers |
+| --- | --- | --- |
+| HTTP | `ulo_http_hyper::Server`, or the project depends on a host such as `ulo-http-axum` | `GET /users` |
+| RPC | `ulo_rpc::Server` | `users.list` |
+| WebSocket | `ulo_ws::WsModule`, with HTTP served | `list`, on a gateway at `/ws/users` |
+
+A transport the project does not serve is refused with the lines that add it, since an application
+does not start with handlers no server answers. `generate feature` does not write gRPC handlers.
+
+With `--crud` the feature creates, finds, updates and deletes as well, over a list in memory, and has
+an `error.rs` whose `UsersError` answers as not found on every transport, which adds `thiserror`:
+
+| HTTP | RPC, prefixed `users.`, and WebSocket |
+| --- | --- |
+| `GET /users`, `GET /users/{id}` | `list`, `find` |
+| `POST /users` | `create` |
+| `PATCH /users/{id}` | `update` |
+| `DELETE /users/{id}` | `delete` |
+
+The type of one of them is named by dropping the `s`: `users` holds `User`. A name with no final `s`,
+or ending in `ss`, `us`, `is`, `ws`, `ies` or `ses`, such as `status` or `billing`, is asked for, and
+without a terminal needs `--entity`. Dropping the `s` is not right for every other plural (`boxes`
+gives `Boxe`, `lens` gives `Len`), so pass `--entity` where the plan shows the wrong name.
+
+A feature's routes, patterns and gateway path are not compared with what the project already answers.
+`ulo generate controller users` and `ulo generate feature users` both register `GET /users`, which
+compiles and fails when the application starts.
+
+It edits three files, each only by inserting: `mod users;` in `src/main.rs`, or `src/lib.rs` in a
+project whose modules are a library's, the import in the root
+module's `register` or `#[module(..)]`, and the dependencies `Cargo.toml` lacks. Where it cannot
+place one, it writes nothing and prints them. `--no-edit` writes the new files and prints the lines,
+and `--dry-run` prints the plan alone. `--no-edit` also writes a transport the
+command finds no server for, for a project that names its server in a way the table above misses. It refuses when `src/users.rs` or `src/users/` exists, and
+when the project's `ulo` requirement is not the CLI's version. New files are formatted by the
+project's `rustfmt` when there is one.
+
 ## Generate a file
 
 ```bash
 ulo generate <module|provider|controller|gateway|resolver> <name> [--transport <http|rpc>]
 ```
 
-`ulo generate` writes one new file under `src/` and prints the lines that register it. It edits no
-existing source, since rewriting a file loses its formatting and comments. It refuses to overwrite a
-file and refuses a name that is not a Rust identifier.
+Each of these kinds writes one new file under `src/` and prints the lines that register it, and edits
+no existing file. It refuses to overwrite a file and refuses a name that is not a Rust identifier.
 
 | Kind | File | Item |
 | --- | --- | --- |
-| `module` | `src/<name>_module.rs` | `<Name>Module` |
+| `module` | `src/<name>.rs` | `<Name>Module` |
 | `provider` | `src/<name>.rs` | `<Name>` |
 | `controller` | `src/<name>_controller.rs` | `<Name>Controller`; `--transport rpc` for RPC handlers, HTTP otherwise |
 | `gateway` | `src/<name>_gateway.rs` | `<Name>Gateway` |
 | `resolver` | `src/<name>_resolver.rs` | `<Name>Resolver`, an `async-graphql` root object |
+
+Every kind but `module` also takes `<feature>/<name>`, which adds to a feature that exists: the file
+is `src/<feature>/<name>.rs`, and the printed lines go in `src/<feature>.rs`.
+
+```bash
+ulo generate provider users/pricing
+# Created src/users/pricing.rs
+#
+# Declare it in src/users.rs:
+#     mod pricing;
+#
+# Register it in the module in src/users.rs:
+#     pricing::Pricing, in `providers` of #[module(..)]
+```
 
 ```bash
 ulo generate controller user_profile
@@ -116,10 +191,10 @@ ulo generate controller user_profile
 #     m.controller::<crate::user_profile_controller::UserProfileController>();
 ```
 
-Run it from any directory inside the project: it writes into the `src` directory of the nearest
-enclosing directory that holds a `Cargo.toml` beside one. A kind that needs a crate prints the
-`Cargo.toml` line for it unless the manifest already declares that crate. A generated file carries a
-test; the `provider` and `resolver` tests and the `--transport rpc` controller's test use
+Run either form from any directory inside the project: it writes into the `src` directory of the
+nearest enclosing directory that holds a `Cargo.toml` beside one. A kind that needs a crate prints the
+`Cargo.toml` line for it unless the manifest already declares that crate. A file of every kind but
+`module` carries a test; the `provider` and `resolver` tests and the `--transport rpc` controller's test use
 `tokio`'s test macro, which a `ulo new` project already depends on.
 
 ## Run with rebuild

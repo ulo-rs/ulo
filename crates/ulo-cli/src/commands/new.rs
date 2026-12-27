@@ -117,7 +117,7 @@ impl Db {
 
 /// `catalog.toml`, as far as a project is written from it. `tests/catalog.rs` holds the file.
 #[derive(Deserialize)]
-struct Catalog {
+pub(super) struct Catalog {
     every_project: Vec<String>,
     #[serde(rename = "crate")]
     crates: Vec<Published>,
@@ -133,9 +133,9 @@ struct Published {
 
 /// One thing a project can ask for. The fields are described at the head of `catalog.toml`.
 #[derive(Deserialize)]
-struct Capability {
-    id: String,
-    crates: Vec<String>,
+pub(super) struct Capability {
+    pub(super) id: String,
+    pub(super) crates: Vec<String>,
     #[serde(default)]
     build: Vec<String>,
     #[serde(default)]
@@ -146,12 +146,12 @@ struct Capability {
     features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     third_party: Vec<String>,
-    server: Option<String>,
-    config: Option<Setting>,
+    pub(super) server: Option<String>,
+    pub(super) config: Option<Setting>,
     #[serde(default)]
     root: Vec<String>,
     #[serde(default)]
-    infra: Vec<String>,
+    pub(super) infra: Vec<String>,
     client: Option<Client>,
     sample: Option<Sample>,
     #[serde(default)]
@@ -160,10 +160,10 @@ struct Capability {
 
 /// One key of `config/app.toml`, under the section `path`, and the value the project starts with.
 #[derive(Deserialize)]
-struct Setting {
-    path: String,
-    key: String,
-    value: String,
+pub(super) struct Setting {
+    pub(super) path: String,
+    pub(super) key: String,
+    pub(super) value: String,
 }
 
 /// The type a service injects to reach a database, and what to call the field.
@@ -190,13 +190,13 @@ struct Extra {
 }
 
 impl Catalog {
-    fn read() -> Result<Catalog> {
+    pub(super) fn read() -> Result<Catalog> {
         toml::from_str(include_str!("../../catalog.toml")).context("catalog.toml does not parse")
     }
 
     /// The capabilities `ids` name and every one they need, in the catalog's order, which is the
     /// order their lines take in the files that hold several.
-    fn closure(&self, ids: &[String]) -> Result<Vec<&Capability>> {
+    pub(super) fn closure(&self, ids: &[String]) -> Result<Vec<&Capability>> {
         let mut wanted: BTreeSet<&str> = BTreeSet::new();
         let mut pending: Vec<&str> = ids.iter().map(String::as_str).collect();
         while let Some(id) = pending.pop() {
@@ -271,9 +271,9 @@ fn settings_structs(setting: &Setting) -> String {
 }
 
 /// A project, as the files it is written as.
-struct Plan {
+pub(super) struct Plan {
     /// Paths relative to the project's root, with their contents.
-    files: Vec<(String, String)>,
+    pub(super) files: Vec<(String, String)>,
     /// The names of the crates the project depends on, which its own name may not equal.
     dependencies: Vec<String>,
     /// The `field: Dep<..>` a service declares to reach the database, with `--db`.
@@ -295,7 +295,7 @@ impl Plan {
         }
     }
 
-    fn build(name: &str, transport: Transport, db: Option<Db>) -> Result<Plan> {
+    pub(super) fn build(name: &str, transport: Transport, db: Option<Db>) -> Result<Plan> {
         let catalog = Catalog::read()?;
         let mut asked = vec![value_name(transport)];
         asked.extend(db.map(Db::capability));

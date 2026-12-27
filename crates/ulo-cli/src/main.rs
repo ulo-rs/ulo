@@ -1,6 +1,6 @@
 //! `ulo`, the command-line tool of the `ulo` framework: `ulo new` writes a project, `ulo generate`
-//! writes one file into a project, and `ulo dev` runs a project and rebuilds and restarts it when
-//! its source changes.
+//! writes a feature or one file into a project, and `ulo dev` runs a project and rebuilds and
+//! restarts it when its source changes.
 //!
 //! Installed with `cargo install ulo-cli --version 0.1.0-alpha.5`: without `--version`, cargo
 //! installs no pre-release. The `dev` cargo feature, on by default, carries `ulo dev` and the
@@ -9,7 +9,6 @@
 
 use clap::{Parser, Subcommand};
 mod commands;
-#[cfg_attr(not(test), expect(dead_code, reason = "no command calls the editor yet"))]
 mod editor;
 
 #[derive(Parser)]
@@ -29,8 +28,9 @@ enum Commands {
     /// `cargo new` does, unless they already match it or its `exclude` covers it; when that manifest
     /// cannot be parsed or edited the project carries an empty `[workspace]` table instead.
     New(commands::new::NewArgs),
-    /// Write a module, provider, controller, gateway or resolver as a new file and print the lines
-    /// that register it; no existing file is edited
+    /// Add a feature to a project: `ulo generate feature users`; or write one module, provider,
+    /// controller, gateway or resolver file and print the lines that register it
+    #[command(visible_alias = "g")]
     Generate(commands::generate::GenerateArgs),
     /// Run the application, rebuilding and restarting on file changes
     #[cfg(feature = "dev")]
