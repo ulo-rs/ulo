@@ -143,3 +143,6 @@ ulo dev --listen 127.0.0.1:3000
 
 MIT or Apache-2.0, at your option. See [LICENSE-MIT](https://github.com/ulo-rs/ulo/blob/master/LICENSE-MIT) and
 [LICENSE-APACHE](https://github.com/ulo-rs/ulo/blob/master/LICENSE-APACHE).
+
+Some code was contributed under the MIT license alone. Keep `LICENSE-MIT` with copies of it,
+whichever license you choose.

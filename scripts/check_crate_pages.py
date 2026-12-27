@@ -139,6 +139,8 @@ def check(root):
             source = directory / f
             if f not in files or not source.is_file() or source.read_bytes() != text:
                 problems.append((name, f"its package holds no copy of the root {f}; copy it into the crate's directory"))
+        if "LICENSE" in files:
+            problems.append((name, "its package holds a `LICENSE` beside the two license files; delete it"))
         if p["license"] != expression:
             problems.append((name, f"its manifest states `{p['license']}`, the workspace `{expression}`"))
         if "README.md" not in files or p["readme"] != "README.md":
