@@ -7,6 +7,8 @@ name: workflow triggers
 # sets no `origin/HEAD`.
 on:
   pull_request:
+    # `edited` reruns the changelog check when a title or body changes.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [master]
 
@@ -21,4 +23,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - run: python3 scripts/workflow_branches.py check "${{ github.event.repository.default_branch }}"
+      # Title and body go through the environment: inline, their text would run in the shell.
+      - run: python3 scripts/changelog.py check
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
