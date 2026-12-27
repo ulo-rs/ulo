@@ -178,11 +178,15 @@ stands in for the entry.
 ## Cutting a release
 
 One pull request moves `[workspace.package] version` and every `=` pin to the new version,
-regenerates `Cargo.lock` for the workspace members, and updates the Install sections of `README.md`,
-`crates/ulo/README.md`, `crates/ulo-rpc-conformance/README.md`,
-`crates/ulo-runtime-conformance/README.md`, `crates/ulo-http-conformance/README.md`,
-`crates/ulo-ws-conformance/README.md` and `crates/ulo-db-conformance/README.md`, which
-`scripts/check_readme_install.py` holds to the workspace version.
+regenerates `Cargo.lock` for the workspace members, and updates the Install section of every published
+crate's README and front page, which `scripts/check_readme_install.py` holds to the workspace
+version. With `<old>` and `<new>` the two versions:
+
+```sh
+git grep -lF '<old>' -- README.md 'crates/*/README.md' 'crates/*/src/lib.rs' .devcontainer |
+  xargs perl -pi -e 's/\Q<old>\E/<new>/g'
+```
+
 While that version is a pre-release the Install sections pin each crate `=<version>`, and the
 script refuses any other operator: a caret on a pre-release also takes a later pre-release of the
 same version, which may break the first.
