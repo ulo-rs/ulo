@@ -157,6 +157,8 @@ jobs:
       # and links' declarations (`ulo-capability-table`); a changed declaration fails it until
       # `ULO_CAPABILITIES=overwrite cargo test -p ulo-capability-table` regenerates the file.
       - run: cargo test --workspace --locked
+      # The workspace enables `sqlite` on neither crate, and their README examples need it.
+      - run: cargo test -p ulo-db-sqlx -p ulo-db-seaorm --features ulo-db-sqlx/sqlite,ulo-db-seaorm/sqlite --doc --locked
       # A harness declares a scenario not applicable by name, and the suite then reports it ignored
       # and passes. Tokio's runtime can shut down while a value of it is held, so the two scenarios
       # on a runtime that has shut down are required by name on it.
