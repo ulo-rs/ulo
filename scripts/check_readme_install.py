@@ -22,8 +22,8 @@ A README with no Install section, an Install section that names no version, and 
 no front page holding a `toml` block fail too: a check that found nothing to compare would pass for
 the wrong reason.
 
-`cargo install ulo-cli` is read separately, in the files of `CLI_INSTALL`: the two READMEs, the CLI's,
-the `ulo` crate page and the devcontainer. Cargo skips a pre-release unless one is named, so while
+`cargo install ulo-cli` is read separately, in the files of `CLI_INSTALL`: the two READMEs, the CLI's
+and its front page, the `ulo` crate page and the devcontainer. Cargo skips a pre-release unless one is named, so while
 the workspace version is a pre-release each command must carry `--version` and the workspace
 version; a file with no such command fails too.
 
@@ -39,7 +39,7 @@ import re
 import sys
 import tempfile
 
-CLI_INSTALL = ["README.md", "crates/ulo/README.md", "crates/ulo-cli/README.md", "crates/ulo/src/lib.rs", ".devcontainer/devcontainer.json"]
+CLI_INSTALL = ["README.md", "crates/ulo/README.md", "crates/ulo-cli/README.md", "crates/ulo/src/lib.rs", "crates/ulo-cli/src/main.rs", ".devcontainer/devcontainer.json"]
 INSTALL_COMMAND = re.compile(r"cargo\s+install\s+ulo-cli\b([^\n\"`]*)")
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?"
 # What a dependency or `cargo add` may write: cargo reads `"0.1"` as `^0.1`, a claim about the

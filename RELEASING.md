@@ -183,7 +183,7 @@ crate's README and front page, which `scripts/check_readme_install.py` holds to 
 version. With `<old>` and `<new>` the two versions:
 
 ```sh
-git grep -lF '<old>' -- README.md 'crates/*/README.md' 'crates/*/src/lib.rs' .devcontainer |
+git grep -lF '<old>' -- README.md 'crates/*/README.md' 'crates/*/src/lib.rs' crates/ulo-cli/src/main.rs .devcontainer |
   xargs perl -pi -e 's/\Q<old>\E/<new>/g'
 ```
 

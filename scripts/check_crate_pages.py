@@ -3,7 +3,7 @@
 A published crate is a workspace member under `crates/` with no `publish = false`. For each:
 
 - the package holds `LICENSE`, byte for byte the root one, which the MIT license requires of every
-  copy, and a `README.md`, which is the crate's page on crates.io;
+  copy, and the crate's own `README.md`, which is its page on crates.io;
 - the README opens with `# <name>`, says `Rust <rust-version> or later`, links
   `https://docs.rs/<name>` if it has a library, and has a `## License` section linking the
   repository's `LICENSE`; `ulo`'s gives the floors of every crate instead, as below;
@@ -11,7 +11,7 @@ A published crate is a workspace member under `crates/` with no `publish = false
   `default` and those in `TEST_FEATURES`;
 - it has a `## Install` section exactly when `crates/ulo-cli/catalog.toml` gives the crate the
   audience `app` or `extension-author`; a `transitive` crate's names the crate to depend on instead;
-- every link is absolute or a `#fragment`;
+- every link is absolute or a `#fragment`, and one into this repository names a path it holds;
 - no `rust` block holds a line starting with `# `: rustdoc hides it and crates.io prints it.
 
 The root README is held to the last two rules, and it and `crates/ulo/README.md` name every crate
@@ -33,6 +33,7 @@ TEST_FEATURES = {"integration", "conformance-probe", "conformance-http2"}
 LICENSE_URL = "https://github.com/ulo-rs/ulo/blob/master/LICENSE"
 FENCE = re.compile(r"^```([^\n]*)\n(.*?)^```\s*$", re.M | re.S)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
+REPOSITORY = re.compile(r"https://github\.com/ulo-rs/ulo/(?:blob|tree)/master/([^#?]+)")
 
 
 def outside_fences(text):
@@ -46,13 +47,19 @@ def shared(text, absolute=True):
         tags = [t for t in re.split(r"[,\s]+", info.strip()) if t]
         if not tags or tags[0] in ("rust", "no_run"):
             for line in body.splitlines():
-                if re.match(r"#( |$)", line):
+                if re.match(r"\s*#( |$)", line):
                     found.append(f"a `rust` block prints the hidden line `{line}` on crates.io")
     if absolute:
         for target in LINK.findall(outside_fences(text)):
             if not re.match(r"https://|#", target):
                 found.append(f"the link `{target}` is relative; write the whole URL")
     return found
+
+
+def dead_links(text, exists):
+    """Each link to a path of this repository that `exists` denies."""
+    paths = [m.group(1) for m in map(REPOSITORY.match, LINK.findall(outside_fences(text))) if m]
+    return [f"links `{path}`, which the repository does not hold" for path in paths if not exists(path)]
 
 
 def page(name, rust, features, audience, text, library=True):
@@ -73,6 +80,8 @@ def page(name, rust, features, audience, text, library=True):
     install = re.search(r"^## Install\s*$", text, re.M) is not None
     if audience == "transitive" and install:
         found.append("has an Install section, and the catalog calls the crate transitive: name the crate to add instead")
+    if audience == "transitive" and not re.search(rf"https://crates\.io/crates/(?!{re.escape(name)}\))", prose):
+        found.append("links no other crate, and the catalog calls the crate transitive: name the crate to add")
     if audience != "transitive" and not install:
         found.append(f"has no `## Install` section, and the catalog calls the crate `{audience}`")
     return found
@@ -124,8 +133,8 @@ def check(root):
         source = directory / "LICENSE"
         if "LICENSE" not in files or not source.is_file() or source.read_bytes() != license_text:
             problems.append((name, "its package holds no copy of the root LICENSE; copy it into the crate's directory"))
-        if "README.md" not in files:
-            problems.append((name, "its package holds no README.md, so its crates.io page is empty"))
+        if "README.md" not in files or p["readme"] != "README.md":
+            problems.append((name, "its package names no README.md of its own, so its crates.io page is empty"))
             continue
         if name not in audience:
             problems.append((name, "crates/ulo-cli/catalog.toml gives it no audience"))
@@ -133,6 +142,7 @@ def check(root):
         text = (directory / "README.md").read_text(encoding="utf-8")
         library = any({"lib", "proc-macro"} & set(t["kind"]) for t in p["targets"])
         problems += [(name, m) for m in page(name, p["rust_version"], p["features"], audience[name], text, library)]
+        problems += [(name, m) for m in dead_links(text, lambda path: (root / path).exists())]
     workspace = re.search(r'^rust-version = "([^"]+)"', (root / "Cargo.toml").read_text(), re.M).group(1)
     above = {p["name"]: p["rust_version"] for p in crates}
     front = (root / "README.md").read_text(encoding="utf-8")
@@ -179,6 +189,7 @@ BAD = {
     "feature": GOOD.replace("`tls`", "tls"),
     "install": GOOD.replace("## Install", "## Setup"),
     "relative link": GOOD.replace("https://docs.rs/x)", "https://docs.rs/x) and [more](docs/more.md)"),
+    "indented hidden line": GOOD.replace("#[derive(Debug)]", "    # use a::b;"),
     "hidden line": GOOD.replace("#[derive(Debug)]", "# use a::b;"),
 }
 FLOORS = "- **Rust 1.88** is the floor. `a` 1.92, `b` and `c` 1.89.\n- **Runtimes:** two.\n"
@@ -191,6 +202,14 @@ def self_test():
     for label, text in BAD.items():
         if text == GOOD or not page(*args, text):
             sys.exit(f"check_crate_pages.py: self-test: the {label} violation was not refused")
+    linked = "[a](https://github.com/ulo-rs/ulo/tree/master/examples/a)"
+    if dead_links(linked, lambda path: path == "examples/a") or not dead_links(linked, lambda path: False):
+        sys.exit("check_crate_pages.py: self-test: a link into the repository was judged wrongly")
+    lone = GOOD.replace("## Install", "## Setup")
+    if not page("x", "1.90", ["tls"], "transitive", lone):
+        sys.exit("check_crate_pages.py: self-test: a transitive crate naming no other was not refused")
+    if page("x", "1.90", ["tls"], "transitive", lone + "\n[`y`](https://crates.io/crates/y)\n"):
+        sys.exit("check_crate_pages.py: self-test: a transitive crate naming another was refused")
     if not page("x", "1.90", ["tls"], "transitive", GOOD):
         sys.exit("check_crate_pages.py: self-test: an Install section on a transitive crate was not refused")
     crates = {"a": "1.92", "b": "1.89", "c": "1.89", "d": "1.88"}
