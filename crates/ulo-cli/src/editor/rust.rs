@@ -42,7 +42,7 @@ fn one<T>(mut found: Vec<T>, what: &str) -> Result<T, String> {
     }
 }
 
-fn test_only(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn test_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         let last = attr.path().segments.last().map(|segment| segment.ident.to_string());
         let written = attr.meta.path().is_ident("cfg").then(|| match &attr.meta {
@@ -303,7 +303,7 @@ fn used(tree: &syn::UseTree, name: &str, path: &mut Vec<String>) -> bool {
 
 /// The root module `main` names: its type, and the modules leading to it from `main`'s crate
 /// root, empty when `main` declares it.
-pub(super) fn root_module(text: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn root_module(text: &str) -> Result<(String, Vec<String>), String> {
     let file = parse(text)?;
     let mut roots: Vec<Vec<String>> = Vec::new();
     for root in main_sites(&file).roots {
@@ -466,7 +466,22 @@ fn in_register(
     }
     let mut splices = Vec::new();
     let last = statements.last();
-    if let Some(syn::Stmt::Expr(expr, None)) = last {
+    // A line after a `return` the body ends with would never run.
+    if let Some(syn::Stmt::Expr(syn::Expr::Return(_), _)) = last
+        && let Some(found) = last.map(range)
+    {
+        return Ok(vec![match line_before(text, found.start, "//") {
+            Some(at) => Splice::insert(at, format!("{lines}\n")),
+            None => Splice::insert(found.start, format!("{statement} ")),
+        }]);
+    }
+    // A block needs no `;` to be followed by a statement.
+    if let Some(syn::Stmt::Expr(expr, None)) = last
+        && !matches!(
+            expr,
+            syn::Expr::Block(_) | syn::Expr::ForLoop(_) | syn::Expr::If(_) | syn::Expr::Loop(_) | syn::Expr::Match(_) | syn::Expr::Unsafe(_) | syn::Expr::While(_)
+        )
+    {
         splices.push(Splice::insert(range(expr).end, ";"));
     }
     let one_line = line_start(text, open) == line_start(text, close);

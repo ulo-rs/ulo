@@ -1,6 +1,6 @@
-//! `ulo generate`: one new file under the project's `src/`, from the templates under
+//! `ulo generate`: a new file under the project's `src/`, from the templates under
 //! `src/templates/generate/`, and the lines that declare and register it, printed for the user to
-//! paste. No existing file is edited.
+//! paste. No existing file is edited, except by `feature`, which [`super::feature`] holds.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use colored::Colorize;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
-use super::{is_keyword, render};
+use super::{feature, is_keyword, render};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -22,18 +22,50 @@ pub struct GenerateArgs {
     #[arg(value_enum)]
     kind: Kind,
 
-    /// The name, a Rust identifier in any case: `users`, `UserProfile`, `user_profile`
+    /// The name, a Rust identifier in any case: `users`, `UserProfile`, `user_profile`; the
+    /// single-file kinds but `module` also take `<feature>/<name>`
     name: String,
 
     /// The transport a controller serves; only `controller` takes it
     #[arg(long, value_enum)]
     transport: Option<ControllerTransport>,
+
+    /// HTTP routes in the feature; only `feature` takes it and the flags below
+    #[arg(long)]
+    http: bool,
+
+    /// RPC patterns in the feature
+    #[arg(long)]
+    rpc: bool,
+
+    /// A WebSocket gateway in the feature
+    #[arg(long)]
+    ws: bool,
+
+    /// Create, read, update and delete over a list in memory
+    #[arg(long)]
+    crud: bool,
+
+    /// The type name for one item: `User` for `users`
+    #[arg(long)]
+    entity: Option<String>,
+
+    /// Write the feature's files and print the other lines instead of adding them
+    #[arg(long)]
+    no_edit: bool,
+
+    /// Print what the feature would write and write nothing
+    #[arg(long)]
+    dry_run: bool,
 }
 
 /// What `ulo generate` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Kind {
-    /// A module: `src/<name>_module.rs`
+    /// A feature folder, `src/<name>.rs` and `src/<name>/`, added to the root module
+    #[value(alias = "resource")]
+    Feature,
+    /// A module: `src/<name>.rs`
     Module,
     /// An injectable service: `src/<name>.rs`
     Provider,
@@ -55,11 +87,11 @@ enum ControllerTransport {
 }
 
 /// A name in the spellings the templates need.
-struct Names {
-    pascal: String,
-    snake: String,
+pub(super) struct Names {
+    pub(super) pascal: String,
+    pub(super) snake: String,
     /// The snake name with `-` between its words, for an HTTP path.
-    route: String,
+    pub(super) route: String,
     /// The Pascal name with its first letter lowered, GraphQL's field spelling.
     field: String,
 }
@@ -74,15 +106,62 @@ struct Generated {
     registration: Vec<String>,
 }
 
-/// Writes the file into the nearest project at or above the current directory and prints what to
-/// add by hand. Fails when `--transport` is given for a kind other than `controller`, when the name
-/// is no Rust identifier or is a keyword, when no project is found, or when the file exists.
+/// Runs `ulo generate` in the nearest project at or above the current directory. `feature` writes a
+/// folder and adds it to the application; every other kind writes one file and prints what to add
+/// by hand. Fails before writing anything when a flag does not apply to the kind, when the name is
+/// no Rust identifier or is a keyword, when no project is found, or when the file exists.
 pub async fn execute(args: GenerateArgs) -> Result<()> {
     if args.transport.is_some() && args.kind != Kind::Controller {
-        bail!("`--transport` applies to `controller` alone");
+        bail!("`--transport` applies to `controller` alone; `feature` takes `--http`, `--rpc` and `--ws`");
     }
-    let names = names(&args.name)?;
-    let generated = generated(args.kind, args.transport, &names);
+    let flags = [
+        ("--http", args.http),
+        ("--rpc", args.rpc),
+        ("--ws", args.ws),
+        ("--crud", args.crud),
+        ("--entity", args.entity.is_some()),
+        ("--no-edit", args.no_edit),
+        ("--dry-run", args.dry_run),
+    ];
+    if args.kind != Kind::Feature
+        && let Some((flag, _)) = flags.iter().find(|(_, given)| *given)
+    {
+        bail!("`{flag}` applies to `feature` alone");
+    }
+
+    let here = std::env::current_dir().context("Failed to read the current directory")?;
+    let Some(root) = project_root(&here) else {
+        bail!("No project found: neither this directory nor any above it holds a `Cargo.toml` beside a `src` directory");
+    };
+    if args.kind == Kind::Feature {
+        let options = feature::Options {
+            name: args.name,
+            http: args.http,
+            rpc: args.rpc,
+            ws: args.ws,
+            crud: args.crud,
+            entity: args.entity,
+            no_edit: args.no_edit,
+            dry_run: args.dry_run,
+        };
+        println!("{}", feature::run(&root, &options, feature::ask_terminal)?);
+        return Ok(());
+    }
+    single(&root, &here, args.kind, args.transport, &args.name).await
+}
+
+/// Writes one file of `kind`, under `src/` or, for `<feature>/<name>`, under the feature's folder.
+async fn single(root: &Path, here: &Path, kind: Kind, transport: Option<ControllerTransport>, name: &str) -> Result<()> {
+    let (folder, name) = match name.split_once('/') {
+        Some((folder, name)) => (Some(folder), name),
+        None => (None, name),
+    };
+    let names = names(name)?;
+    let mut generated = generated(kind, transport, &names);
+    let parent = match folder {
+        Some(folder) => Some(in_feature(root, kind, folder, &names, &mut generated).await?),
+        None => None,
+    };
     if is_keyword(&generated.file_stem) {
         bail!("'{}' is a Rust keyword and cannot name a module", generated.file_stem);
     }
@@ -97,20 +176,33 @@ pub async fn execute(args: GenerateArgs) -> Result<()> {
         ],
     )?;
 
-    let here = std::env::current_dir().context("Failed to read the current directory")?;
-    let Some(root) = project_root(&here) else {
-        bail!("No project found: neither this directory nor any above it holds a `Cargo.toml` beside a `src` directory");
+    let directory = match &parent {
+        Some(parent) => root.join("src").join(&parent.folder),
+        None => root.join("src"),
     };
-    let path = root.join("src").join(format!("{}.rs", generated.file_stem));
-    write_new(&path, &content).await?;
+    fs::create_dir_all(&directory).await.with_context(|| format!("Failed to create {}", directory.display()))?;
+    let path = directory.join(format!("{}.rs", generated.file_stem));
+    if let Err(error) = write_new(&path, &content).await {
+        // `module users` and `provider users` name one file.
+        match folder.is_none() && kind != Kind::Module && path.exists() {
+            true => bail!("{error}. To add it to the `{}` feature, name it `{}/<name>`", names.snake, names.snake),
+            false => return Err(error),
+        }
+    }
     // A manifest that cannot be read leaves every line printed, as if the project had none.
     let manifest = fs::read_to_string(root.join("Cargo.toml")).await.unwrap_or_default();
     let requires: Vec<&String> = generated.requires.iter().filter(|line| !declares(&manifest, line)).collect();
 
-    let shown = path.strip_prefix(&here).unwrap_or(&path);
+    let shown = path.strip_prefix(here).unwrap_or(&path);
     println!("{}", format!("Created {}", shown.display()).green());
-    println!("\nDeclare it where the project's modules are, usually src/main.rs:\n    mod {};", generated.file_stem);
-    println!("\nRegister it in the module that serves it:");
+    match &parent {
+        Some(parent) => println!("\nDeclare it in {}:\n    mod {};", parent.file, generated.file_stem),
+        None => println!("\nDeclare it where the project's modules are, usually src/main.rs:\n    mod {};", generated.file_stem),
+    }
+    match &parent {
+        Some(parent) => println!("\nRegister it in the module in {}:", parent.file),
+        None => println!("\nRegister it in the module that serves it:"),
+    }
     for line in &generated.registration {
         println!("    {line}");
     }
@@ -121,6 +213,58 @@ pub async fn execute(args: GenerateArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The feature a `<feature>/<name>` file goes into.
+struct Parent {
+    /// Its folder under `src/`.
+    folder: String,
+    /// The file that declares its module, from the project's root.
+    file: String,
+}
+
+/// Finds the feature `folder` names and rewrites `generated` for a file inside it: the file takes
+/// the bare name, and the registration is a path from the feature's module, as an entry of its
+/// `#[module(..)]` lists when it is written that way.
+async fn in_feature(root: &Path, kind: Kind, folder: &str, names: &Names, generated: &mut Generated) -> Result<Parent> {
+    if kind == Kind::Module {
+        bail!("A module is a feature of its own; name it without `/`, or use `ulo generate feature`");
+    }
+    let folder = self::names(folder)?.snake;
+    if ["main", "lib"].contains(&folder.as_str()) {
+        bail!("src/{folder}.rs is the crate's root, not a feature; name the file without `{folder}/`");
+    }
+    let found = [format!("src/{folder}.rs"), format!("src/{folder}/mod.rs")]
+        .into_iter()
+        .find(|file| root.join(file).is_file());
+    let Some(file) = found else {
+        bail!("There is no feature `{folder}`: src/{folder}.rs does not exist. `ulo generate module {folder}` writes it.");
+    };
+    let text = fs::read_to_string(root.join(&file)).await.with_context(|| format!("Failed to read {file}"))?;
+    let snake = &names.snake;
+    let item = match kind {
+        Kind::Provider => names.pascal.clone(),
+        Kind::Controller => format!("{}Controller", names.pascal),
+        Kind::Gateway => format!("{}Gateway", names.pascal),
+        Kind::Resolver => format!("{}Resolver", names.pascal),
+        Kind::Module | Kind::Feature => unreachable!("neither goes in a feature's folder"),
+    };
+    let listed = text.contains("#[module");
+    let line = match kind {
+        Kind::Resolver => format!("// add {snake}::{item} to the query root's #[derive(MergedObject)]"),
+        Kind::Provider if listed => format!("{snake}::{item}, in `providers` of #[module(..)]"),
+        Kind::Provider => format!("m.provide::<{snake}::{item}>();"),
+        _ if listed => format!("{snake}::{item}, in `controllers` of #[module(..)]"),
+        _ => format!("m.controller::<{snake}::{item}>();"),
+    };
+    // The `WsModule` import a gateway needs is once per application, and not the feature's.
+    let mut rest = generated.registration.split_off(1);
+    if listed && kind == Kind::Gateway {
+        rest = vec!["ulo_ws::WsModule::for_root(), in `imports` of #[module(..)], once per application".to_owned()];
+    }
+    generated.registration = [line].into_iter().chain(rest).collect();
+    generated.file_stem = snake.clone();
+    Ok(Parent { folder, file })
 }
 
 /// The nearest directory from `start` upward holding a `Cargo.toml` beside a `src` directory, which
@@ -161,11 +305,12 @@ fn declares(manifest: &str, line: &str) -> bool {
 fn generated(kind: Kind, transport: Option<ControllerTransport>, names: &Names) -> Generated {
     let Names { pascal, snake, .. } = names;
     match kind {
+        Kind::Feature => unreachable!("`feature` writes a folder of files"),
         Kind::Module => Generated {
-            file_stem: format!("{snake}_module"),
+            file_stem: snake.clone(),
             template: include_str!("../templates/generate/module.rs"),
             requires: Vec::new(),
-            registration: vec![format!("m.import(crate::{snake}_module::{pascal}Module);")],
+            registration: vec![format!("m.import(crate::{snake}::{pascal}Module);")],
         },
         Kind::Provider => Generated {
             file_stem: snake.clone(),
@@ -236,7 +381,7 @@ async fn write_new(path: &Path, content: &str) -> Result<()> {
 }
 
 /// The spellings of `name`, once it is known to be a name a Rust item can carry.
-fn names(name: &str) -> Result<Names> {
+pub(super) fn names(name: &str) -> Result<Names> {
     check_identifier(name)?;
     let snake = snake_case(name);
     let pascal = pascal_case(name);
@@ -249,7 +394,7 @@ fn names(name: &str) -> Result<Names> {
     Ok(Names { pascal, snake, route, field })
 }
 
-fn check_identifier(name: &str) -> Result<()> {
+pub(super) fn check_identifier(name: &str) -> Result<()> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         bail!("The name cannot be empty");
@@ -267,7 +412,7 @@ fn check_identifier(name: &str) -> Result<()> {
 }
 
 /// `UserProfile` and `user_profile` to `user_profile`, `HTTPServer` to `http_server`.
-fn snake_case(name: &str) -> String {
+pub(super) fn snake_case(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     let mut snake = String::with_capacity(name.len() + 4);
     for (at, &c) in chars.iter().enumerate() {
@@ -286,7 +431,7 @@ fn snake_case(name: &str) -> String {
 }
 
 /// `user_profile` and `userProfile` to `UserProfile`; an acronym keeps its capitals.
-fn pascal_case(name: &str) -> String {
+pub(super) fn pascal_case(name: &str) -> String {
     name.split('_')
         .filter(|part| !part.is_empty())
         .map(|part| {
@@ -303,7 +448,7 @@ fn pascal_case(name: &str) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{ControllerTransport, Kind, declares, generated, names, project_root, snake_case, write_new};
+    use super::{ControllerTransport, Kind, declares, generated, in_feature, names, project_root, single, snake_case, write_new};
     use crate::commands::render;
 
     /// A fresh directory under the system's, removed by the test that made it.
@@ -420,6 +565,70 @@ mod tests {
             .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
             assert!(content.contains("Orders"), "{kind:?} wrote no name");
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_under_a_feature_is_written_into_its_folder() {
+        let dir = scratch("feature-file");
+        project(&dir);
+        std::fs::write(dir.join("src/orders.rs"), "#[module]\nstruct OrdersModule;\n").expect("the feature");
+        single(&dir, &dir, Kind::Gateway, None, "orders/live_prices").await.expect("written");
+        let written = std::fs::read_to_string(dir.join("src/orders/live_prices.rs")).expect("the file");
+        assert!(written.contains("pub struct LivePricesGateway;"), "{written}");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn the_lines_for_a_feature_s_file_fit_how_its_module_is_written() {
+        let dir = scratch("feature-lines");
+        project(&dir);
+        for (source, expected) in [
+            ("#[module(providers = [])]\nstruct M;\n", "pricing::Pricing, in `providers` of #[module(..)]"),
+            ("impl Module for M {}\n", "m.provide::<pricing::Pricing>();"),
+        ] {
+            std::fs::write(dir.join("src/orders.rs"), source).expect("the feature");
+            let spelled = names("pricing").expect("a name");
+            let mut made = generated(Kind::Provider, None, &spelled);
+            let parent = in_feature(&dir, Kind::Provider, "Orders", &spelled, &mut made).await.expect("a feature");
+            assert_eq!((parent.file.as_str(), made.file_stem.as_str()), ("src/orders.rs", "pricing"));
+            assert_eq!(made.registration, [expected]);
+        }
+        std::fs::write(dir.join("src/orders.rs"), "#[module]\nstruct M;\n").expect("the feature");
+        let spelled = names("live").expect("a name");
+        let mut made = generated(Kind::Gateway, None, &spelled);
+        in_feature(&dir, Kind::Gateway, "orders", &spelled, &mut made).await.expect("a feature");
+        assert_eq!(
+            made.registration,
+            [
+                "live::LiveGateway, in `controllers` of #[module(..)]",
+                "ulo_ws::WsModule::for_root(), in `imports` of #[module(..)], once per application",
+            ]
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_file_needs_its_feature_and_a_module_takes_none() {
+        let dir = scratch("feature-missing");
+        project(&dir);
+        let error = single(&dir, &dir, Kind::Provider, None, "orders/pricing").await.expect_err("no feature");
+        assert!(error.to_string().contains("src/orders.rs does not exist"), "{error}");
+        std::fs::write(dir.join("src/orders.rs"), "").expect("the feature");
+        let error = single(&dir, &dir, Kind::Module, None, "orders/pricing").await.expect_err("a module");
+        assert!(error.to_string().contains("without `/`"), "{error}");
+        assert!(!dir.join("src/orders").exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_name_a_module_holds_points_to_the_feature_s_folder() {
+        let dir = scratch("feature-hint");
+        project(&dir);
+        single(&dir, &dir, Kind::Module, None, "users").await.expect("the module");
+        assert!(dir.join("src/users.rs").is_file());
+        let error = single(&dir, &dir, Kind::Provider, None, "users").await.expect_err("the same file");
+        assert!(error.to_string().contains("`users/<name>`"), "{error}");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[tokio::test]

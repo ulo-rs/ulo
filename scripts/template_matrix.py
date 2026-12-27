@@ -6,11 +6,12 @@
     python3 scripts/template_matrix.py all                    # every project in the matrix
     python3 scripts/template_matrix.py generate               # `ulo generate` on a fresh http project
     python3 scripts/template_matrix.py grpc-client            # the grpc project generating its client
+    python3 scripts/template_matrix.py feature feature-crud   # `ulo generate feature`, then as any project
     python3 scripts/template_matrix.py --self-test            # the checks, run against planted output
 
 The matrix is every transport with no database (`http`, `ws`, `grpc`, `rpc-tcp`, `rpc-udp`,
 `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka`) and every database on `http`
-(`http+sqlx-postgres` and the ten after it), plus `generate` and `grpc-client`. A database touches `src/infra.rs`,
+(`http+sqlx-postgres` and the ten after it), plus `generate`, `grpc-client`, `feature` and `feature-crud`. A database touches `src/infra.rs`,
 the manifest and `config/app.toml` only, so the full cross of 120 adds nothing the eleven do not. The names are the `ValueEnum`s of `crates/ulo-cli/src/commands/new.rs`, and `--list`
 is checked against the CLI's own `--help` before anything runs.
 
@@ -58,6 +59,11 @@ client is generated against the newest tonic-build the requirements admit: a ton
 whose client code `ulo-build` cannot bind to `ulo_grpc::tonic` fails here, in a project whose
 manifest names no `tonic`, before a user's build script meets it.
 
+`feature` and `feature-crud` write an `http`, a `ws` and an `rpc-tcp` project and run `ulo generate
+feature` in each, the second with `--crud`: a `users` feature on the transports the project serves,
+which covers HTTP and WebSocket together on `ws`, and there an `orders` feature with `--ws` alone.
+Each project then runs steps 3 to 7.
+
 All projects share one target directory (`--target-dir`, `target/template-matrix` by default), so
 the framework compiles once per run. Standard library only, and Python 3.9.
 """
@@ -86,6 +92,14 @@ DATABASES = [
 ]
 GENERATE = "generate"
 GRPC_CLIENT = "grpc-client"
+FEATURE = "feature"
+FEATURE_CRUD = "feature-crud"
+# The projects a feature leg writes, and the `ulo generate feature` arguments run in each.
+FEATURE_PROJECTS = [
+    ("http", [["users"]]),
+    ("ws", [["users"], ["orders", "--ws"]]),
+    ("rpc-tcp", [["users"]]),
+]
 # The call in the grpc template's `build.rs` that `grpc-client` removes.
 NO_CLIENT = ".build_client(false)"
 
@@ -112,11 +126,11 @@ BROKERS = ["rpc-nats", "rpc-redis", "rpc-rabbitmq", "rpc-mqtt", "rpc-kafka"]
 
 def matrix():
     """Every project name in the matrix."""
-    return TRANSPORTS + [f"http+{db}" for db in DATABASES] + [GENERATE, GRPC_CLIENT]
+    return TRANSPORTS + [f"http+{db}" for db in DATABASES] + [GENERATE, GRPC_CLIENT, FEATURE, FEATURE_CRUD]
 
 
 def arguments(name):
-    """The `ulo new` arguments for a matrix name other than `generate` and `grpc-client`."""
+    """The `ulo new` arguments for the matrix name of a transport, with or without a database."""
     if "+" in name:
         transport, db = name.split("+", 1)
         return ["--transport", transport, "--db", db]
@@ -427,30 +441,58 @@ def run_generate(ulo, base, env, log, patch):
     return directory, dead_code
 
 
+def feature_commands(name, commands):
+    """The `ulo` arguments for each feature a feature leg writes into one project."""
+    crud = ["--crud"] if name == FEATURE_CRUD else []
+    return [["generate", "feature", *command, *crud] for command in commands]
+
+
+def run_feature(name, ulo, base, env, log, patch):
+    """Both kinds of feature leg: every project written, then checked and started."""
+    ran = 0
+    for transport, commands in FEATURE_PROJECTS:
+        directory, _ = new_project(ulo, transport, base, env, log, patch)
+        for command in feature_commands(name, commands):
+            must([str(ulo), *command], directory, env, log)
+        ran += check_project(directory, env, log, ["-D", "warnings"])
+        must(["cargo", "fmt", "--check"], directory, env, log)
+        start_project(transport, directory, env, log)
+    return f"{ran} tests ran, formatted, started"
+
+
+def run_written(name, ulo, base, env, log, patch):
+    """Every other leg: one project, written and checked."""
+    if name == GENERATE:
+        directory, dead_code = run_generate(ulo, base, env, log, patch)
+        clippy = ["-D", "warnings", "-A", "dead_code"] if dead_code else ["-D", "warnings"]
+    elif name == GRPC_CLIENT:
+        directory = run_grpc_client(ulo, base, env, log, patch)
+        clippy = ["-D", "warnings"]
+    else:
+        directory, printed = new_project(ulo, name, base, env, log, patch)
+        clippy = ["-D", "warnings"]
+    ran = check_project(directory, env, log, clippy)
+    detail = f"{ran} tests ran"
+    if name not in (GENERATE, GRPC_CLIENT):
+        must(["cargo", "fmt", "--check"], directory, env, log)
+        start_project(name, directory, env, log)
+        detail += ", formatted, started"
+        if "+" in name:
+            inject_client(directory, printed, env, log)
+            detail += ", client injected"
+    return detail
+
+
 def one(name, ulo, base, env, patch, logdir, verbose):
     """Runs one project; returns `(ok, seconds, detail)`."""
     began = time.monotonic()
     logpath = logdir / f"{project_name(name)}.log"
     with open(logpath, "w") as log:
         try:
-            if name == GENERATE:
-                directory, dead_code = run_generate(ulo, base, env, log, patch)
-                clippy = ["-D", "warnings", "-A", "dead_code"] if dead_code else ["-D", "warnings"]
-            elif name == GRPC_CLIENT:
-                directory = run_grpc_client(ulo, base, env, log, patch)
-                clippy = ["-D", "warnings"]
+            if name in (FEATURE, FEATURE_CRUD):
+                detail = run_feature(name, ulo, base, env, log, patch)
             else:
-                directory, printed = new_project(ulo, name, base, env, log, patch)
-                clippy = ["-D", "warnings"]
-            ran = check_project(directory, env, log, clippy)
-            detail = f"{ran} tests ran"
-            if name not in (GENERATE, GRPC_CLIENT):
-                must(["cargo", "fmt", "--check"], directory, env, log)
-                start_project(name, directory, env, log)
-                detail += ", formatted, started"
-                if "+" in name:
-                    inject_client(directory, printed, env, log)
-                    detail += ", client injected"
+                detail = run_written(name, ulo, base, env, log, patch)
             ok = True
         except Failure as failure:
             detail, ok = str(failure), False
@@ -541,7 +583,10 @@ def self_test():
             failures.append(f"{label} was accepted")
         except Failure:
             pass
-    expect("matrix size", len(matrix()), 10 + 11 + 2)
+    expect("matrix size", len(matrix()), 10 + 11 + 4)
+    expect("feature_commands", feature_commands(FEATURE, [["users"]]), [["generate", "feature", "users"]])
+    expect("feature_commands with --crud", feature_commands(FEATURE_CRUD, [["users"], ["orders", "--ws"]]),
+           [["generate", "feature", "users", "--crud"], ["generate", "feature", "orders", "--ws", "--crud"]])
     listening = 'INFO ulo_runtime_tokio: listening ulo.transport="Rpc" address=127.0.0.1:1'
     refused = "Error: error: configuration failed with 1 error\n  the TCP link has no tokio runtime"
     unbound = "Error: transport `Rpc` failed to bind: Connection refused (os error 61)"
