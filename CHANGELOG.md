@@ -23,6 +23,8 @@ any of them may break the one before.
 
 ### Fixed
 
+- `cargo install --locked ulo-cli` builds with no yanked dependency. ([#569])
+- `ulo-rpc-nats`, `ulo-otel-otlp`: no deprecation warnings on rustls 0.23.49. ([#569])
 - Every published crate's package contains the MIT license text. ([#565])
 - The docs.rs pages of `ulo-db-sqlx`, `ulo-db-diesel`, `ulo-db-seaorm`, `ulo-config`,
   `ulo-transport`, `ulo-otel-otlp`, `ulo-conformance-support`, `ulo-http-conformance`,
@@ -180,3 +182,4 @@ The first pre-release of the rebuilt framework.
 [#565]: https://github.com/ulo-rs/ulo/pull/565
 [#566]: https://github.com/ulo-rs/ulo/pull/566
 [#567]: https://github.com/ulo-rs/ulo/pull/567
+[#569]: https://github.com/ulo-rs/ulo/pull/569

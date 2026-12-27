@@ -39,6 +39,10 @@ impl UreqClient {
         headers: Vec<(HeaderName, HeaderValue)>,
         proxy: &ProxyChoice,
     ) -> Result<Self, BoxError> {
+        // rustls 0.23.48 deprecates `ring::default_provider` for lacking post-quantum key exchange and
+        // offers no other way to build the `ring` provider. `allow` rather than `expect`, since older 0.23
+        // releases carry no deprecation.
+        #[allow(deprecated)]
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
 
         rustls::ClientConfig::builder_with_provider(provider.clone())

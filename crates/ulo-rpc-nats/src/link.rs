@@ -1957,6 +1957,9 @@ const PROVIDERS: &str =
 /// panics before it installs anything, and the call holds no lock or shared state, so catching the
 /// panic leaves nothing half-done; the panic hook still prints rustls's message. A `nats://` url
 /// is not resolved for: rustls would install a default for a link that may never use TLS.
+// rustls 0.23.49 deprecates `ClientConfig::builder`. It stays while async-nats calls it, since this
+// resolves what that call resolves.
+#[allow(deprecated)]
 fn resolve_provider() -> Result<(), String> {
     std::panic::catch_unwind(|| drop(ClientConfig::builder())).map_err(|_| PROVIDERS.to_owned())
 }

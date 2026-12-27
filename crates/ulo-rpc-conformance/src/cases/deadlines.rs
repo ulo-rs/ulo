@@ -234,16 +234,16 @@ async fn paused<B: Broker>(client: &RpcClient, silence: Duration, idle: Bound) -
 }
 
 /// Reads a stream on [`PAUSE`] to its end: both items, and an end no sooner than the silence
-/// between them.
-async fn runs_through_the_silence<B: Broker>(replies: RpcStream<u64>, silence: Duration, what: &str) {
-    let started = Instant::now();
+/// between them. `started` is taken before the call, since the server's silence can begin before the
+/// caller has the stream.
+async fn runs_through_the_silence<B: Broker>(replies: RpcStream<u64>, started: Instant, silence: Duration, what: &str) {
     let items: Vec<_> = within::<B, _>(silence + Duration::from_secs(10), "the paused stream", replies.collect()).await;
     let items: Vec<u64> = items
         .into_iter()
-        .map(|item| item.unwrap_or_else(|error| panic!("{what}: the stream failed {:?} after it opened: {error:?}", started.elapsed())))
+        .map(|item| item.unwrap_or_else(|error| panic!("{what}: the stream failed {:?} after its call: {error:?}", started.elapsed())))
         .collect();
     assert_eq!(items, vec![0, 1], "{what}: the paused stream's items");
-    assert!(started.elapsed() >= silence, "{what}: the stream ended {:?} after it opened, before its silence", started.elapsed());
+    assert!(started.elapsed() >= silence, "{what}: the stream ended {:?} after its call, before its silence", started.elapsed());
 }
 
 /// Reads a stream on [`PAUSE`] past its first item into the silence, which must end it with
@@ -270,8 +270,9 @@ pub async fn unbounded_idle_timeout_outlasts_the_client_s<B: Broker>() {
     }
     let budget = fixture.broker.budget();
     let client = idle_client(&fixture, idle_of(budget));
+    let started = Instant::now();
     let replies = paused::<B>(&client, silence_of(budget), Bound::Unbounded).await;
-    runs_through_the_silence::<B>(replies, silence_of(budget), "a stream at `Bound::Unbounded`").await;
+    runs_through_the_silence::<B>(replies, started, silence_of(budget), "a stream at `Bound::Unbounded`").await;
     fixture.stop().await;
 }
 
@@ -354,8 +355,9 @@ pub async fn longest_idle_timeout_does_not_panic<B: Broker>() {
     }
     let budget = fixture.broker.budget();
     let client = idle_client(&fixture, idle_of(budget));
+    let started = Instant::now();
     let replies = paused::<B>(&client, silence_of(budget), Bound::After(Duration::MAX)).await;
-    runs_through_the_silence::<B>(replies, silence_of(budget), "a stream at `Bound::After(Duration::MAX)`").await;
+    runs_through_the_silence::<B>(replies, started, silence_of(budget), "a stream at `Bound::After(Duration::MAX)`").await;
     fixture.stop().await;
 }
 
