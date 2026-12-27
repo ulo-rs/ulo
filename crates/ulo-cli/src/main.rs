@@ -9,6 +9,8 @@
 
 use clap::{Parser, Subcommand};
 mod commands;
+#[cfg_attr(not(test), expect(dead_code, reason = "no command calls the editor yet"))]
+mod editor;
 
 #[derive(Parser)]
 #[command(name = "ulo")]
