@@ -361,3 +361,6 @@ MIT or Apache-2.0, at your option. See [LICENSE-MIT](https://github.com/ulo-rs/u
 
 Some code was contributed under the MIT license alone. Keep `LICENSE-MIT` with copies of it,
 whichever license you choose.
+
+The code that `ulo new`, `ulo add` and `ulo generate` write into a project is yours. Use it under
+any license, with no attribution to ulo.
