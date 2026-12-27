@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::Result;
 
 use super::{Options, VERSION, run, singular};
+use crate::commands::compose::Catalog;
 use crate::commands::new::{Plan, Transport};
 
 type Files = BTreeMap<String, String>;
@@ -20,7 +21,9 @@ impl Project {
         let root = std::env::temp_dir().join(format!("ulo-cli-feature-{}-{number}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let project = Project(root);
-        for (path, text) in Plan::build("demo", transport, None).expect("a plan").files {
+        let catalog = Catalog::read().expect("the catalog");
+        let id = clap::ValueEnum::to_possible_value(&transport).expect("a value").get_name().to_owned();
+        for (path, text) in Plan::compose(&catalog, "demo", &[id]).expect("a plan").files {
             project.write(&path, &text);
         }
         project

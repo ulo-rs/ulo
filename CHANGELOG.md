@@ -9,6 +9,11 @@ any of them may break the one before.
 
 ### Added
 
+- `ulo-cli`: `ulo new shop http postgres nats` writes one project holding everything named: several
+  servers, GraphQL, an RPC client, a SQL store, MongoDB and Redis. It prints what it chose and what
+  to start first, and `--dry-run` prints every file and writes nothing. `--transport` and `--db`
+  write what they wrote. It refuses to write when the installed `rustc` is older than the project
+  needs. ([#572])
 - `ulo-cli`: `ulo generate feature users` (or `resource`) adds a feature folder to a project, with
   handlers for the HTTP, RPC and WebSocket transports it serves and, with `--crud`, five operations
   over a list in memory. It adds the `mod` line, the import in the root module and the dependencies,
@@ -197,3 +202,4 @@ The first pre-release of the rebuilt framework.
 [#569]: https://github.com/ulo-rs/ulo/pull/569
 [#570]: https://github.com/ulo-rs/ulo/pull/570
 [#571]: https://github.com/ulo-rs/ulo/pull/571
+[#572]: https://github.com/ulo-rs/ulo/pull/572

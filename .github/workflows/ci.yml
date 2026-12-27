@@ -931,8 +931,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: clippy, rustfmt
-      # cmake builds librdkafka for `rpc-kafka`; libsqlite3-dev is what `diesel-sqlite` links.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libsqlite3-dev
+      # libsqlite3-dev is what `diesel-sqlite` links.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev
       # The generated projects build into target/template-matrix, which the script shares between
       # them; the key is the project, since each leg's third-party tree differs.
       - uses: Swatinem/rust-cache@v2

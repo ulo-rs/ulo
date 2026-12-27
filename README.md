@@ -36,6 +36,9 @@ cargo install ulo-cli --version 0.1.0-alpha.5
 ulo new my-app && cd my-app && cargo run
 ```
 
+Name what the application needs after it, as in `ulo new shop http postgres nats`, and the project
+holds all of it.
+
 To try it without building on your own machine, open the repository in a
 [Codespace](https://codespaces.new/ulo-rs/ulo), which has the CLI installed and opens on the
 folder above the repository, so a project created there sits beside the source:

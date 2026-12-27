@@ -157,3 +157,23 @@ fn an_excluded_directory_is_left_out_of_the_workspace() {
     created(&scratch_dir, "app");
     assert_eq!(fs::read_to_string(root.join("Cargo.toml")).expect("the root"), manifest);
 }
+
+#[test]
+fn a_dry_run_prints_the_project_and_leaves_the_directory_and_the_root_alone() {
+    let root = scratch("dry-run");
+    let manifest = "[workspace]\nmembers = []\n";
+    fs::write(root.join("Cargo.toml"), manifest).expect("a root");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ulo"))
+        .args(["new", "app", "http", "sqlite", "--dry-run"])
+        .current_dir(&root)
+        .output()
+        .expect("ulo runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let printed = stdout(&output);
+    for file in ["app/Cargo.toml", "app/src/main.rs", "app/src/infra.rs", "app/config/app.toml"] {
+        assert!(printed.contains(&format!("--- {file}\n")), "{file}:\n{printed}");
+    }
+    assert!(!root.join("app").exists(), "a dry run wrote the project");
+    assert_eq!(fs::read_to_string(root.join("Cargo.toml")).expect("the root"), manifest);
+}

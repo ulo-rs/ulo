@@ -14,9 +14,17 @@
 #                   written with full paths. `client` is the type `Infra` re-exports and a service
 #                   injects. `sample` is the feature's handler file and the controller in it, from
 #                   `src/templates/new/greetings/`; `files` are written at the paths they name,
-#                   each from `src/templates/new/`. `third_party` is manifest lines for crates that are not ulo's.
+#                   each from `src/templates/new/`, and one under `src/` is declared in `main`. A sample
+#                   with `controller = false` registers nothing and its module is `pub`.
+#                   `third_party` is manifest lines for crates that are not ulo's. `settings` puts
+#                   the setting in `AppConfig` for a capability with no server, so that a missing
+#                   one fails `wire()`. `needs_running` is what has to be reachable before the
+#                   project starts, with a command that starts it, and `system` what the build needs
+#                   installed.
 # `[[by_hand]]`     a row of the table that no capability covers, with the file showing it. `needs`
-#                   names capabilities it sits beside, `note` anything the crate names leave out.
+#                   names capabilities it sits beside, `note` anything the crate names leave out, and
+#                   `words` what `ulo new` answers with the row's file instead of writing.
+# `[[ambiguous]]`   a word that could mean several things, with the words that say which.
 
 # In every project, whatever it serves.
 every_project = ["ulo", "ulo-runtime-tokio", "ulo-config"]
@@ -36,6 +44,7 @@ sample = { file = "http.rs", type = "GreetingsHttp" }
 
 [[capability]]
 id = "ws"
+aliases = ["websocket"]
 want = "Serve WebSocket gateways on the HTTP server's port"
 crates = ["ulo-ws"]
 needs = ["http"]
@@ -68,6 +77,15 @@ id = "graphql"
 want = "Serve GraphQL"
 crates = ["ulo-graphql", "ulo-graphql-http", "ulo-graphql-async-graphql"]
 needs = ["http"]
+root = [
+    '''
+m.import(ulo_graphql_http::GraphqlModule::for_root(
+    ulo_graphql_http::GraphqlConfig::at("/graphql").engine_from(crate::graphql::ApiModule),
+));''',
+]
+sample = { file = "graphql.rs", type = "GreetingsQuery", controller = false }
+third_party = ['async-graphql = "7"']
+files = [{ path = "src/graphql.rs", template = "graphql/api.rs" }]
 
 [[capability]]
 id = "rpc-tcp"
@@ -99,6 +117,7 @@ excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_nats::Nats::url(settings.rpc.nats.url))"
 config = { path = "rpc.nats", key = "url", value = "nats://127.0.0.1:4222" }
 sample = { file = "rpc.rs", type = "GreetingsRpc" }
+needs_running = { name = "NATS", start = "docker run --rm -p 4222:4222 nats:2" }
 
 [[capability]]
 id = "rpc-redis"
@@ -108,6 +127,7 @@ excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_redis::Redis::url(settings.rpc.redis.url))"
 config = { path = "rpc.redis", key = "url", value = "redis://127.0.0.1:6379" }
 sample = { file = "rpc.rs", type = "GreetingsRpc" }
+needs_running = { name = "Redis", start = "docker run --rm -p 6379:6379 redis:7" }
 
 [[capability]]
 id = "rpc-mqtt"
@@ -118,6 +138,7 @@ excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_mqtt::Mqtt::url(settings.rpc.mqtt.url))"
 config = { path = "rpc.mqtt", key = "url", value = "mqtt://127.0.0.1:1883" }
 sample = { file = "rpc.rs", type = "GreetingsRpc" }
+needs_running = { name = "an MQTT 5 broker", start = "docker run --rm -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf" }
 
 [[capability]]
 id = "rpc-rabbitmq"
@@ -128,6 +149,7 @@ excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_rabbitmq::RabbitMq::url(settings.rpc.rabbitmq.url))"
 config = { path = "rpc.rabbitmq", key = "url", value = "amqp://guest:guest@127.0.0.1:5672/%2f" }
 sample = { file = "rpc.rs", type = "GreetingsRpc" }
+needs_running = { name = "RabbitMQ", start = "docker run --rm -p 5672:5672 rabbitmq:4" }
 
 [[capability]]
 id = "rpc-kafka"
@@ -138,6 +160,8 @@ excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_kafka::Kafka::brokers(settings.rpc.kafka.brokers))"
 config = { path = "rpc.kafka", key = "brokers", value = "127.0.0.1:9092" }
 sample = { file = "rpc.rs", type = "GreetingsRpc" }
+needs_running = { name = "Kafka", start = "docker run --rm -p 9092:9092 apache/kafka:3.9.0" }
+system = "a C toolchain and `make`, to build librdkafka"
 
 [[capability]]
 id = "rpc-tcp-client"
@@ -145,6 +169,21 @@ aliases = ["tcp-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-tcp"]
 excludes = ["rpc-client"]
+config = { path = "rpc.tcp_client", key = "address", value = "127.0.0.1:4100" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(ulo_rpc_tcp::Tcp::new(
+    ulo_config::Section::<AppConfig>::read(&self.config, "")
+        .value()
+        .cloned()
+        .unwrap_or_default()
+        .rpc
+        .tcp_client
+        .address,
+)));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
 
 [[capability]]
 id = "rpc-udp-client"
@@ -152,6 +191,21 @@ aliases = ["udp-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-udp"]
 excludes = ["rpc-client"]
+config = { path = "rpc.udp_client", key = "address", value = "127.0.0.1:7001" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(ulo_rpc_udp::Udp::new(
+    ulo_config::Section::<AppConfig>::read(&self.config, "")
+        .value()
+        .cloned()
+        .unwrap_or_default()
+        .rpc
+        .udp_client
+        .address,
+)));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
 
 [[capability]]
 id = "rpc-nats-client"
@@ -159,12 +213,47 @@ aliases = ["nats-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-nats"]
 excludes = ["rpc-client"]
+config = { path = "rpc.nats_client", key = "url", value = "nats://127.0.0.1:4222" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(ulo_rpc_nats::Nats::url(
+    ulo_config::Section::<AppConfig>::read(&self.config, "")
+        .value()
+        .cloned()
+        .unwrap_or_default()
+        .rpc
+        .nats_client
+        .url,
+)));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
+needs_running = { name = "NATS", start = "docker run --rm -p 4222:4222 nats:2" }
 
 [[capability]]
 id = "rpc-redis-client"
+aliases = ["redis-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-redis"]
 excludes = ["rpc-client"]
+config = { path = "rpc.redis_client", key = "url", value = "redis://127.0.0.1:6379" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(
+    ulo_rpc_redis::Redis::url(
+        ulo_config::Section::<AppConfig>::read(&self.config, "")
+            .value()
+            .cloned()
+            .unwrap_or_default()
+            .rpc
+            .redis_client
+            .url,
+    ),
+));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
+needs_running = { name = "Redis", start = "docker run --rm -p 6379:6379 redis:7" }
 
 [[capability]]
 id = "rpc-mqtt-client"
@@ -172,6 +261,22 @@ aliases = ["mqtt-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-mqtt"]
 excludes = ["rpc-client"]
+config = { path = "rpc.mqtt_client", key = "url", value = "mqtt://127.0.0.1:1883" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(ulo_rpc_mqtt::Mqtt::url(
+    ulo_config::Section::<AppConfig>::read(&self.config, "")
+        .value()
+        .cloned()
+        .unwrap_or_default()
+        .rpc
+        .mqtt_client
+        .url,
+)));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
+needs_running = { name = "an MQTT 5 broker", start = "docker run --rm -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf" }
 
 [[capability]]
 id = "rpc-rabbitmq-client"
@@ -179,6 +284,24 @@ aliases = ["rabbitmq-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
 excludes = ["rpc-client"]
+config = { path = "rpc.rabbitmq_client", key = "url", value = "amqp://guest:guest@127.0.0.1:5672/%2f" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(
+    ulo_rpc_rabbitmq::RabbitMq::url(
+        ulo_config::Section::<AppConfig>::read(&self.config, "")
+            .value()
+            .cloned()
+            .unwrap_or_default()
+            .rpc
+            .rabbitmq_client
+            .url,
+    ),
+));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
+needs_running = { name = "RabbitMQ", start = "docker run --rm -p 5672:5672 rabbitmq:4" }
 
 [[capability]]
 id = "rpc-kafka-client"
@@ -186,10 +309,29 @@ aliases = ["kafka-client"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-kafka"]
 excludes = ["rpc-client"]
+config = { path = "rpc.kafka_client", key = "brokers", value = "127.0.0.1:9092" }
+settings = true
+infra = [
+    '''
+m.import(ulo_rpc::RpcClientModule::for_root(
+    ulo_rpc_kafka::Kafka::brokers(
+        ulo_config::Section::<AppConfig>::read(&self.config, "")
+            .value()
+            .cloned()
+            .unwrap_or_default()
+            .rpc
+            .kafka_client
+            .brokers,
+    ),
+));''',
+]
+client = { field = "rpc", type = "ulo_rpc::RpcClient" }
+needs_running = { name = "Kafka", start = "docker run --rm -p 9092:9092 apache/kafka:3.9.0" }
+system = "a C toolchain and `make`, to build librdkafka"
 
 [[capability]]
 id = "sqlx-postgres"
-aliases = ["postgres"]
+aliases = ["postgres", "postgresql"]
 want = "Use a SQL database"
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
@@ -202,6 +344,7 @@ m.import(
 );''',
 ]
 client = { field = "pool", type = "ulo_db_sqlx::sqlx::PgPool" }
+needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=app postgres:17" }
 
 [[capability]]
 id = "sqlx-mysql"
@@ -219,6 +362,7 @@ m.import(ulo_db_sqlx::SqlxModule::<ulo_db_sqlx::MySql>::from_config(
 ));''',
 ]
 client = { field = "pool", type = "ulo_db_sqlx::sqlx::MySqlPool" }
+needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=app mysql:8" }
 
 [[capability]]
 id = "sqlx-sqlite"
@@ -253,6 +397,7 @@ m.import(ulo_db_seaorm::SeaOrmModule::from_config(
 ));''',
 ]
 client = { field = "connection", type = "sea_orm::DatabaseConnection" }
+needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=app postgres:17" }
 
 [[capability]]
 id = "seaorm-mysql"
@@ -270,6 +415,7 @@ m.import(ulo_db_seaorm::SeaOrmModule::from_config(
 ));''',
 ]
 client = { field = "connection", type = "sea_orm::DatabaseConnection" }
+needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=app mysql:8" }
 
 [[capability]]
 id = "seaorm-sqlite"
@@ -306,6 +452,7 @@ m.import(
 );''',
 ]
 client = { field = "pool", type = "ulo_db_diesel::PgPool" }
+needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=app postgres:17" }
 
 [[capability]]
 id = "diesel-mysql"
@@ -324,6 +471,7 @@ m.import(
 );''',
 ]
 client = { field = "pool", type = "ulo_db_diesel::MySqlPool" }
+needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=app mysql:8" }
 
 [[capability]]
 id = "diesel-sqlite"
@@ -342,9 +490,11 @@ m.import(
 );''',
 ]
 client = { field = "pool", type = "ulo_db_diesel::SqlitePool" }
+system = "the system SQLite library, which `ulo-db-diesel` links"
 
 [[capability]]
 id = "mongodb"
+aliases = ["mongo"]
 want = "Use MongoDB"
 crates = ["ulo-db-mongodb"]
 third_party = ['mongodb = "3.9"']
@@ -357,6 +507,7 @@ m.import(ulo_db_mongodb::MongoModule::from_config(
 ));''',
 ]
 client = { field = "client", type = "mongodb::Client" }
+needs_running = { name = "MongoDB", start = "docker run --rm -p 27017:27017 mongo:7" }
 
 [[capability]]
 id = "redis-store"
@@ -371,44 +522,52 @@ m.import(ulo_db_redis::RedisModule::from_config(
     "redis",
 ));''',
 ]
-client = { field = "connection", type = "redis::aio::ConnectionManager" }
+client = { field = "redis", type = "redis::aio::ConnectionManager" }
+needs_running = { name = "Redis", start = "docker run --rm -p 6379:6379 redis:7" }
 
 [[by_hand]]
 want = "Answer RPC calls over TCP on smol"
+words = ["tcp-smol", "rpc-tcp-smol"]
 crates = ["ulo-rpc", "ulo-rpc-tcp-smol"]
 see = "crates/ulo-rpc-tcp-smol/src/lib.rs"
 
 [[by_hand]]
 want = "Run on smol"
+words = ["smol"]
 crates = ["ulo-runtime-smol", "ulo-listener-smol"]
 note = "`ulo-http-hyper` with `default-features = false`"
 see = "examples/22-http-on-smol"
 
 [[by_hand]]
 want = "Run inside an existing HTTP server"
+words = ["axum", "actix", "poem", "rocket", "salvo"]
 crates = ["ulo-http"]
 one_of = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"]
 see = "examples/21-http-in-axum"
 
 [[by_hand]]
 want = "Serve gateways on a port of their own"
+words = ["ws-hyper"]
 crates = ["ulo-ws", "ulo-ws-hyper"]
 see = "examples/23-ws-gateway"
 
 [[by_hand]]
 want = "Broadcast to WebSocket clients across processes"
+words = ["ws-redis"]
 crates = ["ulo-ws-redis"]
 needs = ["ws"]
 see = "examples/24-ws-rooms"
 
 [[by_hand]]
 want = "Write GraphQL resolvers with juniper"
+words = ["juniper"]
 crates = ["ulo-graphql", "ulo-graphql-http", "ulo-graphql-juniper"]
 needs = ["http"]
 see = "crates/ulo-graphql-juniper/src/lib.rs"
 
 [[by_hand]]
 want = "Serve GraphQL subscriptions"
+words = ["subscriptions"]
 crates = ["ulo-ws"]
 needs = ["graphql"]
 see = "examples/32-graphql-subscriptions"
@@ -427,11 +586,13 @@ see = "crates/ulo-health-grpc/src/lib.rs"
 
 [[by_hand]]
 want = "Adopt a socket from a supervisor"
+words = ["net", "tls"]
 crates = ["ulo-net"]
 see = "examples/40-socket-activation"
 
 [[by_hand]]
 want = "Export traces over OpenTelemetry"
+words = ["otel", "opentelemetry", "tracing"]
 crates = ["ulo-otel", "ulo-otel-otlp"]
 see = "examples/38-tracing"
 
@@ -439,6 +600,22 @@ see = "examples/38-tracing"
 want = "Create projects and rebuild on change (`cargo install`)"
 crates = ["ulo-cli"]
 see = "crates/ulo-cli/README.md"
+
+[[ambiguous]]
+word = "redis"
+choices = [
+    { word = "redis-store", means = "keep data in Redis" },
+    { word = "rpc-redis", means = "receive messages over Redis Pub/Sub" },
+    { word = "redis-client", means = "send messages over Redis Pub/Sub" },
+    { word = "ws-redis", means = "share WebSocket broadcasts between processes, added by hand" },
+]
+
+[[ambiguous]]
+word = "health"
+choices = [
+    { word = "http", means = "HTTP, with /health/live, /health/ready and /health/started" },
+    { word = "grpc", means = "gRPC, with grpc.health.v1" },
+]
 
 [[crate]]
 name = "ulo"

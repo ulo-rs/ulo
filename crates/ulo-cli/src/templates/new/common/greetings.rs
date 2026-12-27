@@ -9,8 +9,7 @@ pub use service::GreetingsService;
 #[module(
     providers = [GreetingsService],
     controllers = [
-        @@controller@@,
-    ],
+@@controllers@@    ],
     exports = [GreetingsService],
 )]
 pub struct GreetingsModule;

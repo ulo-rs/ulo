@@ -57,8 +57,13 @@ fn path_names(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|segment| segment.ident.to_string()).collect()
 }
 
+pub(super) fn module_declaration(name: &str, public: bool) -> String {
+    let visibility = if public { "pub " } else { "" };
+    format!("{visibility}mod {name};")
+}
+
 /// `mod name;` among the file's top-level `mod` lines.
-pub(super) fn module_line(text: &str, name: &str) -> Result<Vec<Splice>, String> {
+pub(super) fn module_line(text: &str, name: &str, public: bool) -> Result<Vec<Splice>, String> {
     let file = parse(text)?;
     let plain = |ident: &syn::Ident| ident.to_string().trim_start_matches("r#").to_owned();
     let mut lines = Vec::new();
@@ -77,7 +82,7 @@ pub(super) fn module_line(text: &str, name: &str) -> Result<Vec<Splice>, String>
             lines.push((plain(&module.ident), range(module)));
         }
     }
-    let line = format!("mod {name};");
+    let line = module_declaration(name, public);
     if let Some((_, last)) = lines.last() {
         let sorted = lines.windows(2).all(|pair| pair[0].0 <= pair[1].0);
         let later = lines.iter().find(|(existing, _)| sorted && existing.as_str() > name);
@@ -442,7 +447,7 @@ fn in_register(
     if existing.iter().any(|found| matches(found, &|code| squash(code) == squash(argument))) {
         return Ok(Vec::new());
     }
-    let anchor = existing.iter().position(|found| matches(found, &|code| is_later(code, before)));
+    let anchor = existing.iter().position(|found| found.is_some_and(|(_, code)| is_later(code, before)));
 
     let statement = match statement.strip_prefix("m.") {
         Some(rest) => format!("{param}.{rest}"),

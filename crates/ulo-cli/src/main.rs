@@ -22,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a project from a template: `ulo new <name> --transport http --db sqlx-postgres`
+    /// Create a project holding what is named: `ulo new <name> http postgres nats`
     ///
     /// Under a Cargo workspace, the project is added to the nearest workspace root's `members`, as
     /// `cargo new` does, unless they already match it or its `exclude` covers it; when that manifest

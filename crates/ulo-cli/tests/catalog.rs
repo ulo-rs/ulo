@@ -24,6 +24,21 @@ struct Catalog {
     #[serde(rename = "capability")]
     capabilities: Vec<Capability>,
     by_hand: Vec<ByHand>,
+    ambiguous: Vec<Ambiguous>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ambiguous {
+    word: String,
+    choices: Vec<Choice>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    word: String,
+    means: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -66,6 +81,17 @@ struct Capability {
     sample: Option<Sample>,
     #[serde(default)]
     files: Vec<Extra>,
+    #[serde(default)]
+    settings: bool,
+    needs_running: Option<Running>,
+    system: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Running {
+    name: String,
+    start: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -90,6 +116,12 @@ struct Sample {
     file: String,
     #[serde(rename = "type")]
     ty: String,
+    #[serde(default = "yes")]
+    controller: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Deserialize)]
@@ -103,6 +135,8 @@ struct Extra {
 #[serde(deny_unknown_fields)]
 struct ByHand {
     want: String,
+    #[serde(default)]
+    words: Vec<String>,
     #[serde(default)]
     crates: Vec<String>,
     #[serde(default)]
@@ -335,16 +369,41 @@ fn tags(catalog: &Catalog) -> Vec<String> {
         .collect()
 }
 
-/// An id or alias names one capability.
+/// A word `ulo new` takes means one thing: an id, an alias, a row added by hand or a word that
+/// offers choices, each of which is one of the first three.
 fn names(catalog: &Catalog) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    catalog
+    let mut problems: Vec<String> = catalog
         .capabilities
         .iter()
         .flat_map(|capability| std::iter::once(&capability.id).chain(&capability.aliases))
         .filter(|name| !seen.insert(name.as_str()))
         .map(|name| format!("`{name}` names two capabilities"))
-        .collect()
+        .collect();
+    // Rows added by hand may share a word, which then shows both.
+    let by_hand: BTreeSet<&str> = catalog.by_hand.iter().flat_map(|row| &row.words).map(String::as_str).collect();
+    let offering = catalog.ambiguous.iter().map(|ambiguous| ambiguous.word.as_str());
+    for word in by_hand.iter().copied().chain(offering).filter(|word| !seen.insert(word)) {
+        problems.push(format!("`{word}` is taken twice"));
+    }
+    for ambiguous in &catalog.ambiguous {
+        if ambiguous.choices.len() < 2 {
+            problems.push(format!("`{}` offers no choice", ambiguous.word));
+        }
+        for choice in &ambiguous.choices {
+            let named = catalog
+                .capabilities
+                .iter()
+                .any(|capability| capability.id == choice.word || capability.aliases.contains(&choice.word));
+            if !named && !by_hand.contains(choice.word.as_str()) {
+                problems.push(format!("`{}` offers `{}`, which names nothing", ambiguous.word, choice.word));
+            }
+            if choice.means.is_empty() {
+                problems.push(format!("`{}` does not say what `{}` means", ambiguous.word, choice.word));
+            }
+        }
+    }
+    problems
 }
 
 /// The text of a template under `src/templates/new/`.
@@ -386,7 +445,7 @@ fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> 
                 let start = head.rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_').map_or(0, |at| at + 1);
                 let segment = &head[start..];
                 // A crate's path starts with a lower-case segment that follows no `::`.
-                if head[..start].ends_with("::") || !segment.starts_with(|c: char| c.is_ascii_lowercase()) {
+                if head[..start].ends_with("::") || segment == "crate" || !segment.starts_with(|c: char| c.is_ascii_lowercase()) {
                     continue;
                 }
                 let name = segment.replace('_', "-");
@@ -403,7 +462,13 @@ fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> 
             }
         }
         if let Some(setting) = &capability.config {
-            let read = capability.infra.iter().any(|line| line.contains(&format!("\"{}\"", setting.path)));
+            // A store's module reads its section; a client's line reads the field of `AppConfig`.
+            let key = match capability.settings {
+                true => format!(".{}.{})", setting.path, setting.key),
+                false => format!("\"{}\"", setting.path),
+            };
+            let squashed = |line: &String| line.split_whitespace().collect::<String>().replace(",)", ")");
+            let read = capability.infra.iter().any(|line| squashed(line).contains(&key));
             if capability.server.is_none() && !read {
                 problems.push(format!("{owner} writes `[{}]`, which nothing reads", setting.path));
             }
@@ -416,6 +481,14 @@ fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> 
                 problems.push(format!("{owner} and `{}` both write `[{}]`", other.id, setting.path));
             }
         }
+        if capability.settings && (capability.server.is_some() || capability.config.is_none()) {
+            problems.push(format!("{owner} declares a setting it does not have, or a server's twice"));
+        }
+        if capability.needs_running.as_ref().is_some_and(|running| running.name.is_empty() || running.start.is_empty())
+            || capability.system.as_ref().is_some_and(String::is_empty)
+        {
+            problems.push(format!("{owner} says nothing of what it needs"));
+        }
         if let Some(client) = &capability.client
             && (client.field.is_empty() || capability.infra.is_empty() || capability.config.is_none())
         {
@@ -423,7 +496,11 @@ fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> 
         }
         if let Some(sample) = &capability.sample {
             let file = format!("greetings/{}", sample.file);
-            if !template(&file).is_some_and(|text| text.contains(&format!("pub struct {} {{", sample.ty))) {
+            let declared = match sample.controller {
+                true => format!("pub struct {} {{", sample.ty),
+                false => format!("pub struct {};", sample.ty),
+            };
+            if !template(&file).is_some_and(|text| text.contains(&declared)) {
                 problems.push(format!("{owner} names `{}` in `{file}`, which does not declare it", sample.ty));
             }
             if !closure.iter().any(|c| c.server.is_some()) {
@@ -633,6 +710,12 @@ fn each_fault_is_reported() {
     });
     found(names(&twice), "names two capabilities");
 
+    let taken = broken(&|catalog| catalog.ambiguous[0].word = "nats".to_owned());
+    found(names(&taken), "`nats` is taken twice");
+
+    let dangling = broken(&|catalog| catalog.ambiguous[0].choices[0].word = "nowhere".to_owned());
+    found(names(&dangling), "offers `nowhere`, which names nothing");
+
     let lone = broken(&|catalog| catalog.capabilities[0].excludes.push("alone".to_owned()));
     found(tags(&lone), "the tag `alone`");
 
@@ -701,6 +784,11 @@ fn each_fault_is_reported() {
     scaffold(&capability("mongodb", &|c| c.infra.clear()), "a client with no field");
     scaffold(&capability("mongodb", &|c| c.config.as_mut().expect("config").value.clear()), "empty");
     scaffold(&capability("mongodb", &|c| c.config.as_mut().expect("config").path = "database".to_owned()), "both write");
+
+    scaffold(&capability("rpc-nats-client", &|c| c.infra[0] = c.infra[0].replace(".url", "")), "which nothing reads");
+    scaffold(&capability("rpc-nats", &|c| c.settings = true), "a server's twice");
+    scaffold(&capability("mongodb", &|c| c.needs_running.as_mut().expect("running").start.clear()), "what it needs");
+    scaffold(&capability("graphql", &|c| c.sample.as_mut().expect("sample").controller = true), "does not declare it");
 
     assert!(rendered("no markers", &table(&good)).is_none());
 }
