@@ -123,6 +123,10 @@ ulo dev --listen 127.0.0.1:3000
 `--listen` holds the socket across rebuilds and hands it to the child as file descriptor 3 through
 `LISTEN_FDS` (Unix only); the application adopts the inherited socket.
 
+## Changelog
+
+[What each release changes](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
+
 ## License
 
 MIT.
