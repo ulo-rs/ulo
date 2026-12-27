@@ -2,11 +2,12 @@
 
 A published crate is a workspace member under `crates/` with no `publish = false`. For each:
 
-- the package holds `LICENSE`, byte for byte the root one, which the MIT license requires of every
-  copy, and the crate's own `README.md`, which is its page on crates.io;
+- the package holds `LICENSE-MIT` and `LICENSE-APACHE`, byte for byte the root ones, which each
+  license requires of every copy, and the crate's own `README.md`, which is its page on crates.io;
+- its manifest states the workspace's `license`;
 - the README opens with `# <name>`, says `Rust <rust-version> or later`, links
   `https://docs.rs/<name>` if it has a library, and has a `## License` section linking the
-  repository's `LICENSE`; `ulo`'s gives the floors of every crate instead, as below;
+  repository's two license files; `ulo`'s gives the floors of every crate instead, as below;
 - it names, in backticks, every Cargo feature an application may enable: all of the manifest's but
   `default` and those in `TEST_FEATURES`;
 - it has a `## Install` section exactly when `crates/ulo-cli/catalog.toml` gives the crate the
@@ -30,7 +31,8 @@ import subprocess
 import sys
 
 TEST_FEATURES = {"integration", "conformance-probe", "conformance-http2"}
-LICENSE_URL = "https://github.com/ulo-rs/ulo/blob/master/LICENSE"
+LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE")
+LICENSE_URLS = tuple(f"https://github.com/ulo-rs/ulo/blob/master/{f}" for f in LICENSE_FILES)
 FENCE = re.compile(r"^```([^\n]*)\n(.*?)^```\s*$", re.M | re.S)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 REPOSITORY = re.compile(r"https://github\.com/ulo-rs/ulo/(?:blob|tree)/master/([^#?]+)")
@@ -72,8 +74,10 @@ def page(name, rust, features, audience, text, library=True):
         found.append(f"does not say `Rust {rust} or later`, the manifest's `rust-version`")
     if library and not re.search(rf"https://docs\.rs/{re.escape(name)}(?![\w-])", text):
         found.append(f"links no `https://docs.rs/{name}`")
-    if LICENSE_URL not in text.split("\n## License\n")[-1] or "\n## License\n" not in text:
-        found.append(f"has no `## License` section linking {LICENSE_URL}")
+    section = text.split("\n## License\n")[-1] if "\n## License\n" in text else ""
+    for url in LICENSE_URLS:
+        if f"({url})" not in section:
+            found.append(f"has no `## License` section linking {url}")
     for feature in sorted(set(features) - TEST_FEATURES - {"default"}):
         if f"`{feature}`" not in prose:
             found.append(f"does not name the Cargo feature `{feature}`")
@@ -125,14 +129,18 @@ def check(root):
     if not crates:
         sys.exit("check_crate_pages.py: `cargo metadata` lists no published crate")
     audience = audiences(root)
-    license_text = (root / "LICENSE").read_bytes()
+    texts = {f: (root / f).read_bytes() for f in LICENSE_FILES}
+    expression = re.search(r'^license = "([^"]+)"', (root / "Cargo.toml").read_text(), re.M).group(1)
     problems = []
     for p in sorted(crates, key=lambda p: p["name"]):
         name, directory = p["name"], pathlib.Path(p["manifest_path"]).parent
         files = packaged(root, name)
-        source = directory / "LICENSE"
-        if "LICENSE" not in files or not source.is_file() or source.read_bytes() != license_text:
-            problems.append((name, "its package holds no copy of the root LICENSE; copy it into the crate's directory"))
+        for f, text in texts.items():
+            source = directory / f
+            if f not in files or not source.is_file() or source.read_bytes() != text:
+                problems.append((name, f"its package holds no copy of the root {f}; copy it into the crate's directory"))
+        if p["license"] != expression:
+            problems.append((name, f"its manifest states `{p['license']}`, the workspace `{expression}`"))
         if "README.md" not in files or p["readme"] != "README.md":
             problems.append((name, "its package names no README.md of its own, so its crates.io page is empty"))
             continue
@@ -178,14 +186,15 @@ fn main() {{}}
 
 ## License
 
-MIT. See [LICENSE]({LICENSE_URL}).
+MIT or Apache-2.0: [MIT]({LICENSE_URLS[0]}), [Apache]({LICENSE_URLS[1]}).
 """
 # Each must be refused.
 BAD = {
     "title": GOOD.replace("# x\n", "# y\n", 1),
     "floor": GOOD.replace("1.90", "1.88"),
     "docs link": GOOD.replace("docs.rs/x", "docs.rs/xy"),
-    "license": GOOD.replace(f"See [LICENSE]({LICENSE_URL}).", ""),
+    "mit link": GOOD.replace(f"[MIT]({LICENSE_URLS[0]}), ", ""),
+    "apache link": GOOD.replace(f", [Apache]({LICENSE_URLS[1]})", ""),
     "feature": GOOD.replace("`tls`", "tls"),
     "install": GOOD.replace("## Install", "## Setup"),
     "relative link": GOOD.replace("https://docs.rs/x)", "https://docs.rs/x) and [more](docs/more.md)"),

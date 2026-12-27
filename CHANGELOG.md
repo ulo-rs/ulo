@@ -9,6 +9,8 @@ any of them may break the one before.
 
 ### Changed
 
+- The crates are licensed MIT or Apache-2.0, at your option. Versions already published stay MIT.
+  ([#570])
 - Every published crate has a README on its crates.io page. ([#567])
 - `ulo-cli`: `ulo new` lays a project out by feature. The sample is `src/greetings.rs` with
   `src/greetings/`, a global module in `src/infra.rs` holds the settings and the database client that
