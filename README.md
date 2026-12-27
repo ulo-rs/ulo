@@ -179,6 +179,7 @@ transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
 
 ## Where to go next
 
+- [Changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md): what each release changes.
 - The documentation site, <https://ulo-rs.vercel.app/>, is the guide: getting started, core
   concepts, each transport, testing, deployment and recipes.
 - [`examples/`](examples) holds one runnable application per concept, below. Run one with

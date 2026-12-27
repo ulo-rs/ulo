@@ -179,6 +179,8 @@ The documentation site, <https://ulo-rs.vercel.app/>, is the guide. The reposito
 from `01-hello` to `41-one-guard-two-transports`, and the design rationale in
 `docs/experiments/di-redesign/DESIGN.md`.
 
+What each release changes is in the [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).
+
 ## License
 
 MIT.

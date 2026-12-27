@@ -98,15 +98,14 @@ at the first step that fails:
    with: one added since, or one made publishable since.
 
 cargo-semver-checks has no lint for a changed type: a parameter or return type that changes, or a
-tuple struct's field that stops being public, passes step 3. A change making such a break adds a
-comment line to `ci/semver-breaks.txt` in the form `# unchecked <package> <item>  # reason`, which
-the script skips. A change to what an unchanged call does, a default that refuses what it admitted
-or a status a request is answered with, is a break of the same kind and gets the same line. The pull request that cuts a release lists those lines in the release's notes
-beside the `break` entries; the first change after the tag replaces both.
+tuple struct's field that stops being public, passes step 3. A change making such a break says so
+in its `CHANGELOG.md` entry, marked **Breaking:**. A change to what an unchanged call does, a default
+that refuses what it admitted or a status a request is answered with, is a break of the same kind and
+is marked the same way.
 
 A conformance suite's new or tightened scenario is such a break for a transport written outside the
-workspace, and its line names the answer that now fails, so the release's notes carry it to that
-transport's author: an RPC link that delivered `cancel` with no reply path for a lost caller and
+workspace, and its changelog entry names the answer that now fails, so that transport's author
+reads it: an RPC link that delivered `cancel` with no reply path for a lost caller and
 answers a later reply send with a string error or `Ok` fails
 `a_reply_to_a_caller_its_link_lost_cancels_disconnected`, and a WebSocket server that switches a
 handshake with no `Host`, with two `Host` lines or with `Transfer-Encoding`, or that reads on after
@@ -162,6 +161,20 @@ are set; librdkafka's configure script does not read `OPENSSL_DIR`.
 registered until `git worktree remove ../ulo-last-release`, which the next release's checkout
 needs first.
 
+## The changelog
+
+`CHANGELOG.md` holds what each release changes for a user, in the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The pull request that makes a change
+writes its entry under `## [Unreleased]`: the crates, what a user sees now, the replacement for
+anything removed, and the pull request's number with its link at the foot of the file. A break starts
+with **Breaking:** and goes first in its group. A fix for a bug no release holds gets no entry.
+
+`scripts/changelog.py check` runs on every pull request. It requires an entry when the pull request
+adds a `break` line to `ci/semver-breaks.txt`, or changes a published crate's `src/` or `Cargo.toml`
+under a title whose type is not `docs`, `test`, `ci`, `chore` or `refactor`, a `!` cancelling that
+exemption. In the second case alone, `Changelog: none, <reason>` on a line of the pull request's body
+stands in for the entry.
+
 ## Cutting a release
 
 One pull request moves `[workspace.package] version` and every `=` pin to the new version,
@@ -173,6 +186,11 @@ regenerates `Cargo.lock` for the workspace members, and updates the Install sect
 While that version is a pre-release the Install sections pin each crate `=<version>`, and the
 script refuses any other operator: a caret on a pre-release also takes a later pre-release of the
 same version, which may break the first.
+The same pull request runs `python3 scripts/changelog.py release <version> <date>`, with the date the
+tag is made, and edits the dated section into order. A pull request opened before the release is
+merged or rebased around it: merged afterwards, its entry can fall in the released section with no
+conflict.
+
 The release is tagged `v<version>`. From that tag on, `release check` compares with the new release
 and the `against` line in `ci/semver-breaks.txt` no longer matches it, so its entries are not applied.
 The first change that breaks a public item replaces the file with entries for the breaks since the
@@ -190,8 +208,16 @@ git worktree add --detach ../ulo-release v<version>    # a checkout with no untr
 cd ../ulo-release
 python3 scripts/publish.py plan                 # reads only: order, new and existing names, wall time
 python3 scripts/publish.py publish --dry-run    # packages and verifies every crate still to publish
-python3 scripts/publish.py publish              # uploads, and tags each leaf
-git push origin $(git tag --points-at HEAD)     # the core tag and the leaf tags, nothing else
+python3 scripts/publish.py publish &&           # uploads, and tags each leaf
+    git push origin $(git tag --points-at HEAD)   # the core tag and the leaf tags, nothing else
+```
+
+Once every crate is up and the tags are pushed, the core tag gets a GitHub release holding its
+changelog section; a leaf tag gets none:
+
+```sh
+python3 scripts/changelog.py notes <version> |
+    gh release create v<version> --verify-tag --prerelease --title <version> --notes-file -
 ```
 
 The script refuses a tree with any change or untracked file, which `git status --porcelain` lists,
