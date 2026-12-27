@@ -45,6 +45,9 @@ struct Published {
 #[derive(Deserialize)]
 pub(super) struct Capability {
     pub(super) id: String,
+    /// Where `ulo new` and `ulo add` offer it when they ask. Required, so that a capability cannot
+    /// be left out of the questions.
+    pub(super) ask: Ask,
     #[serde(default)]
     aliases: Vec<String>,
     pub(super) crates: Vec<String>,
@@ -102,6 +105,27 @@ impl Capability {
     pub(super) fn app_setting(&self) -> Option<&Setting> {
         self.config.as_ref().filter(|_| self.server.is_some() || self.settings)
     }
+}
+
+/// The question a capability is a choice of, and the text of the choice.
+#[derive(Deserialize)]
+pub(super) struct Ask {
+    pub(super) question: Question,
+    pub(super) label: String,
+    /// The crate family, for a database that more than one reaches.
+    pub(super) library: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Question {
+    /// What the project answers.
+    Answers,
+    /// A message system, served.
+    Receive,
+    /// A message system, called.
+    Send,
+    Database,
 }
 
 /// One key of `config/app.toml`, under the section `path`, and the value the project starts with.

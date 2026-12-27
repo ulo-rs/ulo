@@ -6,6 +6,8 @@
 //! editor. It is composed in memory first, so a template slot left unfilled or a line with nowhere
 //! to go fails before anything is written. `execute` then creates the directory, writes the files,
 //! and edits the ancestor workspace's manifest last.
+//!
+//! With nothing named and a terminal, the words are asked for first, and the write is confirmed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use clap::ValueEnum;
 use colored::Colorize;
 use tokio::fs;
 
+use super::ask;
 use super::compose::{self, Capability, Catalog, Setting, pin};
 use super::workspace::{self, Placement};
 use super::{is_keyword, render};
@@ -38,7 +41,7 @@ pub struct NewArgs {
 
     /// What the project has: `http`, `ws`, `grpc`, `graphql`, a messaging link such as `nats`, a
     /// client of one such as `nats-client`, a database such as `postgres`, `mongodb` or
-    /// `redis-store`. `http` when nothing is named
+    /// `redis-store`. With nothing named it is asked for in a terminal, and is `http` without one
     what: Vec<String>,
 
     /// A transport the project serves, the same as naming it
@@ -54,9 +57,8 @@ pub struct NewArgs {
     #[arg(long)]
     dry_run: bool,
 
-    /// Ask nothing before writing
+    /// Ask nothing: with nothing named the project is `http`
     #[arg(long)]
-    #[expect(dead_code, reason = "no question is asked yet")]
     yes: bool,
 }
 
@@ -329,11 +331,17 @@ fn asked(catalog: &Catalog, args: &NewArgs) -> Result<(Vec<String>, Vec<String>)
 
 /// What is told about a project: what it holds, what has to run before it, and what to type.
 fn summary(catalog: &Catalog, name: &str, ids: &[String], added: &[String], plan: &Plan) -> Result<String> {
+    Ok(holding(catalog, name, "uses", ids, added, plan)? + &instructions(catalog, name, ids, plan)?)
+}
+
+/// The crates each capability takes and the Rust version they need, then what was added that was
+/// not named. `uses` is the verb, which a project not yet written words otherwise.
+fn holding(catalog: &Catalog, name: &str, uses: &str, ids: &[String], added: &[String], plan: &Plan) -> Result<String> {
     let chosen = catalog.closure(ids)?;
     let dependencies = plan.dependencies();
     let ulo = dependencies.iter().filter(|name| *name == "ulo" || name.starts_with("ulo-")).count();
     let rust = plan.rust_version();
-    let mut text = format!("{name} uses {ulo} ulo crates and needs Rust {rust}:\n");
+    let mut text = format!("{name} {uses} {ulo} ulo crates and needs Rust {rust}:\n");
     for capability in &chosen {
         let names: Vec<&str> =
             capability.crates.iter().chain(&capability.also).chain(&capability.build).map(String::as_str).collect();
@@ -343,7 +351,13 @@ fn summary(catalog: &Catalog, name: &str, ids: &[String], added: &[String], plan
     for line in added.iter().cloned().chain(compose::notes(&chosen)) {
         text += &format!("{line}\n");
     }
+    Ok(text)
+}
 
+/// What has to run before the project, and what to type.
+fn instructions(catalog: &Catalog, name: &str, ids: &[String], plan: &Plan) -> Result<String> {
+    let chosen = catalog.closure(ids)?;
+    let mut text = String::new();
     let mut running: Vec<(&str, &str)> = Vec::new();
     for found in chosen.iter().filter_map(|capability| capability.needs_running.as_ref()) {
         if running.iter().all(|(name, _)| *name != found.name) {
@@ -380,6 +394,29 @@ pub(super) fn older_compiler(output: &str, needed: &str) -> Option<String> {
     (compose::version_number(installed) < compose::version_number(needed)).then(|| installed.to_owned())
 }
 
+/// Whether what the project holds is asked for: nothing on the command line says, and there is a
+/// person to ask.
+fn asks(args: &NewArgs, terminal: bool) -> bool {
+    terminal && !args.yes && args.what.is_empty() && args.transport.is_none() && args.db.is_none()
+}
+
+/// The crates every project depends on, whatever it holds.
+fn always_named(catalog: &Catalog) -> Vec<String> {
+    let third_party = THIRD_PARTY.iter().chain([&DEV_DEPENDENCY]).filter_map(|line| line.split_whitespace().next());
+    catalog.every_project.iter().cloned().chain(third_party.map(str::to_owned)).collect()
+}
+
+/// The words the answers name. Nothing chosen is the project nothing is named for, and is written
+/// as the word for it, which unlike an empty command line asks nothing when typed again.
+fn answered(catalog: &Catalog, name: &str, answers: &mut dyn ask::Answers) -> Result<Vec<String>> {
+    let offered: Vec<&Capability> = catalog.capabilities.iter().collect();
+    let mut words = ask::words(&offered, ask::Subject::New(name), answers)?;
+    if words.is_empty() {
+        words.push(compose::DEFAULT.to_owned());
+    }
+    Ok(words)
+}
+
 /// Writes the project into a new directory named after it, under the current directory. Fails
 /// before writing anything when a word names no capability or several, when two capabilities
 /// exclude each other, when the installed `rustc` is older than the project needs, when the name
@@ -387,8 +424,19 @@ pub(super) fn older_compiler(output: &str, needed: &str) -> Option<String> {
 /// keyword, or names a crate the project depends on or a standard-library crate, or when the
 /// directory exists; a failure while writing removes the directory. With `--dry-run` nothing is
 /// written.
-pub async fn execute(args: NewArgs) -> Result<()> {
+///
+/// With nothing named and a terminal it asks what the project holds, shows that and asks whether
+/// to create it. Esc, Ctrl-C or a no writes nothing and fails.
+pub async fn execute(mut args: NewArgs) -> Result<()> {
     let catalog = Catalog::read()?;
+    let mut terminal = None;
+    if asks(&args, ask::terminal()) {
+        // Before the questions, so that none is answered about a name that is refused.
+        validate_project_name(&args.project_name, &always_named(&catalog))?;
+        let answers = terminal.insert(ask::Terminal::open()?);
+        args.what = answered(&catalog, &args.project_name, answers)?;
+    }
+    let again = terminal.as_ref().map(|_| format!("ulo new {} {}", args.project_name, args.what.join(" ")));
     let (ids, added) = asked(&catalog, &args)?;
     let name = args.project_name.as_str();
     let mut plan = Plan::compose(&catalog, name, &ids)?;
@@ -421,10 +469,21 @@ pub async fn execute(args: NewArgs) -> Result<()> {
             println!("{outdated}");
         }
         println!("\nNothing was written.");
+        if let Some(again) = again {
+            println!("Without the questions: {again}");
+        }
         return Ok(());
     }
     if let Some(outdated) = outdated {
-        bail!("{outdated} Nothing was written.");
+        let again = again.map(|again| format!("\nWithout the questions: {again}")).unwrap_or_default();
+        bail!("{outdated} Nothing was written.{again}");
+    }
+    if let Some(answers) = &mut terminal {
+        println!("\n{}", holding(&catalog, name, "will use", &ids, &added, &plan)?.trim_end());
+        if let Placement::Member { manifest, member, .. } = &placement {
+            println!("`{member}` will be added to the members of the workspace at {}.", manifest.display());
+        }
+        ask::confirm(answers, "Create it?")?;
     }
 
     // `create_dir` refuses an existing directory atomically, so a project is never written into
@@ -457,7 +516,15 @@ pub async fn execute(args: NewArgs) -> Result<()> {
         ),
         Placement::Outside | Placement::Covered => {}
     }
-    println!("\n{}", format!("Created project '{name}'.\n\n{summary}").green());
+    let told = match &again {
+        // The crates were shown before the confirmation.
+        Some(again) => format!(
+            "Created project '{name}'.\n{}\n\nNext time: {again}",
+            instructions(&catalog, name, &ids, &plan)?
+        ),
+        None => format!("Created project '{name}'.\n\n{summary}"),
+    };
+    println!("\n{}", told.green());
     Ok(())
 }
 
@@ -511,7 +578,7 @@ async fn write_files(root: &Path, files: &[(String, String)]) -> Result<()> {
 mod tests {
     use clap::ValueEnum;
 
-    use super::{Db, NewArgs, Plan, Transport, asked, older_compiler, summary, validate_project_name, value_name};
+    use super::{Db, NewArgs, Plan, Transport, always_named, answered, asked, asks, older_compiler, summary, validate_project_name, value_name};
     use crate::commands::compose::{self, Catalog};
 
     fn catalog() -> Catalog {
@@ -567,6 +634,34 @@ mod tests {
         };
         let (_, added) = asked(&catalog(), &args).expect("asked");
         assert!(added.iter().any(|line| line.contains("is this project's name")), "{added:?}");
+    }
+
+    #[test]
+    fn only_an_empty_command_line_on_a_terminal_is_asked_about() {
+        let empty = || arguments(&[], None, None);
+        assert!(asks(&empty(), true));
+        assert!(asks(&NewArgs { dry_run: true, ..empty() }, true));
+        assert!(!asks(&empty(), false));
+        assert!(!asks(&NewArgs { yes: true, ..empty() }, true));
+        assert!(!asks(&arguments(&["http"], None, None), true));
+        assert!(!asks(&arguments(&[], Some(Transport::Ws), None), true));
+        assert!(!asks(&arguments(&[], None, Some(Db::Mongodb)), true));
+    }
+
+    #[test]
+    fn a_crate_every_project_depends_on_is_refused_as_a_name_before_the_questions() {
+        let named = always_named(&catalog());
+        for name in ["ulo", "ulo-config", "serde", "tracing-subscriber", "tokio"] {
+            assert!(validate_project_name(name, &named).is_err(), "{name} is not among {named:?}");
+        }
+        validate_project_name("shop", &named).expect("a name");
+    }
+
+    #[test]
+    fn taking_nothing_is_written_as_the_word_for_the_default() {
+        use crate::commands::ask::tests::{Script, one, take};
+        let mut script = Script::new([take(&[]), one("None")]);
+        assert_eq!(answered(&catalog(), "shop", &mut script).expect("words"), ["http"]);
     }
 
     #[test]

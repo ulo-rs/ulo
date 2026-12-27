@@ -37,7 +37,8 @@ ulo new my-app && cd my-app && cargo run
 ```
 
 Name what the application needs after it, as in `ulo new shop http postgres nats`, and the project
-holds all of it. `ulo add` takes the same words in a project that exists.
+holds all of it; with nothing named, in a terminal, `ulo new` asks. `ulo add` takes the same words in
+a project that exists.
 
 To try it without building on your own machine, open the repository in a
 [Codespace](https://codespaces.new/ulo-rs/ulo), which has the CLI installed and opens on the

@@ -9,6 +9,11 @@ any of them may break the one before.
 
 ### Added
 
+- `ulo-cli`: in a terminal, `ulo new shop` with nothing named asks what the project answers, its
+  message system and direction, and its database and library, then confirms; `ulo add` with nothing
+  named asks what to add. `ulo add` shows its changes and asks before writing them. Each prints the
+  command that does the same without questions. `--yes` asks nothing, and a run without a terminal
+  asks nothing. ([#574])
 - `ulo-cli`: `ulo add nats postgres` adds to a project what `ulo new` takes by name. It adds the
   dependencies, settings and the server or client, or writes nothing and prints the lines, and writes
   a sample handler while the starter feature is unchanged. `--dry-run` shows the changes and `--list`
@@ -209,3 +214,4 @@ The first pre-release of the rebuilt framework.
 [#571]: https://github.com/ulo-rs/ulo/pull/571
 [#572]: https://github.com/ulo-rs/ulo/pull/572
 [#573]: https://github.com/ulo-rs/ulo/pull/573
+[#574]: https://github.com/ulo-rs/ulo/pull/574

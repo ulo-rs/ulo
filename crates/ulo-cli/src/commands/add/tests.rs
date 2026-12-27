@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Outcome, plan, run};
+use super::{Outcome, answered, offered, plan, present, run};
 use crate::commands::compose::{self, Catalog, Layout};
 use crate::commands::new::Plan;
 use crate::editor::Staged;
@@ -137,14 +137,14 @@ impl Project {
     }
 
     fn add(&self, what: &[&str]) -> String {
-        run(&self.0, &catalog(), &words(what), false).unwrap_or_else(|error| panic!("{what:?}: {error}"))
+        run(&self.0, &catalog(), &words(what), false, None).unwrap_or_else(|error| panic!("{what:?}: {error}"))
     }
 
     /// Why `what` is refused, having shown the project is as it was.
     #[track_caller]
     fn refused(&self, what: &[&str]) -> String {
         let before = self.files();
-        let error = run(&self.0, &catalog(), &words(what), false).expect_err("a refusal").to_string();
+        let error = run(&self.0, &catalog(), &words(what), false, None).expect_err("a refusal").to_string();
         assert_eq!(self.files(), before, "a refused run wrote something:\n{error}");
         error
     }
@@ -375,7 +375,7 @@ fn another_version_a_path_or_smol_is_refused() {
 fn a_dry_run_shows_the_changes_and_writes_nothing() {
     let project = Project::new(&["http"]);
     let before = project.files();
-    let said = run(&project.0, &catalog(), &words(&["grpc"]), true).expect("a plan");
+    let said = run(&project.0, &catalog(), &words(&["grpc"]), true, None).expect("a plan");
     for part in ["+ ulo-grpc = ", "--- proto/greetings.proto", "--- src/greetings/grpc.rs", "Nothing was written (--dry-run)."] {
         assert!(said.contains(part), "no `{part}`:\n{said}");
     }
@@ -444,7 +444,7 @@ fn two_names_of_one_file_are_not_both_written() {
     fs::remove_file(project.0.join("src/app.rs")).expect("removed");
     std::os::unix::fs::symlink("infra.rs", project.0.join("src/app.rs")).expect("a link");
     let infra = project.read("src/infra.rs");
-    let error = run(&project.0, &catalog(), &words(&["grpc", "mongo"]), false).expect_err("refused");
+    let error = run(&project.0, &catalog(), &words(&["grpc", "mongo"]), false, None).expect_err("refused");
     assert_eq!(project.read("src/infra.rs"), infra, "{error}");
 }
 
@@ -539,7 +539,7 @@ fn an_inherited_rust_version_is_read_from_the_workspace() {
 #[test]
 fn a_write_ends_by_asking_for_cargo_check() {
     let project = Project::new(&["http"]);
-    let dry = run(&project.0, &catalog(), &words(&["tcp"]), true).expect("a plan");
+    let dry = run(&project.0, &catalog(), &words(&["tcp"]), true, None).expect("a plan");
     assert!(!dry.contains("cargo check"), "{dry}");
     let said = project.add(&["tcp"]);
     assert!(said.contains("Run `cargo check`"), "{said}");
@@ -556,4 +556,59 @@ fn a_plan_names_what_it_added_and_what_it_left_out() {
     let outcome: Outcome<'_> = plan(&catalog, &mut staged, &Layout::generated(), &words(&["ws"])).expect("planned");
     assert_eq!(outcome.added.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["ws"]);
     assert_eq!(outcome.skipped.len(), 1);
+}
+
+#[test]
+fn a_declined_plan_is_shown_and_nothing_is_written() {
+    let project = Project::new(&["http"]);
+    let before = project.files();
+    let mut shown = String::new();
+    let mut approve = |plan: &str| -> anyhow::Result<()> {
+        shown = plan.to_owned();
+        anyhow::bail!("declined")
+    };
+    let error = run(&project.0, &catalog(), &words(&["nats"]), false, Some(&mut approve)).expect_err("declined");
+    assert_eq!(error.to_string(), "declined");
+    assert!(shown.contains("ulo-rpc-nats") && shown.contains("src/greetings/rpc.rs"), "{shown}");
+    assert_eq!(project.files(), before);
+}
+
+#[test]
+fn an_approved_plan_is_written_and_not_told_twice() {
+    let project = Project::new(&["http"]);
+    let mut asked = 0;
+    let mut approve = |_: &str| -> anyhow::Result<()> {
+        asked += 1;
+        Ok(())
+    };
+    let told = run(&project.0, &catalog(), &words(&["nats"]), false, Some(&mut approve)).expect("added");
+    assert!(told.starts_with("Done.\nRun `cargo check`") && !told.contains("ulo-rpc-nats"), "{told}");
+    // Held now, so there is nothing to approve.
+    run(&project.0, &catalog(), &words(&["nats"]), false, Some(&mut approve)).expect("nothing to add");
+    assert_eq!(asked, 1);
+    assert!(project.files().keys().any(|file| file.ends_with("greetings/rpc.rs")));
+}
+
+#[test]
+fn what_is_offered_leaves_out_what_is_held_and_what_it_excludes() {
+    let project = Project::new(&["http", "postgres", "nats"]);
+    let catalog = catalog();
+    let held = present(&catalog, &Staged::new(&project.0)).expect("held");
+    let offered: Vec<&str> = offered(&catalog, &held).iter().map(|capability| capability.id.as_str()).collect();
+    for gone in ["http", "rpc-nats", "rpc-tcp", "sqlx-postgres", "diesel-sqlite"] {
+        assert!(!offered.contains(&gone), "{gone}: {offered:?}");
+    }
+    for kept in ["ws", "grpc", "rpc-nats-client", "rpc-tcp-client", "mongodb", "redis-store"] {
+        assert!(offered.contains(&kept), "{kept}: {offered:?}");
+    }
+}
+
+#[test]
+fn the_words_chosen_for_a_project_are_the_command_line_s() {
+    use crate::commands::ask::tests::{Script, one, take};
+    let project = Project::new(&["http"]);
+    let mut script = Script::new([take(&["WebSocket connections"]), one("MongoDB")]);
+    let words = answered(&project.0, &catalog(), &mut script).expect("answers");
+    assert_eq!(words, Some(vec!["ws".to_owned(), "mongo".to_owned()]));
+    assert!(!script.asked[0].1.iter().any(|choice| choice == "HTTP requests"), "{:?}", script.asked);
 }
