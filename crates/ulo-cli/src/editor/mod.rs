@@ -26,10 +26,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+pub(crate) use rust::{root_module, test_only};
+
 /// The manifest table a dependency line goes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Table {
     Dependencies,
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command adds a build dependency yet"))]
     BuildDependencies,
 }
 
@@ -51,6 +54,7 @@ pub(crate) enum ModuleAt {
     /// The module `name` in `file`.
     Named { file: String, name: String },
     /// The one module `file` declares.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command registers in an unnamed module yet"))]
     Only { file: String },
 }
 
@@ -66,6 +70,7 @@ pub(crate) enum Edit {
     Dependency { table: Table, line: String },
     /// `package.rust-version`, raised to `version` when it is lower. A manifest that declares
     /// none is left alone.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command raises a Rust version yet"))]
     RustVersion { version: String },
     /// `key = "value"` under `[section]`, the section added when absent. An existing key keeps
     /// its value. `before` names sections.
@@ -94,7 +99,7 @@ impl Edit {
             Edit::RustVersion { version } => ("Cargo.toml".into(), format!("rust-version = \"{version}\", or higher")),
             Edit::Config { file, section, key, value, .. } => (file.clone(), format!("[{section}]\n{key} = \"{value}\"")),
             Edit::Settings { file, root, path, key, .. } => {
-                (file.clone(), format!("a `{key}: String` setting at `{}` in `{root}`", path.join(".")))
+                (file.clone(), format!("the setting `{key}: String` at `{}` in `{root}`", path.join(".")))
             }
             Edit::Mod { file, name } => (file.clone(), format!("mod {name};")),
             Edit::Server { file, expr, .. } => (file.clone(), format!("the server {expr}")),

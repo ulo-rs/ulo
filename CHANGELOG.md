@@ -7,8 +7,18 @@ any of them may break the one before.
 
 ## [Unreleased]
 
+### Added
+
+- `ulo-cli`: `ulo generate feature users` (or `resource`) adds a feature folder to a project, with
+  handlers for the HTTP, RPC and WebSocket transports it serves and, with `--crud`, five operations
+  over a list in memory. It adds the `mod` line, the import in the root module and the dependencies,
+  or writes nothing. `provider`, `controller`, `gateway` and `resolver` accept `<feature>/<name>`,
+  and `ulo g` is short for `ulo generate`. ([#570])
+
 ### Changed
 
+- `ulo-cli`: `ulo generate module users` writes `src/users.rs`, where it wrote `src/users_module.rs`.
+  ([#570])
 - Every published crate has a README on its crates.io page. ([#567])
 - `ulo-cli`: `ulo new` lays a project out by feature. The sample is `src/greetings.rs` with
   `src/greetings/`, a global module in `src/infra.rs` holds the settings and the database client that
@@ -183,3 +193,4 @@ The first pre-release of the rebuilt framework.
 [#566]: https://github.com/ulo-rs/ulo/pull/566
 [#567]: https://github.com/ulo-rs/ulo/pull/567
 [#569]: https://github.com/ulo-rs/ulo/pull/569
+[#570]: https://github.com/ulo-rs/ulo/pull/570

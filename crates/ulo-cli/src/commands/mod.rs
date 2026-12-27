@@ -6,6 +6,7 @@
 pub mod dev;
 #[cfg(feature = "dev")]
 pub mod exec;
+mod feature;
 pub mod generate;
 pub mod new;
 mod workspace;

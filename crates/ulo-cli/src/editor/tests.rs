@@ -302,6 +302,27 @@ mod register {
     }
 
     #[test]
+    fn a_block_a_body_ends_with_is_given_no_semicolon() {
+        check(
+            "{\n        if yes {\n            m.global();\n        }\n    }",
+            "m.import(B);",
+            &[],
+            "{\n        if yes {\n            m.global();\n        }\n        m.import(B);\n    }",
+        );
+    }
+
+    #[test]
+    fn a_statement_goes_before_the_return_a_body_ends_with() {
+        check(
+            "{\n        m.global();\n        return;\n    }",
+            "m.import(B);",
+            &[],
+            "{\n        m.global();\n        m.import(B);\n        return;\n    }",
+        );
+        check("{ return }", "m.import(B);", &[], "{ m.import(B); return }");
+    }
+
+    #[test]
     fn a_last_statement_with_no_semicolon_is_given_one() {
         check("{\n        m.import(A)\n    }", "m.import(B);", &[], "{\n        m.import(A);\n        m.import(B);\n    }");
     }
@@ -634,6 +655,13 @@ mod manifest {
             };
             check(source, line, source);
         }
+    }
+
+    #[test]
+    fn an_optional_dependency_is_refused() {
+        let source = "[dependencies]\nc = { version = \"1\", optional = true }\n";
+        let why = refused("Cargo.toml", source, dependency("c = \"1\""));
+        assert!(why.contains("optional"), "{why}");
     }
 
     #[test]

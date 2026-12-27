@@ -101,6 +101,9 @@ pub(super) fn dependency(text: &str, table: Table, line: &str) -> Result<Vec<Spl
                 if package(existing).is_some_and(|package| package != name) {
                     return Err(format!("`{name}` is the name of another package here"));
                 }
+                if existing.as_table_like().and_then(|spec| spec.get("optional")).and_then(Item::as_bool) == Some(true) {
+                    return Err(format!("`{name}` is an optional dependency here"));
+                }
                 let has = features(existing);
                 let missing: Vec<&str> = features(spec).into_iter().filter(|feature| !has.contains(feature)).collect();
                 return match missing.is_empty() {
