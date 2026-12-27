@@ -34,8 +34,8 @@ pub trait GrpcClient: Send + Sync + 'static {
 /// A module binding the client `C` as a singleton and exporting it, injected as `Dep<C>`; keyed
 /// with [`Module::keyed`] so two endpoints of one service coexist, injected as `Dep<C, Q>`.
 ///
-/// The URI is parsed when the app wires, one that does not parse failing `wire()` with the other
-/// wiring errors; [`GrpcEndpoint::new`] names what that parse lets through.
+/// The URI is checked when the app wires, one [`GrpcEndpoint::new`] does not take failing `wire()`
+/// with the other wiring errors.
 /// The TLS roots are loaded and the channel built when the app connects, a failure there failing
 /// `connect()`; the channel opens its connection on the first call, so a peer that is down fails
 /// the call and not the startup. Two imports with the same client type and endpoint are one
@@ -92,8 +92,8 @@ impl<C: GrpcClient> Module for GrpcClientModule<C> {
     }
 }
 
-/// Where a client connects: the URI and its TLS. The URI is parsed when the app wires, so one that
-/// does not parse is reported with the wiring errors. The scheme decides whether the client speaks
+/// Where a client connects: the URI and its TLS. The URI is checked when the app wires, so one that
+/// fails is reported with the wiring errors. The scheme decides whether the client speaks
 /// TLS: an `https` URI does, trusting the roots [`tls`](Self::tls) names or else the platform's, as
 /// `ClientTls::system_roots()` does, and an `http` URI connects in plaintext, `tls` set on it
 /// failing `wire()`. `Debug` prints the URI as `ulo::secrets::setting_url` reports it, since a URI
@@ -111,12 +111,10 @@ impl std::fmt::Debug for GrpcEndpoint {
 }
 
 impl GrpcEndpoint {
-    /// The endpoint at `uri`, `http://host:port` or `https://host:port`, with no TLS setting of
-    /// its own. Nothing is parsed here.
-    ///
-    /// Write the scheme and the host. A URI missing either, `users.internal:443` or `/users`, or one
-    /// of another scheme, `ftp://..`, passes `wire()` and `connect()` when no `tls` is set, and every
-    /// call through the client then fails with UNKNOWN, `transport error`.
+    /// The endpoint at `uri`, with no TLS setting of its own: `http://host:port`,
+    /// `https://host:port`, or `unix:/path` for a Unix socket. Only `https` speaks TLS; another
+    /// scheme with a host is dialled in plaintext. Nothing is checked here; a URI with no scheme or
+    /// no host, `users.internal:443` or `/users`, fails `wire()`.
     pub fn new(uri: impl Into<String>) -> Self {
         GrpcEndpoint { uri: uri.into(), tls: None }
     }
@@ -273,6 +271,15 @@ impl<C: GrpcClient> ClientEndpoint<C> {
     fn parse(endpoint: &GrpcEndpoint) -> Result<Self, BoxError> {
         let shown = ulo::secrets::setting_url(&endpoint.uri);
         let parsed = Endpoint::from_shared(endpoint.uri.clone()).map_err(|error| BoxError::from(format!("`{shown}` is not a gRPC endpoint URI: {error}")))?;
+        // tonic takes a URI without a scheme or a host and fails every call on it. It dials any
+        // scheme that has a host. A `unix:` URI names a socket path and carries neither.
+        let dialable = match endpoint.uri.strip_prefix("unix:") {
+            Some(path) => !path.trim_start_matches("//").is_empty(),
+            None => parsed.uri().scheme().is_some() && parsed.uri().host().is_some_and(|host| !host.is_empty()),
+        };
+        if !dialable {
+            return Err(format!("`{shown}` is not a gRPC endpoint URI: write `http://host:port`, `https://host:port` or `unix:/path`").into());
+        }
         let https = parsed.uri().scheme_str() == Some("https");
         if !https && endpoint.tls.is_some() {
             return Err(format!("the gRPC endpoint `{shown}` sets `tls` on a URI that is not `https`; a client speaks TLS to an `https` URI").into());
@@ -500,6 +507,29 @@ mod tests {
         let sent = through(None, &[("traceparent", "x"), ("tracestate", "vendor=1")]).await.expect("the request is not refused");
         assert_eq!(sent.metadata().get("traceparent").and_then(|v| v.to_str().ok()), Some("x"));
         assert_eq!(sent.metadata().get("tracestate").and_then(|v| v.to_str().ok()), Some("vendor=1"));
+    }
+
+    #[test]
+    fn a_uri_with_no_scheme_or_no_host_is_refused() {
+        use tonic::transport::Channel;
+
+        use super::{ClientEndpoint, GrpcClient, GrpcEndpoint};
+
+        struct Probe;
+        impl GrpcClient for Probe {
+            fn from_channel(_: Channel) -> Self {
+                Probe
+            }
+        }
+
+        let parse = |uri: &str| ClientEndpoint::<Probe>::parse(&GrpcEndpoint::new(uri)).map(drop);
+        for uri in ["users.internal:443", "localhost:50051", "users", "/users", "//users:443", "http:/users", "http://:50051", "unix:", "unix://"] {
+            assert!(parse(uri).is_err(), "`{uri}` was taken");
+        }
+        for uri in ["http://users:50051", "https://users.internal", "http://[::1]:50051/svc", "grpc://users:50051", "unix:/tmp/users.sock", "unix:///tmp/users.sock"] {
+            let parsed = parse(uri);
+            assert!(parsed.is_ok(), "`{uri}` was refused: {:?}", parsed.err());
+        }
     }
 
     /// A credential in the URI's userinfo or query prints nowhere a wiring error or `Debug` reaches.

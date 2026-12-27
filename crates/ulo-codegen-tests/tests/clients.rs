@@ -207,6 +207,16 @@ async fn a_uri_that_does_not_parse_fails_wiring() {
 }
 
 #[tokio::test]
+async fn a_uri_with_no_scheme_fails_wiring() {
+    let wired = App::builder(ClientRoot { imports: vec![Import::Plain("users.internal:443".to_owned())] }).timer(ulo_runtime_tokio::Timer::current()).wire();
+    let error = match wired {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("an endpoint URI with no scheme wired"),
+    };
+    assert!(error.contains("`users.internal:443` is not a gRPC endpoint URI: write `http://host:port`"), "the wiring error does not say what to write: {error}");
+}
+
+#[tokio::test]
 async fn outgoing_forwards_the_execution_s_remaining_deadline() {
     let server = server("a").await;
     let app = client_app(Vec::new()).await;
