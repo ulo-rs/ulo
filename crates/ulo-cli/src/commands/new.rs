@@ -283,7 +283,8 @@ impl Transport {
                 import: "use ulo_rpc_tcp::Tcp;",
                 constructor: "Tcp::new",
                 key: "address",
-                value: "127.0.0.1:7000",
+                // 7000 is held by macOS AirPlay Receiver.
+                value: "127.0.0.1:4100",
             },
         }
     }
