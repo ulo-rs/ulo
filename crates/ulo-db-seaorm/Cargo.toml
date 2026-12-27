@@ -11,6 +11,9 @@ homepage.workspace = true
 keywords = ["ulo", "sea-orm", "database", "orm"]
 categories = ["database"]
 
+[package.metadata.docs.rs]
+features = ["postgres", "mysql", "sqlite"]
+
 [features]
 default = ["tls"]
 # SQLx's TLS, shared with `ulo-db-sqlx`: one SQLx in the build, rustls over ring.

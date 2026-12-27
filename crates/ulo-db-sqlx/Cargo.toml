@@ -11,6 +11,9 @@ homepage.workspace = true
 keywords = ["ulo", "sqlx", "postgres", "mysql", "sqlite"]
 categories = ["database"]
 
+[package.metadata.docs.rs]
+features = ["postgres", "mysql", "sqlite"]
+
 [features]
 default = ["tls"]
 # TLS through rustls over ring with the platform's roots: ring is the provider the workspace's

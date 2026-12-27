@@ -14,6 +14,9 @@ categories = ["development-tools::testing", "database"]
 # crates this crate does not depend on.
 exclude = ["support/"]
 
+[package.metadata.docs.rs]
+features = ["tokio"]
+
 [features]
 # `OnTokio`, the runtime half of every store, all of which are built on tokio.
 tokio = ["ulo-conformance-support/tokio"]

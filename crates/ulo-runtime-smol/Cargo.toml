@@ -7,6 +7,7 @@ description = "The smol runtime for Ulo: the core's Runtime on an async-executor
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["ulo", "smol", "runtime"]
 categories = ["asynchronous"]
 
 [dependencies]

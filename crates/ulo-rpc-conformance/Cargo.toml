@@ -11,6 +11,9 @@ readme = "README.md"
 keywords = ["ulo", "rpc", "conformance", "testing"]
 categories = ["development-tools::testing", "network-programming"]
 
+[package.metadata.docs.rs]
+features = ["smol", "tokio"]
+
 [features]
 # `OnTokio`, the runtime half of every link built on tokio.
 tokio = ["ulo-conformance-support/tokio"]

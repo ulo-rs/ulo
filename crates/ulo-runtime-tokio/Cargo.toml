@@ -7,6 +7,7 @@ description = "The tokio runtime for Ulo: the core's Runtime and Timer, OS shutd
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["ulo", "tokio", "runtime"]
 categories = ["asynchronous"]
 
 [dependencies]
