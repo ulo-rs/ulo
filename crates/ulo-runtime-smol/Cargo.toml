@@ -26,6 +26,10 @@ async-signal.workspace = true
 futures-core.workspace = true
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-http = { path = "../ulo-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
+ulo-listener-smol = { path = "../ulo-listener-smol" }
 ulo-runtime-conformance = { path = "../ulo-runtime-conformance" }
 # `tests/run.rs` writes the child's log to its stdout, where the parent reads it.
 tracing-subscriber = { workspace = true, features = ["fmt"] }

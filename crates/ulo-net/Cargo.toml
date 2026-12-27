@@ -29,6 +29,9 @@ libc = { workspace = true }
 command-fds = { workspace = true }
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-http = { path = "../ulo-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
 # The certificate `tests/tls.rs` serves, made when the tests run.
 ulo-test-certs = { path = "../ulo-test-certs" }
 # The runtime a panicking lookup runs on, in `host.rs`'s tests.

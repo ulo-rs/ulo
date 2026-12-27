@@ -25,6 +25,9 @@ mongodb = { workspace = true, features = ["compat-3-0-0", "rustls-tls", "dns-res
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+# What the README's examples name.
+tokio.workspace = true
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 serde_json.workspace = true
 testcontainers.workspace = true
 # `support/server.rs` issues the TLS recipe's certificates.

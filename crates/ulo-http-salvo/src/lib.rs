@@ -84,6 +84,11 @@
 
 #![warn(missing_docs)]
 
+// The README's examples, compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 mod handler;
 mod run;
 

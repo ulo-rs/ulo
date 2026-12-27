@@ -185,6 +185,11 @@
 
 #![warn(missing_docs)]
 
+// The README's examples, compiled as doctests.
+#[cfg(all(doctest, feature = "sqlite"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 mod classify;
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]

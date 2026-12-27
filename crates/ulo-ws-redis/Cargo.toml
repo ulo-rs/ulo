@@ -28,6 +28,8 @@ tracing.workspace = true
 integration = []
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-http-hyper = { path = "../ulo-http-hyper" }
 # An app with no tokio runtime, whose refusal the handle tests assert.
 ulo-runtime-smol = { path = "../ulo-runtime-smol" }
 async-executor.workspace = true

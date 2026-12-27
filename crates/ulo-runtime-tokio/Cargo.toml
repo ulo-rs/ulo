@@ -17,6 +17,9 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "signal
 tracing.workspace = true
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-http = { path = "../ulo-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
 ulo-runtime-conformance = { path = "../ulo-runtime-conformance" }
 futures-executor.workspace = true
 # `tests/run.rs` writes the child's log to its stdout, where the parent reads it.

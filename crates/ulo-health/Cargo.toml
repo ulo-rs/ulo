@@ -18,6 +18,10 @@ futures-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-health-http = { path = "../ulo-health-http" }
+ulo-http-hyper = { path = "../ulo-http-hyper" }
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 # `ScriptedTimer`: the clock whose refusal `tests/lag_refused.rs` reads.
 ulo-conformance-support = { path = "../ulo-conformance-support" }
 # The test drives an app on its clock alone, from a plain thread.

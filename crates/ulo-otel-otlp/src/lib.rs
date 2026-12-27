@@ -74,6 +74,11 @@
 
 #![warn(missing_docs)]
 
+// The README's examples, compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 #[cfg(not(any(feature = "ureq", feature = "reqwest-blocking")))]
 compile_error!("`ulo-otel-otlp` needs an HTTP client: enable the `ureq` feature (on by default) or `reqwest-blocking`");
 
