@@ -72,8 +72,8 @@ jobs:
       - run: python3 scripts/check_examples.py
       - run: python3 scripts/check_doctests.py
       - run: python3 scripts/check_readme_install.py
-      # Every published crate's package carries the root LICENSE, and its README holds what a reader
-      # of its crates.io page needs. The self-test runs first, inside the check.
+      # Every published crate's package carries both root license files, and its README holds what
+      # a reader of its crates.io page needs. The self-test runs first, inside the check.
       - run: python3 scripts/check_crate_pages.py
       # No crate's source names another crate's `__private` or `__derive` module outside generated
       # code, but for the entries `ci/private-paths.txt` gives a reason; a stale entry fails too. The

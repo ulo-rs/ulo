@@ -17,6 +17,8 @@ any of them may break the one before.
 
 ### Changed
 
+- The crates are licensed MIT or Apache-2.0, at your option. Versions already published stay MIT.
+  ([#571])
 - `ulo-cli`: `ulo generate module users` writes `src/users.rs`, where it wrote `src/users_module.rs`.
   ([#570])
 - Every published crate has a README on its crates.io page. ([#567])
@@ -194,3 +196,4 @@ The first pre-release of the rebuilt framework.
 [#567]: https://github.com/ulo-rs/ulo/pull/567
 [#569]: https://github.com/ulo-rs/ulo/pull/569
 [#570]: https://github.com/ulo-rs/ulo/pull/570
+[#571]: https://github.com/ulo-rs/ulo/pull/571
