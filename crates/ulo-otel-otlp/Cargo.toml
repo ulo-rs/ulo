@@ -11,6 +11,9 @@ homepage.workspace = true
 keywords = ["ulo", "opentelemetry", "otlp", "tracing"]
 categories = ["development-tools::debugging"]
 
+[package.metadata.docs.rs]
+features = ["reqwest-blocking"]
+
 [features]
 default = ["ureq"]
 # The crate's HTTP client over `ureq`, which holds no tokio. At least one of `ureq` and

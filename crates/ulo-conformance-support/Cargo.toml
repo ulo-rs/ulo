@@ -10,6 +10,9 @@ homepage.workspace = true
 keywords = ["ulo", "conformance", "testing"]
 categories = ["development-tools::testing"]
 
+[package.metadata.docs.rs]
+features = ["smol", "tokio"]
+
 [features]
 # `OnTokio`, the runtime half of every suite run on tokio.
 tokio = ["dep:ulo-runtime-tokio", "dep:tokio"]

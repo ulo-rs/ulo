@@ -16,6 +16,10 @@ any of them may break the one before.
 
 ### Fixed
 
+- Every published crate's package contains the MIT license text. ([#565])
+- The docs.rs pages of `ulo-db-sqlx`, `ulo-db-diesel`, `ulo-db-seaorm`, `ulo-config`,
+  `ulo-transport`, `ulo-otel-otlp`, `ulo-conformance-support`, `ulo-http-conformance`,
+  `ulo-rpc-conformance` and `ulo-db-conformance` list the items behind their features. ([#565])
 - `ulo-ws`: a `cancel` sent right behind its message cancels it. It was dropped. ([#561])
 - `ulo-grpc`: a client endpoint with no scheme or no host fails `wire()`. It started, and every call
   failed. ([#561])
@@ -166,3 +170,4 @@ The first pre-release of the rebuilt framework.
 [#559]: https://github.com/ulo-rs/ulo/pull/559
 [#561]: https://github.com/ulo-rs/ulo/pull/561
 [#564]: https://github.com/ulo-rs/ulo/pull/564
+[#565]: https://github.com/ulo-rs/ulo/pull/565

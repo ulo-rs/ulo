@@ -11,6 +11,9 @@ readme = "README.md"
 keywords = ["ulo", "http", "conformance", "testing"]
 categories = ["development-tools::testing", "network-programming"]
 
+[package.metadata.docs.rs]
+features = ["smol", "tokio"]
+
 [features]
 # `OnTokio`, the runtime half every tokio host names, and `Counted` over tokio's I/O traits, which
 # an embedding host wraps its listener's streams in.

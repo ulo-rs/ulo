@@ -9,6 +9,9 @@ repository.workspace = true
 homepage.workspace = true
 categories = ["asynchronous", "network-programming", "web-programming"]
 
+[package.metadata.docs.rs]
+features = ["validator"]
+
 [features]
 # A bridge from the `validator` crate's rules to `Validate`, for teams that already use it.
 validator = ["dep:validator"]

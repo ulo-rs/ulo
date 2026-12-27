@@ -10,6 +10,9 @@ homepage.workspace = true
 keywords = ["ulo", "config", "configuration", "toml", "dotenv"]
 categories = ["config"]
 
+[package.metadata.docs.rs]
+features = ["yaml"]
+
 [features]
 # YAML 1.2 files, read through `saphyr`'s `MarkedYaml` after a bound on alias expansion.
 yaml = ["dep:saphyr", "dep:saphyr-parser"]

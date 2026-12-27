@@ -12,6 +12,9 @@ homepage.workspace = true
 keywords = ["ulo", "diesel", "diesel-async", "database"]
 categories = ["database"]
 
+[package.metadata.docs.rs]
+features = ["postgres", "mysql", "sqlite"]
+
 [features]
 default = []
 postgres = ["diesel-async/postgres", "dep:tokio-postgres", "dep:futures-executor"]
