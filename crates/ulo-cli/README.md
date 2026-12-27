@@ -36,15 +36,16 @@ ulo new <name> [--transport <transport>] [--db <module>-<backend>]
 | --- | --- | --- |
 | `http` | HTTP/1.1 on hyper | `/health/live`, `/health/ready`, `/health/started` |
 | `ws` | WebSocket gateway on the HTTP server's port | the same HTTP probes |
-| `grpc` | gRPC from `proto/greeter.proto` | `grpc.health.v1` |
+| `grpc` | gRPC from `proto/greetings.proto` | `grpc.health.v1` |
 | `rpc-tcp`, `rpc-udp` | RPC over TCP or UDP | none |
 | `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka` | RPC over a broker | none |
 
 `rpc-kafka` builds librdkafka and needs a C toolchain. A broker transport connects to the broker
 named in `config/app.toml` when the project starts.
 
-`--db` adds a database layer: the store module imported in `src/app.rs`, a `[database]` section in
-`config/app.toml`, and `src/database.rs` holding a service that injects the client.
+`--db` adds a database: the store module imported in `src/infra.rs`, its client re-exported there,
+and a section in `config/app.toml`, `[database]` for SQL, `[mongodb]` or `[redis]`. Every feature can
+inject the client, and the command prints the field to declare.
 
 | `--db` | Client | Rust |
 | --- | --- | --- |
@@ -60,16 +61,22 @@ generated: each store module takes them through `.migrate(..)`.
 ### What a project holds
 
 ```text
-config/app.toml     the address to serve on, and the database URL with --db
-src/main.rs         loads the configuration, wires the application, serves until SIGINT or SIGTERM
-src/app.rs          AppConfig and the root module
-src/greeter.rs      the service the handlers share
-src/controller.rs   the transport's handlers (src/gateway.rs for ws)
-src/database.rs     with --db
+config/app.toml           the address or broker the server uses, and the database URL with --db
+src/main.rs               loads the configuration, wires the application, serves until SIGINT or SIGTERM
+src/app.rs                the root module: Infra, health probes, one import per feature
+src/infra.rs              AppConfig, and the global module every feature injects from
+src/greetings.rs          one feature, as a module
+src/greetings/service.rs  its logic
+src/greetings/http.rs     its handlers: ws.rs, grpc.rs or rpc.rs for the other transports
+build.rs, proto/          with grpc; every .proto under proto/ is compiled
 ```
 
-Every file with logic carries a test, and `src/app.rs` wires the whole application in one.
-Environment variables named `APP_<SECTION>__<KEY>` override `config/app.toml`.
+A feature sees its own providers and what `Infra` re-exports. The service and the handlers carry
+tests, and `src/app.rs` wires the whole application, with the values in `config/app.toml`, in one.
+
+`config/app.toml` has one section per server or store: `[http]`, `[grpc]`, `[rpc.nats]`,
+`[database]`. Environment variables override it, named `APP_` and then the section and key joined by
+`__`: `APP_HTTP__ADDRESS`, `APP_RPC__NATS__URL`, `APP_DATABASE__URL`.
 
 Created below a Cargo workspace, the project is added to the nearest workspace root's `members` as
 `cargo new` does (a line says so), unless they already match it or its `exclude` covers it; a root

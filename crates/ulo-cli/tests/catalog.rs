@@ -54,6 +54,49 @@ struct Capability {
     excludes: Vec<String>,
     #[serde(default)]
     features: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    third_party: Vec<String>,
+    server: Option<String>,
+    config: Option<Setting>,
+    #[serde(default)]
+    root: Vec<String>,
+    #[serde(default)]
+    infra: Vec<String>,
+    client: Option<Client>,
+    sample: Option<Sample>,
+    #[serde(default)]
+    files: Vec<Extra>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Setting {
+    path: String,
+    key: String,
+    value: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Client {
+    field: String,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sample {
+    file: String,
+    #[serde(rename = "type")]
+    ty: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extra {
+    path: String,
+    template: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -304,6 +347,98 @@ fn names(catalog: &Catalog) -> Vec<String> {
         .collect()
 }
 
+/// The text of a template under `src/templates/new/`.
+fn template(path: &str) -> Option<String> {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/templates/new").join(path)).ok()
+}
+
+/// What `ulo new` writes for a capability holds together: a server reads the setting beside it, the
+/// templates exist and declare what is named, and each Rust path names a crate the project depends
+/// on.
+fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let find = |id: &str| catalog.capabilities.iter().find(|capability| capability.id == id);
+    let mut problems = Vec::new();
+    let mut sections: BTreeMap<&str, &Capability> = BTreeMap::new();
+    for capability in &catalog.capabilities {
+        let owner = format!("`{}`", capability.id);
+        let mut closure = vec![capability];
+        let mut at = 0;
+        while at < closure.len() {
+            let more: Vec<&Capability> = closure[at].needs.iter().filter_map(|id| find(id)).collect();
+            closure.extend(more);
+            at += 1;
+        }
+
+        let mut depended: BTreeSet<String> = catalog.every_project.iter().cloned().collect();
+        depended.extend(closure.iter().flat_map(|c| c.crates.iter().chain(&c.also).cloned()));
+        for line in closure.iter().flat_map(|c| &c.third_party) {
+            match toml::from_str::<BTreeMap<String, toml::Value>>(line) {
+                Ok(table) if table.len() == 1 && !table.keys().any(|name| name.starts_with("ulo")) => {
+                    depended.extend(table.into_keys());
+                }
+                _ => problems.push(format!("{owner} has the third-party line `{line}`")),
+            }
+        }
+        let paths = capability.server.iter().chain(&capability.root).chain(&capability.infra);
+        for text in paths.chain(capability.client.iter().map(|client| &client.ty)) {
+            for (end, _) in text.match_indices("::") {
+                let head = &text[..end];
+                let start = head.rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_').map_or(0, |at| at + 1);
+                let segment = &head[start..];
+                // A crate's path starts with a lower-case segment that follows no `::`.
+                if head[..start].ends_with("::") || !segment.starts_with(|c: char| c.is_ascii_lowercase()) {
+                    continue;
+                }
+                let name = segment.replace('_', "-");
+                if !depended.contains(&name) && !depended.contains(segment) {
+                    problems.push(format!("{owner} writes a path into `{segment}`, which it does not depend on"));
+                }
+            }
+        }
+
+        if let Some(server) = &capability.server {
+            match &capability.config {
+                Some(setting) if server.contains(&format!("settings.{}.{}", setting.path, setting.key)) => {}
+                _ => problems.push(format!("{owner} has a server that does not read its setting")),
+            }
+        }
+        if let Some(setting) = &capability.config {
+            let read = capability.infra.iter().any(|line| line.contains(&format!("\"{}\"", setting.path)));
+            if capability.server.is_none() && !read {
+                problems.push(format!("{owner} writes `[{}]`, which nothing reads", setting.path));
+            }
+            if setting.value.is_empty() {
+                problems.push(format!("{owner} starts `{}.{}` empty", setting.path, setting.key));
+            }
+            if let Some(other) = sections.insert(&setting.path, capability)
+                && !other.excludes.iter().any(|tag| capability.excludes.contains(tag))
+            {
+                problems.push(format!("{owner} and `{}` both write `[{}]`", other.id, setting.path));
+            }
+        }
+        if let Some(client) = &capability.client
+            && (client.field.is_empty() || capability.infra.is_empty() || capability.config.is_none())
+        {
+            problems.push(format!("{owner} has a client with no field, import or setting"));
+        }
+        if let Some(sample) = &capability.sample {
+            let file = format!("greetings/{}", sample.file);
+            if !template(&file).is_some_and(|text| text.contains(&format!("pub struct {} {{", sample.ty))) {
+                problems.push(format!("{owner} names `{}` in `{file}`, which does not declare it", sample.ty));
+            }
+            if !closure.iter().any(|c| c.server.is_some()) {
+                problems.push(format!("{owner} has a sample and no server"));
+            }
+        }
+        for extra in &capability.files {
+            if extra.path.is_empty() || template(&extra.template).is_none() {
+                problems.push(format!("{owner} writes `{}` from `{}`, which is not there", extra.path, extra.template));
+            }
+        }
+    }
+    problems
+}
+
 /// The table's rows, in the order their `want` first appears. Crates every alternative adds are
 /// listed, the rest are offered as one of, and a row whose capability needs another names it.
 fn table(catalog: &Catalog) -> String {
@@ -419,6 +554,7 @@ fn the_catalog_matches_the_workspace() {
         references(&catalog, &workspace, |path| root().join(path).exists()),
         names(&catalog),
         tags(&catalog),
+        scaffolding(&catalog, template),
     ]
     .concat();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
@@ -546,6 +682,25 @@ fn each_fault_is_reported() {
 
     let beside = broken(&|catalog| catalog.by_hand[0].needs.push("nothing".to_owned()));
     found(references(&beside, &workspace, |_| true), "needs `nothing`");
+
+    let capability = |id: &str, edit: &dyn Fn(&mut Capability)| {
+        broken(&|catalog| edit(catalog.capabilities.iter_mut().find(|capability| capability.id == id).expect(id)))
+    };
+    let scaffold = |catalog: &Catalog, part: &str| found(scaffolding(catalog, template), part);
+    scaffold(
+        &capability("http", &|c| c.config.as_mut().expect("config").key = "port".to_owned()),
+        "does not read its setting",
+    );
+    scaffold(&capability("http", &|c| c.sample.as_mut().expect("sample").ty = "Nothing".to_owned()), "does not declare it");
+    scaffold(&capability("http", &|c| c.server = None), "which nothing reads");
+    scaffold(&capability("ws", &|c| c.needs.clear()), "has a sample and no server");
+    scaffold(&capability("grpc", &|c| c.files[0].template = "grpc/nothing.rs".to_owned()), "which is not there");
+    scaffold(&capability("grpc", &|c| c.also.clear()), "a path into `ulo_health`");
+    scaffold(&capability("mongodb", &|c| c.third_party.clear()), "a path into `mongodb`");
+    scaffold(&capability("mongodb", &|c| c.third_party.push("ulo-http = \"1\"".to_owned())), "third-party line");
+    scaffold(&capability("mongodb", &|c| c.infra.clear()), "a client with no field");
+    scaffold(&capability("mongodb", &|c| c.config.as_mut().expect("config").value.clear()), "empty");
+    scaffold(&capability("mongodb", &|c| c.config.as_mut().expect("config").path = "database".to_owned()), "both write");
 
     assert!(rendered("no markers", &table(&good)).is_none());
 }

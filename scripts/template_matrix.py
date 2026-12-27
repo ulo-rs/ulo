@@ -10,9 +10,8 @@
 
 The matrix is every transport with no database (`http`, `ws`, `grpc`, `rpc-tcp`, `rpc-udp`,
 `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka`) and every database on `http`
-(`http+sqlx-postgres` and the ten after it), plus `generate` and `grpc-client`. The database layer touches `app.rs`,
-`database.rs`, the manifest and `config/app.toml` only, so the full cross of 120 adds nothing the
-eleven do not. The names are the `ValueEnum`s of `crates/ulo-cli/src/commands/new.rs`, and `--list`
+(`http+sqlx-postgres` and the ten after it), plus `generate` and `grpc-client`. A database touches `src/infra.rs`,
+the manifest and `config/app.toml` only, so the full cross of 120 adds nothing the eleven do not. The names are the `ValueEnum`s of `crates/ulo-cli/src/commands/new.rs`, and `--list`
 is checked against the CLI's own `--help` before anything runs.
 
 For each project, in a fresh temporary directory:
@@ -30,7 +29,8 @@ For each project, in a fresh temporary directory:
     definition, the one `unsafe_allowed.py miri` counts with. No `--quiet`: it prints dots in place
     of the lines being counted.
  5. `cargo clippy --all-targets --locked -- -D warnings`.
- 6. The built binary is started, since `cargo test` builds the application inside its own runtime and
+ 6. `cargo fmt --check`: a user's first `cargo fmt` changes nothing `ulo new` wrote.
+ 7. The built binary is started, since `cargo test` builds the application inside its own runtime and
     never runs `main`. A project that needs no server must write a `listening` line, its `host:port`
     overridden to port 0. A broker transport or a server database, with nothing to reach, must end
     on the error that says so: the server's `failed to bind` or the store's `readiness check of`,
@@ -38,6 +38,11 @@ For each project, in a fresh temporary directory:
     server on this machine must listen instead, or, a broker's writing no address, keep running.
     `generate` is not started: it registers controllers for transports its project does not serve,
     which the app refuses. Nor is `grpc-client`, whose `main` is `grpc`'s.
+ 8. With a database, a provider holding the client `ulo new` says to inject is added to the
+    `greetings` feature and `cargo test` run again: the feature sees it through `Infra`'s re-export
+    or the wiring test fails.
+
+Steps 6 and 8 are not run on `generate` and `grpc-client`, whose files are edited first.
 
 `generate` writes an http project, runs each of the five kinds of `ulo generate` (controller on both
 transports), declares each file with the `mod ..;` line the CLI prints in `src/main.rs`, registers
@@ -216,16 +221,22 @@ def start_finding(name, output, exited):
 
 
 def free_ports(config, env):
-    """`env` with each loopback `host:port` in the project's `[server]` table moved to port 0, so a
+    """`env` with each loopback `host:port` of the project's configuration moved to port 0, so a
     port already taken on this machine is not a finding."""
     env = dict(env)
-    for key in re.findall(r'^(\w+) = "127\.0\.0\.1:\d+"$', config, re.MULTILINE):
-        env[f"APP_SERVER__{key.upper()}"] = "127.0.0.1:0"
+    section = []
+    for line in config.splitlines():
+        header = re.match(r"^\[([\w.]+)\]$", line)
+        key = re.match(r'^(\w+) = "127\.0\.0\.1:\d+"$', line)
+        if header:
+            section = header.group(1).split(".")
+        elif key and section:
+            env["APP_" + "__".join([*section, key.group(1)]).upper()] = "127.0.0.1:0"
     return env
 
 
 def start_project(name, directory, env, log):
-    """Step 6 in `directory`; raises `Failure` on a start that does not hold."""
+    """Step 7 in `directory`; raises `Failure` on a start that does not hold."""
     server = needs_server(name)
     must(["cargo", "build", "--locked"], directory, env, log)
     if not server:
@@ -264,11 +275,56 @@ def check_project(directory, env, log, clippy_args):
 
 
 def new_project(ulo, name, base, env, log, patch):
-    must([str(ulo), "new", project_name(name), *arguments(name)], base, env, log)
+    """The project's directory and what `ulo new` printed."""
+    printed = must([str(ulo), "new", project_name(name), *arguments(name)], base, env, log)
     directory = base / project_name(name)
     with open(directory / "Cargo.toml", "a") as manifest:
         manifest.write(patch)
-    return directory
+    return directory, printed
+
+
+# `ulo new`'s line naming the client a service injects.
+INJECT = re.compile(r"Inject the database client in a service as `(\w+): Dep<([\w:]+)>`")
+
+
+def printed_client(out):
+    """`(field, type)` from what `ulo new --db` printed."""
+    found = INJECT.search(out)
+    if not found:
+        raise Failure("`ulo new` named no database client to inject")
+    return found.group(1), found.group(2)
+
+
+def client_holder(field, ty):
+    """A provider whose only field is the database client."""
+    return (
+        "use ulo::{Dep, injectable};\n\n"
+        "#[injectable]\npub struct HoldsClient {\n"
+        f"    #[allow(dead_code)]\n    {field}: Dep<{ty}>,\n}}\n"
+    )
+
+
+def add_to_feature(greetings_rs):
+    """`src/greetings.rs` with `HoldsClient` declared and provided."""
+    for old, new in [
+        ("mod service;", "mod holds_client;\nmod service;"),
+        ("providers = [GreetingsService]", "providers = [GreetingsService, holds_client::HoldsClient]"),
+    ]:
+        if greetings_rs.count(old) != 1:
+            raise Failure(f"src/greetings.rs has no single `{old}` to add beside")
+        greetings_rs = greetings_rs.replace(old, new)
+    return greetings_rs
+
+
+def inject_client(directory, printed, env, log):
+    """Step 8 in `directory`."""
+    (directory / "src" / "greetings" / "holds_client.rs").write_text(client_holder(*printed_client(printed)))
+    greetings = directory / "src" / "greetings.rs"
+    greetings.write_text(add_to_feature(greetings.read_text()))
+    out = must(["cargo", "test", "--locked"], directory, env, log)
+    finding = check_test_output(out)
+    if finding:
+        raise Failure(finding)
 
 
 # `ulo generate`'s output, in the sections `generate.rs` prints.
@@ -340,14 +396,14 @@ def generate_clients(build_rs):
 
 
 def run_grpc_client(ulo, base, env, log, patch):
-    directory = new_project(ulo, "grpc", base, env, log, patch)
+    directory, _ = new_project(ulo, "grpc", base, env, log, patch)
     build_rs = directory / "build.rs"
     build_rs.write_text(generate_clients(build_rs.read_text()))
     return directory
 
 
 def run_generate(ulo, base, env, log, patch):
-    directory = new_project(ulo, "http", base, env, log, patch)
+    directory, _ = new_project(ulo, "http", base, env, log, patch)
     dead_code = False
     for kind, name, extra in GENERATED:
         out = must([str(ulo), "generate", kind, name, *extra], directory, env, log)
@@ -384,13 +440,17 @@ def one(name, ulo, base, env, patch, logdir, verbose):
                 directory = run_grpc_client(ulo, base, env, log, patch)
                 clippy = ["-D", "warnings"]
             else:
-                directory = new_project(ulo, name, base, env, log, patch)
+                directory, printed = new_project(ulo, name, base, env, log, patch)
                 clippy = ["-D", "warnings"]
             ran = check_project(directory, env, log, clippy)
             detail = f"{ran} tests ran"
             if name not in (GENERATE, GRPC_CLIENT):
+                must(["cargo", "fmt", "--check"], directory, env, log)
                 start_project(name, directory, env, log)
-                detail += ", started"
+                detail += ", formatted, started"
+                if "+" in name:
+                    inject_client(directory, printed, env, log)
+                    detail += ", client injected"
             ok = True
         except Failure as failure:
             detail, ok = str(failure), False
@@ -426,7 +486,7 @@ def self_test():
         if got != want:
             failures.append(f"{label}: got {got!r}, wanted {want!r}")
 
-    valid = "running 2 tests\ntest greeter::tests::greets ... ok\ntest app::tests::wires ... ok\n\ntest result: ok. 2 passed"
+    valid = "running 2 tests\ntest greetings::service::tests::greets_by_name ... ok\ntest app::tests::wires ... ok\n\ntest result: ok. 2 passed"
     expect("a run with ok lines", check_test_output(valid), None)
     expect("a should_panic test", check_test_output("test a::b - should panic ... ok\n"), None)
     for label, output in [
@@ -458,14 +518,29 @@ def self_test():
     expect("add_dependencies", add_dependencies(manifest, ['ulo-rpc = "=1"']),
            '[package]\nname = "p"\n\n[dependencies]\nserde = "1"\nulo-rpc = "=1"\n\n[build-dependencies]\nb = "1"\n')
     expect("project_name", project_name("http+sqlx-sqlite"), "tm-http-sqlx-sqlite")
-    build_rs = 'fn main() {\n    ulo_build::configure().build_client(false).compile(&["p.proto"], &["."]).unwrap();\n}\n'
+    build_rs = "fn main() {\n    ulo_build::configure().build_client(false).compile(&protos, &includes).unwrap();\n}\n"
     expect("generate_clients", generate_clients(build_rs),
-           'fn main() {\n    ulo_build::configure().compile(&["p.proto"], &["."]).unwrap();\n}\n')
+           "fn main() {\n    ulo_build::configure().compile(&protos, &includes).unwrap();\n}\n")
     try:
         generate_clients(build_rs.replace(NO_CLIENT, ""))
         failures.append("generate_clients: a build.rs with no `.build_client(false)` was accepted")
     except Failure:
         pass
+    line = "Inject the database client in a service as `pool: Dep<ulo_db_sqlx::sqlx::PgPool>`."
+    expect("printed_client", printed_client(line), ("pool", "ulo_db_sqlx::sqlx::PgPool"))
+    expect("client_holder", "    pool: Dep<a::B>,\n" in client_holder("pool", "a::B"), True)
+    feature = "mod service;\n\n#[module(\n    providers = [GreetingsService],\n)]\n"
+    expect("add_to_feature", add_to_feature(feature),
+           "mod holds_client;\nmod service;\n\n#[module(\n    providers = [GreetingsService, holds_client::HoldsClient],\n)]\n")
+    for label, check, text in [
+        ("a `new` that names no client", printed_client, "Created project 'x'."),
+        ("a feature with no service", add_to_feature, "mod http;\n"),
+    ]:
+        try:
+            check(text)
+            failures.append(f"{label} was accepted")
+        except Failure:
+            pass
     expect("matrix size", len(matrix()), 10 + 11 + 2)
     listening = 'INFO ulo_runtime_tokio: listening ulo.transport="Rpc" address=127.0.0.1:1'
     refused = "Error: error: configuration failed with 1 error\n  the TCP link has no tokio runtime"
@@ -493,14 +568,18 @@ def self_test():
         expect(f"{label} is refused", start_finding(name, output, exited) is not None, True)
     expect("needs_server", [needs_server(n) for n in ["rpc-tcp", "rpc-nats", "http+sqlx-sqlite", "http+redis"]],
            [False, True, False, True])
-    expect("free_ports", free_ports('[server]\naddress = "127.0.0.1:7000"\nurl = "nats://127.0.0.1:4222"\n', {}),
-           {"APP_SERVER__ADDRESS": "127.0.0.1:0"})
+    sections = (
+        '[http]\naddress = "127.0.0.1:3000"\n[rpc.tcp]\naddress = "127.0.0.1:4100"\n'
+        '[rpc.nats]\nurl = "nats://127.0.0.1:4222"\n'
+    )
+    expect("free_ports", free_ports(sections, {}),
+           {"APP_HTTP__ADDRESS": "127.0.0.1:0", "APP_RPC__TCP__ADDRESS": "127.0.0.1:0"})
 
     if failures:
         for failure in failures:
             print("self-test:", failure)
         return 1
-    print("self-test: 13 violating outputs refused, 7 valid outputs accepted, the generate and client edits exact")
+    print("self-test: 15 violating inputs refused, 7 valid outputs accepted, the project edits exact")
     return 0
 
 

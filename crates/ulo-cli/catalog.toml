@@ -6,6 +6,15 @@
 # `[[capability]]`  one thing an application can ask for. Capabilities sharing a `want` share a row
 #                   of the README table. `also` comes with it in a new project and is not required.
 #                   `excludes` names a tag at most one capability of a project may carry.
+#
+#                   The rest is what `ulo new` writes, and a capability it does not write leaves it
+#                   out. `server` is the expression `main` passes to `run`, reading the setting that
+#                   `config` puts in `config/app.toml`; a `config` with no `server` is read by a
+#                   module. `root` and `infra` are lines of `register` in `AppModule` and in `Infra`,
+#                   written with full paths. `client` is the type `Infra` re-exports and a service
+#                   injects. `sample` is the feature's handler file and the controller in it, from
+#                   `src/templates/new/greetings/`; `files` are written at the paths they name,
+#                   each from `src/templates/new/`. `third_party` is manifest lines for crates that are not ulo's.
 # `[[by_hand]]`     a row of the table that no capability covers, with the file showing it. `needs`
 #                   names capabilities it sits beside, `note` anything the crate names leave out.
 
@@ -17,12 +26,23 @@ id = "http"
 want = "Serve HTTP"
 crates = ["ulo-http", "ulo-http-hyper"]
 also = ["ulo-health", "ulo-health-http"]
+server = "ulo_http_hyper::Server::new(settings.http.address)"
+config = { path = "http", key = "address", value = "127.0.0.1:3000" }
+root = [
+    'm.import(ulo_health::HealthModule::new());',
+    'm.import(ulo_health_http::HealthHttp::new());',
+]
+sample = { file = "http.rs", type = "GreetingsHttp" }
 
 [[capability]]
 id = "ws"
 want = "Serve WebSocket gateways on the HTTP server's port"
 crates = ["ulo-ws"]
 needs = ["http"]
+infra = [
+    'm.import(ulo_ws::WsModule::for_root());',
+]
+sample = { file = "ws.rs", type = "GreetingsWs" }
 
 [[capability]]
 id = "grpc"
@@ -30,6 +50,18 @@ want = "Serve or call gRPC"
 crates = ["ulo-grpc"]
 build = ["ulo-build"]
 also = ["ulo-health", "ulo-health-grpc"]
+server = "ulo_grpc::Server::new(settings.grpc.address)"
+config = { path = "grpc", key = "address", value = "127.0.0.1:50051" }
+root = [
+    'm.import(ulo_health::HealthModule::new());',
+    'm.import(ulo_grpc::GrpcHealth::module());',
+    'm.import(ulo_health_grpc::HealthGrpc::new());',
+]
+sample = { file = "grpc.rs", type = "GreetingsGrpc" }
+files = [
+    { path = "build.rs", template = "grpc/build.rs" },
+    { path = "proto/greetings.proto", template = "grpc/greetings.proto" },
+]
 
 [[capability]]
 id = "graphql"
@@ -43,6 +75,10 @@ aliases = ["tcp"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-tcp"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new(settings.rpc.tcp.address))"
+# 7000 is held by macOS AirPlay Receiver.
+config = { path = "rpc.tcp", key = "address", value = "127.0.0.1:4100" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-udp"
@@ -50,6 +86,9 @@ aliases = ["udp"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-udp"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_udp::Udp::new(settings.rpc.udp.address))"
+config = { path = "rpc.udp", key = "address", value = "127.0.0.1:7001" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-nats"
@@ -57,12 +96,18 @@ aliases = ["nats"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-nats"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_nats::Nats::url(settings.rpc.nats.url))"
+config = { path = "rpc.nats", key = "url", value = "nats://127.0.0.1:4222" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-redis"
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-redis"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_redis::Redis::url(settings.rpc.redis.url))"
+config = { path = "rpc.redis", key = "url", value = "redis://127.0.0.1:6379" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-mqtt"
@@ -70,6 +115,9 @@ aliases = ["mqtt"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-mqtt"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_mqtt::Mqtt::url(settings.rpc.mqtt.url))"
+config = { path = "rpc.mqtt", key = "url", value = "mqtt://127.0.0.1:1883" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-rabbitmq"
@@ -77,6 +125,9 @@ aliases = ["rabbitmq"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_rabbitmq::RabbitMq::url(settings.rpc.rabbitmq.url))"
+config = { path = "rpc.rabbitmq", key = "url", value = "amqp://guest:guest@127.0.0.1:5672/%2f" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-kafka"
@@ -84,6 +135,9 @@ aliases = ["kafka"]
 want = "Answer or send RPC calls and events"
 crates = ["ulo-rpc", "ulo-rpc-kafka"]
 excludes = ["served-link"]
+server = "ulo_rpc::Server::new(ulo_rpc_kafka::Kafka::brokers(settings.rpc.kafka.brokers))"
+config = { path = "rpc.kafka", key = "brokers", value = "127.0.0.1:9092" }
+sample = { file = "rpc.rs", type = "GreetingsRpc" }
 
 [[capability]]
 id = "rpc-tcp-client"
@@ -140,6 +194,14 @@ want = "Use a SQL database"
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["postgres"] }
+config = { path = "database", key = "url", value = "postgres://postgres:postgres@localhost:5432/app" }
+infra = [
+    '''
+m.import(
+    ulo_db_sqlx::SqlxModule::<ulo_db_sqlx::Postgres>::from_config(&self.config, "database"),
+);''',
+]
+client = { field = "pool", type = "ulo_db_sqlx::sqlx::PgPool" }
 
 [[capability]]
 id = "sqlx-mysql"
@@ -148,6 +210,15 @@ want = "Use a SQL database"
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["mysql"] }
+config = { path = "database", key = "url", value = "mysql://root:root@localhost:3306/app" }
+infra = [
+    '''
+m.import(ulo_db_sqlx::SqlxModule::<ulo_db_sqlx::MySql>::from_config(
+    &self.config,
+    "database",
+));''',
+]
+client = { field = "pool", type = "ulo_db_sqlx::sqlx::MySqlPool" }
 
 [[capability]]
 id = "sqlx-sqlite"
@@ -156,6 +227,15 @@ want = "Use a SQL database"
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["sqlite"] }
+config = { path = "database", key = "url", value = "sqlite://app.db?mode=rwc" }
+infra = [
+    '''
+m.import(ulo_db_sqlx::SqlxModule::<ulo_db_sqlx::Sqlite>::from_config(
+    &self.config,
+    "database",
+));''',
+]
+client = { field = "pool", type = "ulo_db_sqlx::sqlx::SqlitePool" }
 
 [[capability]]
 id = "seaorm-postgres"
@@ -163,6 +243,16 @@ want = "Use a SQL database"
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["postgres"] }
+third_party = ['sea-orm = { version = "2.0", default-features = false }']
+config = { path = "database", key = "url", value = "postgres://postgres:postgres@localhost:5432/app" }
+infra = [
+    '''
+m.import(ulo_db_seaorm::SeaOrmModule::from_config(
+    &self.config,
+    "database",
+));''',
+]
+client = { field = "connection", type = "sea_orm::DatabaseConnection" }
 
 [[capability]]
 id = "seaorm-mysql"
@@ -170,6 +260,16 @@ want = "Use a SQL database"
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["mysql"] }
+third_party = ['sea-orm = { version = "2.0", default-features = false }']
+config = { path = "database", key = "url", value = "mysql://root:root@localhost:3306/app" }
+infra = [
+    '''
+m.import(ulo_db_seaorm::SeaOrmModule::from_config(
+    &self.config,
+    "database",
+));''',
+]
+client = { field = "connection", type = "sea_orm::DatabaseConnection" }
 
 [[capability]]
 id = "seaorm-sqlite"
@@ -177,6 +277,16 @@ want = "Use a SQL database"
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["sqlite"] }
+third_party = ['sea-orm = { version = "2.0", default-features = false }']
+config = { path = "database", key = "url", value = "sqlite://app.db?mode=rwc" }
+infra = [
+    '''
+m.import(ulo_db_seaorm::SeaOrmModule::from_config(
+    &self.config,
+    "database",
+));''',
+]
+client = { field = "connection", type = "sea_orm::DatabaseConnection" }
 
 [[capability]]
 id = "diesel-postgres"
@@ -184,6 +294,18 @@ want = "Use a SQL database"
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["postgres"] }
+# ulo-db-diesel does not negotiate TLS and refuses a url with no `sslmode`.
+config = { path = "database", key = "url", value = "postgres://postgres:postgres@localhost:5432/app?sslmode=disable" }
+infra = [
+    '''
+m.import(
+    ulo_db_diesel::DieselModule::<ulo_db_diesel::Postgres>::from_config(
+        &self.config,
+        "database",
+    ),
+);''',
+]
+client = { field = "pool", type = "ulo_db_diesel::PgPool" }
 
 [[capability]]
 id = "diesel-mysql"
@@ -191,6 +313,17 @@ want = "Use a SQL database"
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["mysql"] }
+config = { path = "database", key = "url", value = "mysql://root:root@localhost:3306/app" }
+infra = [
+    '''
+m.import(
+    ulo_db_diesel::DieselModule::<ulo_db_diesel::MySql>::from_config(
+        &self.config,
+        "database",
+    ),
+);''',
+]
+client = { field = "pool", type = "ulo_db_diesel::MySqlPool" }
 
 [[capability]]
 id = "diesel-sqlite"
@@ -198,16 +331,47 @@ want = "Use a SQL database"
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["sqlite"] }
+config = { path = "database", key = "url", value = "app.db" }
+infra = [
+    '''
+m.import(
+    ulo_db_diesel::DieselModule::<ulo_db_diesel::Sqlite>::from_config(
+        &self.config,
+        "database",
+    ),
+);''',
+]
+client = { field = "pool", type = "ulo_db_diesel::SqlitePool" }
 
 [[capability]]
 id = "mongodb"
 want = "Use MongoDB"
 crates = ["ulo-db-mongodb"]
+third_party = ['mongodb = "3.9"']
+config = { path = "mongodb", key = "uri", value = "mongodb://localhost:27017" }
+infra = [
+    '''
+m.import(ulo_db_mongodb::MongoModule::from_config(
+    &self.config,
+    "mongodb",
+));''',
+]
+client = { field = "client", type = "mongodb::Client" }
 
 [[capability]]
 id = "redis-store"
 want = "Keep data in Redis"
 crates = ["ulo-db-redis"]
+third_party = ['redis = { version = "1", features = ["aio", "connection-manager", "tokio-comp"] }']
+config = { path = "redis", key = "url", value = "redis://localhost:6379" }
+infra = [
+    '''
+m.import(ulo_db_redis::RedisModule::from_config(
+    &self.config,
+    "redis",
+));''',
+]
+client = { field = "connection", type = "redis::aio::ConnectionManager" }
 
 [[by_hand]]
 want = "Answer RPC calls over TCP on smol"

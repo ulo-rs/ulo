@@ -40,15 +40,12 @@ ignore-files = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["full"] }
+toml = { workspace = true, features = ["parse", "serde"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 watchexec = { workspace = true, optional = true }
 watchexec-events = { workspace = true, optional = true }
 watchexec-filterer-globset = { workspace = true, optional = true }
 watchexec-signals = { workspace = true, optional = true }
-
-# `tests/catalog.rs` reads `catalog.toml`.
-[dev-dependencies]
-toml = { workspace = true, features = ["parse", "serde"] }
 
 [lints]
 workspace = true
