@@ -39,6 +39,8 @@ serde = { workspace = true, features = ["derive"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 serde_json.workspace = true
 # Constructs the certificate errors SQLx hands back, to check they reach `ulo-db-sqlx`'s table.
 rustls.workspace = true

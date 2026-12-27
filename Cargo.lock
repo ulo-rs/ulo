@@ -9118,10 +9118,12 @@ dependencies = [
  "serde",
  "serde_json",
  "testcontainers",
+ "tokio",
  "ulo",
  "ulo-config",
  "ulo-db",
  "ulo-db-conformance",
+ "ulo-runtime-tokio",
  "ulo-test-certs",
 ]
 
@@ -9133,11 +9135,13 @@ dependencies = [
  "serde",
  "serde_json",
  "testcontainers",
+ "tokio",
  "tracing",
  "ulo",
  "ulo-config",
  "ulo-db",
  "ulo-db-conformance",
+ "ulo-runtime-tokio",
  "ulo-test-certs",
 ]
 
@@ -9158,6 +9162,7 @@ dependencies = [
  "ulo-db",
  "ulo-db-conformance",
  "ulo-db-sqlx",
+ "ulo-runtime-tokio",
  "ulo-test-certs",
 ]
 
@@ -9210,6 +9215,8 @@ dependencies = [
  "tracing",
  "ulo",
  "ulo-graphql",
+ "ulo-graphql-http",
+ "ulo-http-hyper",
  "ulo-runtime-tokio",
 ]
 
@@ -9349,6 +9356,9 @@ dependencies = [
  "tracing",
  "ulo",
  "ulo-conformance-support",
+ "ulo-health-http",
+ "ulo-http-hyper",
+ "ulo-runtime-tokio",
 ]
 
 [[package]]
@@ -9378,6 +9388,7 @@ dependencies = [
  "ulo",
  "ulo-health",
  "ulo-http",
+ "ulo-http-hyper",
  "ulo-net",
  "ulo-runtime-tokio",
 ]
@@ -9680,6 +9691,8 @@ dependencies = [
  "tokio",
  "tracing",
  "ulo",
+ "ulo-http",
+ "ulo-http-hyper",
  "ulo-runtime-tokio",
  "ulo-test-certs",
 ]
@@ -9706,7 +9719,9 @@ dependencies = [
  "ulo-config",
  "ulo-grpc",
  "ulo-http",
+ "ulo-http-hyper",
  "ulo-net",
+ "ulo-otel-otlp",
  "ulo-rpc",
  "ulo-runtime-tokio",
  "ulo-transport",
@@ -10036,6 +10051,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulo",
+ "ulo-http",
+ "ulo-http-hyper",
+ "ulo-listener-smol",
  "ulo-runtime-conformance",
 ]
 
@@ -10048,6 +10066,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulo",
+ "ulo-http",
+ "ulo-http-hyper",
  "ulo-runtime-conformance",
 ]
 
@@ -10237,6 +10257,7 @@ dependencies = [
  "tracing",
  "ulo",
  "ulo-conformance-support",
+ "ulo-http-hyper",
  "ulo-rpc-conformance",
  "ulo-runtime-smol",
  "ulo-runtime-tokio",

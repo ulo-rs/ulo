@@ -9,6 +9,7 @@ any of them may break the one before.
 
 ### Changed
 
+- Every published crate has a README on its crates.io page. ([#567])
 - `ulo-cli`: `ulo new` lays a project out by feature. The sample is `src/greetings.rs` with
   `src/greetings/`, a global module in `src/infra.rs` holds the settings and the database client that
   every feature can inject, and `src/database.rs` is gone. `config/app.toml` has one section per
@@ -178,3 +179,4 @@ The first pre-release of the rebuilt framework.
 [#564]: https://github.com/ulo-rs/ulo/pull/564
 [#565]: https://github.com/ulo-rs/ulo/pull/565
 [#566]: https://github.com/ulo-rs/ulo/pull/566
+[#567]: https://github.com/ulo-rs/ulo/pull/567

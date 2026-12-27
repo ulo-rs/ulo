@@ -230,7 +230,7 @@ database with a lock and a version table, against the public API of `ulo-db` alo
   server at once.
 - **Timing:** the suite runs on your machine, and its waits are bounded rather than exact. A
   scenario about a bound, such as the unreachable database's three seconds, passes when the
-  store's answer lands within a margin of it and fails on a store that answers early or ignores
+  store's answer arrives within a margin of it and fails on a store that answers early or ignores
   the bound. A slow server raises what a scenario allows through `Host::budget`. An app the
   scenario starts is bounded: one that fails to wire or connect writes the cause to a file and
   panics. `migrations_complete_on_one_thread` reads an app that has not connected, migrated and
@@ -267,4 +267,4 @@ database with a lock and a version table, against the public API of `ulo-db` alo
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

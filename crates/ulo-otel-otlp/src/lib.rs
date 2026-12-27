@@ -77,6 +77,11 @@
 #[cfg(not(any(feature = "ureq", feature = "reqwest-blocking")))]
 compile_error!("`ulo-otel-otlp` needs an HTTP client: enable the `ureq` feature (on by default) or `reqwest-blocking`");
 
+// The README's examples, compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 // With neither client feature nothing below the `compile_error!` is compiled, so the one error a
 // user sees is the one naming the two features.
 #[cfg(feature = "ureq")]

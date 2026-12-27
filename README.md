@@ -1,5 +1,9 @@
 # ulo
 
+[![CI](https://github.com/ulo-rs/ulo/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/ulo-rs/ulo/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/ulo.svg)](https://crates.io/crates/ulo)
+[![docs.rs](https://docs.rs/ulo/badge.svg)](https://docs.rs/ulo)
+
 A Rust framework for server applications that serve more than one kind of client. HTTP routes,
 WebSocket gateways, RPC handlers, gRPC services and GraphQL resolvers are declared on plain structs,
 share one dependency-injection container, one configuration, one set of health probes and one
@@ -91,7 +95,7 @@ drain timeout or a test clock, writes the phases itself, starting from
 A handler names what it needs in its signature. Extractors read and validate the request, and a
 provider is injected as `Dep<T>` (`examples/15-http-requests` is the full version of this):
 
-```rust
+```rust,no_run
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -145,7 +149,11 @@ impl NotesController {
 
 #[module(providers = [Notes], controllers = [NotesController])]
 pub struct NotesModule;
-# fn main() {}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ulo_runtime_tokio::run(NotesModule, ulo_http_hyper::Server::new("127.0.0.1:3000"))?;
+    Ok(())
+}
 ```
 
 ## Which crates to add
@@ -215,7 +223,7 @@ transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
   concepts, each transport, testing, deployment and recipes.
 - [`examples/`](examples) holds one runnable application per concept, below. Run one with
   `cargo run -p ex-01-hello`; the directory's README says what each needs.
-- `cargo doc --open` renders the API docs.
+- [API docs](https://docs.rs/ulo), and `cargo doc --open` for a local build.
 - [`docs/experiments/di-redesign/DESIGN.md`](docs/experiments/di-redesign/DESIGN.md) is the design
   rationale: keys, bindings, scopes, executions, modules, lifecycle, and each transport's contract.
 

@@ -19,6 +19,8 @@ http.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# What the README's examples name.
+ulo-http-hyper = { path = "../ulo-http-hyper" }
 ulo-net = { path = "../ulo-net" }
 ulo-runtime-tokio = { path = "../ulo-runtime-tokio" }
 http-body-util.workspace = true

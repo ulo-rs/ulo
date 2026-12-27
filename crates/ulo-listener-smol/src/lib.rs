@@ -51,6 +51,11 @@
 
 #![warn(missing_docs)]
 
+// The README's examples, compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
