@@ -446,7 +446,7 @@ mod mod_lines {
     use super::*;
 
     fn line(name: &str) -> Edit {
-        Edit::Mod { file: "src/m.rs".into(), name: name.into() }
+        Edit::Mod { file: "src/m.rs".into(), name: name.into(), public: false }
     }
 
     #[track_caller]
@@ -491,7 +491,7 @@ mod refusals {
     use super::*;
 
     fn line() -> Edit {
-        Edit::Mod { file: "src/m.rs".into(), name: "a".into() }
+        Edit::Mod { file: "src/m.rs".into(), name: "a".into(), public: false }
     }
 
     #[test]
@@ -524,7 +524,7 @@ mod refusals {
             "use q;\n/*\nmod old;\n// */\nmod b;\n",
         ] {
             let name = if source.contains("old") { "a" } else { "c" };
-            let edit = Edit::Mod { file: "src/m.rs".into(), name: name.into() };
+            let edit = Edit::Mod { file: "src/m.rs".into(), name: name.into(), public: false };
             assert!(refused("src/m.rs", source, edit).contains("not take effect"), "{source}");
         }
         let register = Edit::Register {
@@ -600,7 +600,7 @@ mod line_endings {
         };
         let expected = "impl Module for M {\r\n    fn register(&self, m: &mut ModuleDef<'_>) {\r\n        m.import(\r\n            B,\r\n        );\r\n    }\r\n}\r\n";
         assert_eq!(after("src/m.rs", source, &[edit]), expected);
-        let line = Edit::Mod { file: "src/m.rs".into(), name: "c".into() };
+        let line = Edit::Mod { file: "src/m.rs".into(), name: "c".into(), public: false };
         assert_eq!(after("src/m.rs", "mod a; // one\r\nmod b;\r\n", &[line]), "mod a; // one\r\nmod b;\r\nmod c;\r\n");
     }
 
@@ -849,7 +849,7 @@ mod commit {
     }
 
     fn line(file: &str) -> Edit {
-        Edit::Mod { file: file.into(), name: "a".into() }
+        Edit::Mod { file: file.into(), name: "a".into(), public: false }
     }
 
     #[test]

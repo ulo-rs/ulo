@@ -32,25 +32,62 @@ version, so a later release of the framework never meets templates written for a
 tests run offline, with no server and no database.
 
 ```bash
-ulo new <name> [--transport <transport>] [--db <module>-<backend>]
+ulo new <name> [WHAT..] [--transport <transport>] [--db <module>-<backend>] [--dry-run]
 ```
 
-`--transport` defaults to `http`.
+Name everything the project should have. The order does not matter.
 
-| Transport | Serves | Health |
-| --- | --- | --- |
-| `http` | HTTP/1.1 on hyper | `/health/live`, `/health/ready`, `/health/started` |
-| `ws` | WebSocket gateway on the HTTP server's port | the same HTTP probes |
-| `grpc` | gRPC from `proto/greetings.proto` | `grpc.health.v1` |
-| `rpc-tcp`, `rpc-udp` | RPC over TCP or UDP | none |
-| `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka` | RPC over a broker | none |
+```bash
+ulo new shop http postgres nats
+# Created project 'shop'.
+#
+# shop uses 10 ulo crates and needs Rust 1.94:
+#   http                 ulo-http, ulo-http-hyper, ulo-health, ulo-health-http
+#   rpc-nats             ulo-rpc, ulo-rpc-nats
+#   sqlx-postgres        ulo-db-sqlx
+#   every project        ulo, ulo-runtime-tokio, ulo-config, serde, tracing-subscriber
+#
+# Start these first:
+#   NATS
+#     docker run --rm -p 4222:4222 nats:2
+#   PostgreSQL
+#     docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=app postgres:17
+```
 
-`rpc-kafka` builds librdkafka and needs a C toolchain. A broker transport connects to the broker
-named in `config/app.toml` when the project starts.
+| `WHAT` | Also written as | The project gets | Health |
+| --- | --- | --- | --- |
+| `http` | | HTTP/1.1 on hyper | `/health/live`, `/health/ready`, `/health/started` |
+| `ws` | | a WebSocket gateway on the HTTP server's port | the same HTTP probes |
+| `grpc` | | gRPC from `proto/greetings.proto` | `grpc.health.v1` |
+| `graphql` | | an async-graphql schema at `/graphql` | the HTTP probes |
+| `rpc-tcp`, `rpc-udp` | `tcp`, `udp` | RPC over TCP or UDP | none |
+| `rpc-nats`, `rpc-redis`, `rpc-rabbitmq`, `rpc-mqtt`, `rpc-kafka` | `nats`, `rabbitmq`, `mqtt`, `kafka` | RPC over a broker | none |
+| `rpc-<link>-client` | `<link>-client` | an `RpcClient` over that link, to call another service | none |
+| `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite` | `postgres`, `mysql`, `sqlite` | a SQLx pool | |
+| `seaorm-…`, `diesel-…` | | SeaORM or Diesel over the same three | |
+| `mongodb` | | a MongoDB client | |
+| `redis-store` | | a Redis connection, to keep data in | |
 
-`--db` adds a database: the store module imported in `src/infra.rs`, its client re-exported there,
-and a section in `config/app.toml`, `[database]` for SQL, `[mongodb]` or `[redis]`. Every feature can
-inject the client, and the command prints the field to declare.
+With nothing named the project is `http`. `ws` and `graphql` run on the HTTP server, so naming one
+adds `http`, without its sample handler. Naming only databases and clients adds `http` with its
+sample. A project takes one SQL store, one RPC server and one RPC client; a second of any is
+refused.
+
+`redis` alone is refused, since it can mean `redis-store`, `rpc-redis`, `redis-client` or a
+WebSocket broadcast. What `ulo new` does not write, such as `axum`, `smol`, `juniper` or `otel`, is
+answered with the example that shows it.
+
+`--transport` and `--db` name the same things: `--transport` takes `http`, `ws`, `grpc` and the
+seven `rpc-*` links, and `--db` the names below. `--dry-run` prints every file the command would
+write, and writes nothing.
+
+`rpc-kafka` builds librdkafka and needs a C toolchain and `make`; `diesel-sqlite` links the system
+SQLite. A broker link connects to the broker named in `config/app.toml` when the project starts, and
+a client on its first call.
+
+A database is a store module imported in `src/infra.rs`, its client re-exported there, and a section
+in `config/app.toml`, `[database]` for SQL, `[mongodb]` or `[redis]`. Every feature can inject the
+client, as it can the `RpcClient`, and the command prints the field to declare.
 
 | `--db` | Client | Rust |
 | --- | --- | --- |
@@ -60,27 +97,29 @@ inject the client, and the command prints the field to declare.
 | `mongodb` | `mongodb::Client` | 1.88 |
 | `redis` | `redis::aio::ConnectionManager` | 1.88 |
 
-The generated manifest states the Rust version the combination needs. Migrations are not
-generated: each store module takes them through `.migrate(..)`.
+The generated manifest states the Rust version the combination needs, 1.89 with `graphql`, and the
+command refuses to write when the installed `rustc` is older. Migrations are not generated: each
+store module takes them through `.migrate(..)`.
 
 ### What a project holds
 
 ```text
-config/app.toml           the address or broker the server uses, and the database URL with --db
+config/app.toml           a section per server, client and database: its address or URL
 src/main.rs               loads the configuration, wires the application, serves until SIGINT or SIGTERM
 src/app.rs                the root module: Infra, health probes, one import per feature
 src/infra.rs              AppConfig, and the global module every feature injects from
 src/greetings.rs          one feature, as a module
 src/greetings/service.rs  its logic
-src/greetings/http.rs     its handlers: ws.rs, grpc.rs or rpc.rs for the other transports
+src/greetings/http.rs     its handlers, one file per server: ws.rs, grpc.rs, rpc.rs, graphql.rs
+src/graphql.rs            with graphql: the schema, and the module that binds its engine
 build.rs, proto/          with grpc; every .proto under proto/ is compiled
 ```
 
 A feature sees its own providers and what `Infra` re-exports. The service and the handlers carry
 tests, and `src/app.rs` wires the whole application, with the values in `config/app.toml`, in one.
 
-`config/app.toml` has one section per server or store: `[http]`, `[grpc]`, `[rpc.nats]`,
-`[database]`. Environment variables override it, named `APP_` and then the section and key joined by
+`config/app.toml` has one section per server, client or store: `[http]`, `[grpc]`, `[rpc.nats]`,
+`[rpc.nats_client]`, `[database]`. Environment variables override it, named `APP_` and then the section and key joined by
 `__`: `APP_HTTP__ADDRESS`, `APP_RPC__NATS__URL`, `APP_DATABASE__URL`.
 
 Created below a Cargo workspace, the project is added to the nearest workspace root's `members` as

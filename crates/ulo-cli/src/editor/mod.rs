@@ -32,7 +32,6 @@ pub(crate) use rust::{root_module, test_only};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Table {
     Dependencies,
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command adds a build dependency yet"))]
     BuildDependencies,
 }
 
@@ -70,7 +69,6 @@ pub(crate) enum Edit {
     Dependency { table: Table, line: String },
     /// `package.rust-version`, raised to `version` when it is lower. A manifest that declares
     /// none is left alone.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command raises a Rust version yet"))]
     RustVersion { version: String },
     /// `key = "value"` under `[section]`, the section added when absent. An existing key keeps
     /// its value. `before` names sections.
@@ -78,15 +76,16 @@ pub(crate) enum Edit {
     /// The `key: String` setting at `path` below the struct `root`: each missing segment adds a
     /// field and the struct `<Segment>Config` it holds. `before` names fields.
     Settings { file: String, root: String, path: Vec<String>, key: String, before: Vec<String> },
-    /// `mod name;`, placed by name when the file's `mod` lines are sorted and after the last one
-    /// otherwise.
-    Mod { file: String, name: String },
+    /// `mod name;`, or `pub mod name;` when `public`, placed by name when the file's `mod` lines
+    /// are sorted and after the last one otherwise. A `mod name;` the file has is left as written.
+    Mod { file: String, name: String, public: bool },
     /// A server, in the second argument of `ulo_runtime_tokio::run` or in a `.bind(..)` before
     /// `.listen()`. `before` markers are matched against server expressions.
     Server { file: String, expr: String, before: Vec<String> },
     /// `m.import(..)`, `m.controller::<..>()`, `m.export::<..>()` or `m.reexport::<..>()`, added
     /// to the module's `register` or, for a `#[module(..)]` struct, to the matching list.
-    /// `before` markers are matched against the argument of the same kind of registration.
+    /// `before` markers are matched against the argument of every such registration, whatever its
+    /// kind, so that a re-export goes in front of the import it would otherwise follow.
     Register { module: ModuleAt, statement: String, before: Vec<String> },
 }
 
@@ -101,7 +100,7 @@ impl Edit {
             Edit::Settings { file, root, path, key, .. } => {
                 (file.clone(), format!("the setting `{key}: String` at `{}` in `{root}`", path.join(".")))
             }
-            Edit::Mod { file, name } => (file.clone(), format!("mod {name};")),
+            Edit::Mod { file, name, public } => (file.clone(), rust::module_declaration(name, *public)),
             Edit::Server { file, expr, .. } => (file.clone(), format!("the server {expr}")),
             Edit::Register { module, statement, .. } => {
                 let file = match module {
@@ -161,13 +160,25 @@ struct Staging {
 /// A project with edits held in memory.
 #[derive(Debug)]
 pub(crate) struct Staged {
-    root: PathBuf,
+    /// `None` for a project held in memory alone, which reads nothing from disk.
+    root: Option<PathBuf>,
     files: BTreeMap<String, Staging>,
 }
 
 impl Staged {
     pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
-        Staged { root: root.into(), files: BTreeMap::new() }
+        Staged { root: Some(root.into()), files: BTreeMap::new() }
+    }
+
+    /// A project that is not on disk yet, whose files are `files`.
+    pub(crate) fn over(files: impl IntoIterator<Item = (String, String)>) -> Self {
+        let files = files.into_iter().map(|(file, text)| (file, Staging { original: None, text })).collect();
+        Staged { root: None, files }
+    }
+
+    /// Every file read or written so far, with its text, by path.
+    pub(crate) fn into_files(self) -> impl Iterator<Item = (String, String)> {
+        self.files.into_iter().map(|(file, staging)| (file, staging.text))
     }
 
     /// Adds `edits` in order, each seeing the ones before it. When any is refused, the staged
@@ -203,7 +214,8 @@ impl Staged {
         if let Some(staging) = self.files.get(file) {
             return Ok(Some(staging.text.clone()));
         }
-        match fs::read_to_string(self.root.join(file)) {
+        let Some(root) = &self.root else { return Ok(None) };
+        match fs::read_to_string(root.join(file)) {
             Ok(text) => Ok(Some(text)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("cannot be read: {error}")),
@@ -233,7 +245,7 @@ impl Staged {
             Edit::RustVersion { version } => config::rust_version(text, version),
             Edit::Config { section, key, value, before, .. } => config::setting(text, section, key, value, before),
             Edit::Settings { root, path, key, before, .. } => rust::settings(text, root, path, key, before),
-            Edit::Mod { name, .. } => rust::module_line(text, name),
+            Edit::Mod { name, public, .. } => rust::module_line(text, name, *public),
             Edit::Server { expr, before, .. } => rust::server(text, expr, before),
             Edit::Register { statement, before, .. } => rust::register(text, module_name.as_deref(), statement, before),
             Edit::Create { .. } => unreachable!("returned above"),
@@ -280,7 +292,7 @@ impl Staged {
                         Some(module) => format!("{module}.rs"),
                         None => format!("{}/mod.rs", file.trim_end_matches(".rs")),
                     };
-                    if self.files.contains_key(&twin) || self.root.join(&twin).exists() {
+                    if self.files.contains_key(&twin) || self.root.as_ref().is_some_and(|root| root.join(&twin).exists()) {
                         return Err(refused(format!("`{twin}` already holds this module")));
                     }
                 }
@@ -308,7 +320,7 @@ impl Staged {
         let path = format!("{source}{}", segments.join("/"));
         [format!("{path}.rs"), format!("{path}/mod.rs")]
             .into_iter()
-            .find(|file| self.files.contains_key(file) || self.root.join(file).is_file())
+            .find(|file| self.files.contains_key(file) || self.root.as_ref().is_some_and(|root| root.join(file).is_file()))
             .map(|file| (file, Some(name)))
             .ok_or_else(|| refused(format!("the root module's file, `{path}.rs`, does not exist")))
     }
@@ -317,16 +329,17 @@ impl Staged {
     /// Nothing is written when an edited file changed on disk since it was read. A failure puts
     /// the edited files back and removes what was created.
     pub(crate) fn commit(self) -> Result<()> {
+        let root = self.root.as_deref().context("a project held in memory has nowhere to be written")?;
         for (file, staging) in &self.files {
             if let Some(original) = &staging.original {
-                let now = fs::read_to_string(self.root.join(file)).with_context(|| format!("Failed to read {file}"))?;
+                let now = fs::read_to_string(root.join(file)).with_context(|| format!("Failed to read {file}"))?;
                 if now != *original {
                     bail!("{file} changed while the edits were computed; nothing was written");
                 }
             }
         }
         let mut undo = Undo::default();
-        let written = self.write(&mut undo);
+        let written = self.write(root, &mut undo);
         if let Err(error) = written {
             let left = undo.run();
             return Err(match left.is_empty() {
@@ -337,9 +350,9 @@ impl Staged {
         Ok(())
     }
 
-    fn write(&self, undo: &mut Undo) -> Result<()> {
+    fn write(&self, root: &Path, undo: &mut Undo) -> Result<()> {
         for (file, staging) in self.files.iter().filter(|(_, staging)| staging.original.is_none()) {
-            let path = self.root.join(file);
+            let path = root.join(file);
             let missing: Vec<PathBuf> = path
                 .ancestors()
                 .skip(1)
@@ -357,7 +370,7 @@ impl Staged {
         for (file, staging) in &self.files {
             let Some(original) = &staging.original else { continue };
             // A symlink is followed, so the rename replaces the file it names and keeps the link.
-            let path = fs::canonicalize(self.root.join(file)).with_context(|| format!("Failed to find {file}"))?;
+            let path = fs::canonicalize(root.join(file)).with_context(|| format!("Failed to find {file}"))?;
             replace(&path, &staging.text).with_context(|| format!("Failed to write {file}"))?;
             undo.edited.push((path, original.clone()));
         }

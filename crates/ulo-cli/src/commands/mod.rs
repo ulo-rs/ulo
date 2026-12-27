@@ -2,6 +2,7 @@
 //! `main` calls, and what `new` and `generate` share: filling a template's slots and the list of
 //! Rust keywords a name may not equal.
 
+mod compose;
 #[cfg(feature = "dev")]
 pub mod dev;
 #[cfg(feature = "dev")]

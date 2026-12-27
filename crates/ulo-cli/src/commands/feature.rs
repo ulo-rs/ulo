@@ -12,12 +12,10 @@ use anyhow::{Context, Result, bail};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 
+use super::compose::{Capability, Catalog, VERSION};
 use super::generate::{Names, check_identifier, names, pascal_case, snake_case};
-use super::new::{Capability, Catalog};
 use super::render;
 use crate::editor::{self, Edit, ModuleAt, Staged, Table};
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Crates that serve HTTP inside another framework's server, so that `main` names no server.
 const HOSTS: [&str; 5] = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"];
@@ -139,7 +137,7 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
         others.push(dependency(r#"thiserror = "2""#));
     }
     let (crate_root, module) = placement(root, &manifest);
-    others.push(Edit::Mod { file: crate_root, name: snake.to_owned() });
+    others.push(Edit::Mod { file: crate_root, name: snake.to_owned(), public: false });
     others.push(Edit::Register {
         module,
         statement: format!("m.import(crate::{snake}::{}Module);", names.pascal),
