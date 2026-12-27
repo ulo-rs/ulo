@@ -117,4 +117,4 @@ modules, each generic over the host and taking the mode, so a host crate runs on
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

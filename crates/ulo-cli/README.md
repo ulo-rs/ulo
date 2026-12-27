@@ -3,9 +3,14 @@
 `ulo` creates projects and files for the `ulo` framework and runs a project, rebuilding it when its
 source changes.
 
+## Install
+
 ```bash
 cargo install ulo-cli --version 0.1.0-alpha.5
 ```
+
+Rust 1.88 or later. The `dev` feature, on by default, is `ulo dev`; `--no-default-features` leaves
+it out. [API docs](https://docs.rs/ulo-cli).
 
 ## Create a project
 
@@ -136,4 +141,4 @@ ulo dev --listen 127.0.0.1:3000
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

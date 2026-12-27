@@ -150,4 +150,4 @@ modules, each taking the runtime by value, so a runtime crate runs one alone to 
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

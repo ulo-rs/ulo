@@ -216,4 +216,4 @@ loop and HTTP/1.1 handshake handling over tokio, against the public API of `ulo-
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

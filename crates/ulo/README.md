@@ -1,5 +1,9 @@
 # ulo
 
+[![CI](https://github.com/ulo-rs/ulo/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/ulo-rs/ulo/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/ulo.svg)](https://crates.io/crates/ulo)
+[![docs.rs](https://docs.rs/ulo/badge.svg)](https://docs.rs/ulo)
+
 A Rust framework for server applications that serve more than one kind of client. HTTP routes,
 WebSocket gateways, RPC handlers, gRPC services and GraphQL resolvers are declared on plain structs,
 share one dependency-injection container, one configuration, one set of health probes and one
@@ -89,7 +93,7 @@ knob, a drain timeout or a test clock, writes the phases itself, starting from
 A handler names what it needs in its signature. Extractors read and validate the request, and a
 provider is injected as `Dep<T>` (`examples/15-http-requests` is the full version of this):
 
-```rust
+```rust,no_run
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -143,36 +147,46 @@ impl NotesController {
 
 #[module(providers = [Notes], controllers = [NotesController])]
 pub struct NotesModule;
-# fn main() {}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ulo_runtime_tokio::run(NotesModule, ulo_http_hyper::Server::new("127.0.0.1:3000"))?;
+    Ok(())
+}
 ```
 
 ## What it serves
 
 | Transport | Crates |
 | --- | --- |
-| HTTP | `ulo-http` with a server: `ulo-http-hyper` (the reference), or `ulo-http-axum`, `ulo-http-actix`, `ulo-http-poem`, `ulo-http-rocket`, `ulo-http-salvo`. TLS through `ulo-net`. |
-| WebSocket | `ulo-ws` with `ulo-ws-hyper`; `ulo-ws-redis` carries a broadcast across processes. |
+| HTTP | `ulo-http` with a server: `ulo-http-hyper` (the reference), or `ulo-http-axum`, `ulo-http-actix`, `ulo-http-poem`, `ulo-http-rocket`, `ulo-http-salvo`. TLS through `ulo-net`. Each host passes `ulo-http-conformance`, the suite a host written outside this repository runs too. |
+| WebSocket | `ulo-ws` with `ulo-ws-hyper`; `ulo-ws-redis` carries a broadcast across processes. Each server passes `ulo-ws-conformance`, the suite a server written outside this repository runs too. |
 | RPC | `ulo-rpc` over TCP (`ulo-rpc-tcp`, `ulo-rpc-tcp-smol`), UDP (`ulo-rpc-udp`), NATS, Redis, MQTT, RabbitMQ or Kafka (`ulo-rpc-nats`, `-redis`, `-mqtt`, `-rabbitmq`, `-kafka`). Each link passes `ulo-rpc-conformance`, the suite a link written outside this repository runs too. |
 | gRPC | `ulo-grpc`, with `ulo-build` generating the service shapes from a `.proto`. |
 | GraphQL | `ulo-graphql` over HTTP and WebSocket, with `ulo-graphql-async-graphql` or `ulo-graphql-juniper`. |
 
 Around them: `ulo-config` (layered configuration), `ulo-health` with `ulo-health-http` and
 `ulo-health-grpc` (probes), `ulo-db` with `ulo-db-sqlx`, `-seaorm`, `-diesel`, `-mongodb` and
-`-redis` (a database as a module), `ulo-otel` with `ulo-otel-otlp` (trace context across
+`-redis` (a database as a module; each store passes `ulo-db-conformance`, the suite a store written
+outside this repository runs too), `ulo-otel` with `ulo-otel-otlp` (trace context across
 transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
 
 ## Will it work for me
 
-- **Rust 1.88** is the floor for the workspace. Five crates need more: `ulo-http-salvo` 1.92,
-  `ulo-graphql-async-graphql` and `ulo-db-diesel` 1.89, `ulo-db-sqlx` and `ulo-db-seaorm` 1.94.
+- **Rust 1.88** is the floor for the workspace. Six crates need more: `ulo-http-salvo` 1.92,
+  `ulo-graphql-async-graphql`, `ulo-db-diesel` and `ulo-http-rocket` 1.89, `ulo-db-sqlx` and
+  `ulo-db-seaorm` 1.94.
 - **Runtimes:** tokio and smol. Which one an application runs on is a line in `main`; example 22
   is example 01 on smol.
 - **Without macros:** every macro expands to calls on a public value API, so an application can be
   written without them (example 14).
 - **Testing:** `TestApp` builds the production module graph with parts replaced (example 13).
 - `ulo-rpc-kafka` builds librdkafka and needs a C toolchain.
+- **The `serde` feature** of this crate, off by default, lets a `Secret<T>` be deserialized and
+  registers it for redaction.
 
 ## Where to go next
+
+[API docs](https://docs.rs/ulo).
 
 The documentation site, <https://ulo-rs.vercel.app/>, is the guide. The repository,
 <https://github.com/ulo-rs/ulo>, holds forty-one runnable examples in `examples/`, one concept each,
@@ -183,4 +197,4 @@ What each release changes is in the [changelog](https://github.com/ulo-rs/ulo/bl
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).

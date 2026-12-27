@@ -167,4 +167,4 @@ modules, each documented with what it asserts.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](https://github.com/ulo-rs/ulo/blob/master/LICENSE).
