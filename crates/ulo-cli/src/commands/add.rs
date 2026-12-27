@@ -5,6 +5,9 @@
 //! all or nothing. The handler of each capability's sample is a group of its own, written only
 //! while the sample feature is as `ulo new` left it; a group left out does not fail the run. A
 //! capability the manifest already holds is not staged again.
+//!
+//! In a terminal the plan is shown and confirmed before it is written, and with nothing named the
+//! words are asked for first.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -14,6 +17,7 @@ use proc_macro2::TokenStream;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+use super::ask;
 use super::compose::{self, Capability, Catalog, Layout, Parts, VERSION};
 use super::feature::{self, HOSTS};
 use super::generate::project_root;
@@ -24,8 +28,8 @@ use crate::editor::{self, Change, Edit, ModuleAt, Staged};
 #[derive(clap::Args)]
 pub struct AddArgs {
     /// What to add, in the words `ulo new` takes: `ws`, `grpc`, `graphql`, `nats`, `nats-client`,
-    /// `postgres`, `redis-store`, ..
-    #[arg(required_unless_present = "list")]
+    /// `postgres`, `redis-store`, .. Left out in a terminal, it is asked for
+    // Required wherever nothing can ask, which `main` holds: it depends on the terminal.
     what: Vec<String>,
 
     /// Print every capability and add nothing
@@ -38,14 +42,24 @@ pub struct AddArgs {
 
     /// Ask nothing before writing
     #[arg(long)]
-    #[expect(dead_code, reason = "no question is asked yet")]
     yes: bool,
+}
+
+impl AddArgs {
+    /// Whether what is added is asked for: nothing on the command line says, and `--yes` does not
+    /// say to ask nothing. The caller holds the other condition, a terminal.
+    pub(crate) fn asks(&self) -> bool {
+        self.what.is_empty() && !self.list && !self.yes
+    }
 }
 
 /// Adds to the nearest project at or above the current directory. Exits with a failure, having
 /// written nothing, when a word names no capability, when the project takes another version of
 /// the framework, when two capabilities exclude each other, or when a line of the plumbing has
 /// nowhere to go.
+///
+/// In a terminal, without `--yes`, it shows the changes and asks before writing them. Esc, Ctrl-C
+/// or a no writes nothing and fails.
 pub async fn execute(args: AddArgs) -> Result<()> {
     let catalog = Catalog::read()?;
     if args.list {
@@ -56,23 +70,96 @@ pub async fn execute(args: AddArgs) -> Result<()> {
     let Some(root) = project_root(&here) else {
         bail!("No project found: neither this directory nor any above it holds a `Cargo.toml` beside a `src` directory");
     };
-    println!("{}", run(&root, &catalog, &args.what, args.dry_run)?);
+    let interactive = !args.yes && ask::terminal();
+    let mut words = args.what.clone();
+    // `main` lets an empty list through only where there is a terminal to ask on.
+    if words.is_empty() && interactive {
+        let Some(chosen) = answered(&root, &catalog, &mut ask::Terminal::open()?)? else {
+            println!("Everything `ulo add` asks about is already added.");
+            return Ok(());
+        };
+        words = chosen;
+    }
+    let again = args.what.is_empty().then(|| format!("ulo add {}", words.join(" ")));
+
+    let mut shown = false;
+    let told = {
+        let mut approve = interactive.then(|| {
+            let shown = &mut shown;
+            move |plan: &str| {
+                println!("{plan}");
+                *shown = true;
+                ask::confirm(&mut ask::Terminal::open()?, "Apply?")
+            }
+        });
+        let approve = approve.as_mut().map(|approve| approve as &mut Approve<'_>);
+        run(&root, &catalog, &words, args.dry_run, approve)
+    };
+    let told = match (told, &again) {
+        (Ok(told), _) => told,
+        // Refused before the changes were shown, so the answers are not lost with the run.
+        (Err(error), Some(again)) if !shown => bail!("{error:#}\nWithout the questions: {again}"),
+        (Err(error), _) => return Err(error),
+    };
+    println!("{told}");
+    if let Some(again) = again {
+        println!("{}: {again}", if args.dry_run || !shown { "Without the questions" } else { "Next time" });
+    }
     Ok(())
 }
 
-/// Adds `words` to the project at `root` and returns what to print.
-fn run(root: &Path, catalog: &Catalog, words: &[String], dry_run: bool) -> Result<String> {
-    let ids = catalog.resolve(words)?;
-    let manifest_text = std::fs::read_to_string(root.join("Cargo.toml")).context("Failed to read Cargo.toml")?;
-    let manifest: toml::Table = toml::from_str(&manifest_text).context("Cargo.toml does not parse")?;
+/// Shown the changes before they are written; an error leaves them unwritten.
+type Approve<'a> = dyn FnMut(&str) -> Result<()> + 'a;
+
+/// The words for what a person chooses to add to the project at `root`, out of what it can still
+/// take; `None` when there is nothing to choose.
+fn answered(root: &Path, catalog: &Catalog, answers: &mut dyn ask::Answers) -> Result<Option<Vec<String>>> {
+    // What `run` would refuse the project for, before the questions and not after them.
+    editable(root)?;
+    let held = present(catalog, &Staged::new(root))?;
+    let offered = offered(catalog, &held);
+    if offered.is_empty() {
+        return Ok(None);
+    }
+    let words = ask::words(&offered, ask::Subject::Existing, answers)?;
+    if words.is_empty() {
+        bail!("Nothing was chosen, so nothing was written.");
+    }
+    Ok(Some(words))
+}
+
+/// The capabilities a project holding `held` can take: those it does not hold, and that need
+/// nothing it cannot hold beside what it has.
+fn offered<'a>(catalog: &'a Catalog, held: &[&Capability]) -> Vec<&'a Capability> {
+    let taken: BTreeSet<&str> = held.iter().flat_map(|capability| capability.excludes()).map(String::as_str).collect();
+    catalog
+        .capabilities
+        .iter()
+        .filter(|capability| held.iter().all(|other| other.id != capability.id))
+        .filter(|capability| capability.excludes().iter().all(|tag| !taken.contains(tag.as_str())))
+        .collect()
+}
+
+/// The project's manifest, when `ulo add` writes into the project at `root`, and the key it takes
+/// `ulo` by when that gives no version.
+fn editable(root: &Path) -> Result<(toml::Table, Option<&'static str>)> {
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).context("Failed to read Cargo.toml")?;
+    let manifest: toml::Table = toml::from_str(&text).context("Cargo.toml does not parse")?;
     let elsewhere = framework(&manifest)?;
-    let dependencies = dependencies(&manifest);
-    if dependencies.contains_key("ulo-runtime-smol") {
+    if dependencies(&manifest).contains_key("ulo-runtime-smol") {
         bail!(
             "This project runs on smol, and `ulo add` writes tokio projects only. Nothing was written. \
              https://github.com/ulo-rs/ulo/tree/master/examples/22-http-on-smol shows a smol application."
         );
     }
+    Ok((manifest, elsewhere))
+}
+
+/// Adds `words` to the project at `root` and returns what to print. Where there is something to
+/// write, `approve` is given the changes first, and what is returned then leaves them out.
+fn run(root: &Path, catalog: &Catalog, words: &[String], dry_run: bool, approve: Option<&mut Approve<'_>>) -> Result<String> {
+    let ids = catalog.resolve(words)?;
+    let (manifest, elsewhere) = editable(root)?;
 
     let (crate_root, module) = feature::placement(root, &manifest);
     let serving = serving(root, &crate_root);
@@ -135,6 +222,12 @@ fn run(root: &Path, catalog: &Catalog, words: &[String], dry_run: bool) -> Resul
         bail!("{outdated} Nothing was written.");
     }
     let changed = outcome.edits.iter().any(|(_, change)| change.changed);
+    if changed
+        && let Some(approve) = approve
+    {
+        approve(&report)?;
+        report = "Done.".to_owned();
+    }
     staged.commit()?;
     if changed {
         report.push_str("\nRun `cargo check`: `ulo add` does not build what it edits.");

@@ -58,6 +58,8 @@ struct Capability {
     #[serde(default)]
     aliases: Vec<String>,
     want: String,
+    #[expect(dead_code, reason = "the CLI's own tests hold the questions to it")]
+    ask: Ask,
     crates: Vec<String>,
     #[serde(default)]
     build: Vec<String>,
@@ -122,6 +124,15 @@ struct Sample {
 
 fn yes() -> bool {
     true
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "parsed to refuse a key the CLI does not read")]
+struct Ask {
+    question: String,
+    label: String,
+    library: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]

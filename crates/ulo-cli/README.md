@@ -15,7 +15,7 @@ it out. [API docs](https://docs.rs/ulo-cli).
 ## Create a project
 
 ```bash
-ulo new my-app
+ulo new my-app http
 cd my-app
 cargo test
 cargo run
@@ -32,8 +32,36 @@ version, so a later release of the framework never meets templates written for a
 tests run offline, with no server and no database.
 
 ```bash
-ulo new <name> [WHAT..] [--transport <transport>] [--db <module>-<backend>] [--dry-run]
+ulo new <name> [WHAT..] [--transport <transport>] [--db <module>-<backend>] [--dry-run] [--yes]
 ```
+
+With nothing named, in a terminal, the command asks what the project holds, shows the crates it
+takes and asks whether to create it:
+
+```text
+$ ulo new shop
+What will shop answer?  (space to select, Enter to accept): HTTP requests, Messages (NATS, Kafka, RabbitMQ, ...)
+Which message system?: NATS
+Will shop receive messages, send them, or both?: Receive
+Database?: PostgreSQL
+Which library?: SQLx (recommended)
+
+shop will use 10 ulo crates and needs Rust 1.94:
+  ..
+Create it? yes
+
+Created project 'shop'.
+..
+Next time: ulo new shop http nats postgres
+```
+
+The last line is the command that writes the same project without the questions. Esc or Ctrl-C at a
+question, or a no at the end, writes nothing and exits with a failure. The questions offer one
+message system and one database; name more on the command line, or add them with `ulo add`.
+
+Nothing is asked when a word, `--transport` or `--db` is given, with `--yes`, when stdin or
+stdout is not a terminal, or when `CI` is set. A script that gives the command a terminal, as
+`docker run -t` does, needs a word or `--yes`; `ulo add` there needs `--yes`.
 
 Name everything the project should have. The order does not matter.
 
@@ -65,10 +93,10 @@ ulo new shop http postgres nats
 | `rpc-<link>-client` | `<link>-client` | an `RpcClient` over that link, to call another service | none |
 | `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite` | `postgres`, `mysql`, `sqlite` | a SQLx pool | |
 | `seaorm-…`, `diesel-…` | | SeaORM or Diesel over the same three | |
-| `mongodb` | | a MongoDB client | |
+| `mongodb` | `mongo` | a MongoDB client | |
 | `redis-store` | | a Redis connection, to keep data in | |
 
-With nothing named the project is `http`. `ws` and `graphql` run on the HTTP server, so naming one
+With nothing named and nobody to ask, the project is `http`. `ws` and `graphql` run on the HTTP server, so naming one
 adds `http`, without its sample handler. Naming only databases and clients adds `http` with its
 sample. A project takes one SQL store, one RPC server and one RPC client; a second of any is
 refused.
@@ -129,12 +157,18 @@ that cannot be parsed or edited leaves the project with an empty `[workspace]` t
 ## Add to a project
 
 ```bash
-ulo add <WHAT..> [--dry-run]
+ulo add [WHAT..] [--dry-run] [--yes]
 ulo add --list
 ```
 
 `ulo add` takes the words `ulo new` does, in a project `ulo new` wrote or one laid out like it, from
 any directory inside it.
+
+In a terminal it prints the changes and asks `Apply?` before writing them; Esc, Ctrl-C or a no
+writes nothing and exits with a failure. With no `WHAT` it first asks what to add, offering what the
+project does not hold and can take beside what it does, and ends with the command that adds the same.
+`--yes` writes without asking. Without a terminal, or with `--yes`, `WHAT` is required and the
+changes are written as they are printed.
 
 ```bash
 ulo add nats

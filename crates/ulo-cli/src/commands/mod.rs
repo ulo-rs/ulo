@@ -1,8 +1,10 @@
 //! One module per subcommand, each with the `clap` arguments it parses and the `execute` function
 //! `main` calls, and what `new`, `add` and `generate` share: filling a template's slots and the list of
-//! Rust keywords a name may not equal.
+//! Rust keywords a name may not equal. [`ask`] holds the questions `new` and `add` put to a
+//! terminal.
 
 pub mod add;
+pub mod ask;
 mod compose;
 #[cfg(feature = "dev")]
 pub mod dev;

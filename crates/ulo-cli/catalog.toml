@@ -22,7 +22,11 @@
 #                   the setting in `AppConfig` for a capability with no server, so that a missing
 #                   one fails `wire()`. `needs_running` is what has to be reachable before the
 #                   project starts, with a command that starts it, and `system` what the build needs
-#                   installed.
+#                   installed. `ask` is where the capability is offered when `ulo new` or `ulo add`
+#                   asks: the `question` it answers (`answers`, what the project answers; `receive`
+#                   or `send`, a message system; `database`) and the `label` offered there, with the
+#                   `library` for a database reached by more than one. The first library of a
+#                   database is the one recommended.
 # `[[by_hand]]`     a row of the table that no capability covers, with the file showing it. `needs`
 #                   names capabilities it sits beside, `note` anything the crate names leave out, and
 #                   `words` what `ulo new` answers with the row's file instead of writing.
@@ -34,6 +38,7 @@ every_project = ["ulo", "ulo-runtime-tokio", "ulo-config"]
 [[capability]]
 id = "http"
 want = "Serve HTTP"
+ask = { question = "answers", label = "HTTP requests" }
 crates = ["ulo-http", "ulo-http-hyper"]
 also = ["ulo-health", "ulo-health-http"]
 server = "ulo_http_hyper::Server::new(settings.http.address)"
@@ -48,6 +53,7 @@ sample = { file = "http.rs", type = "GreetingsHttp" }
 id = "ws"
 aliases = ["websocket"]
 want = "Serve WebSocket gateways on the HTTP server's port"
+ask = { question = "answers", label = "WebSocket connections" }
 crates = ["ulo-ws"]
 needs = ["http"]
 infra = [
@@ -58,6 +64,7 @@ sample = { file = "ws.rs", type = "GreetingsWs" }
 [[capability]]
 id = "grpc"
 want = "Serve or call gRPC"
+ask = { question = "answers", label = "gRPC calls" }
 crates = ["ulo-grpc"]
 build = ["ulo-build"]
 also = ["ulo-health", "ulo-health-grpc"]
@@ -77,6 +84,7 @@ files = [
 [[capability]]
 id = "graphql"
 want = "Serve GraphQL"
+ask = { question = "answers", label = "GraphQL queries" }
 crates = ["ulo-graphql", "ulo-graphql-http", "ulo-graphql-async-graphql"]
 needs = ["http"]
 root = [
@@ -93,6 +101,7 @@ files = [{ path = "src/graphql.rs", template = "graphql/api.rs", without_sample 
 id = "rpc-tcp"
 aliases = ["tcp"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "TCP" }
 crates = ["ulo-rpc", "ulo-rpc-tcp"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_tcp::Tcp::new(settings.rpc.tcp.address))"
@@ -104,6 +113,7 @@ sample = { file = "rpc.rs", type = "GreetingsRpc" }
 id = "rpc-udp"
 aliases = ["udp"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "UDP" }
 crates = ["ulo-rpc", "ulo-rpc-udp"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_udp::Udp::new(settings.rpc.udp.address))"
@@ -114,6 +124,7 @@ sample = { file = "rpc.rs", type = "GreetingsRpc" }
 id = "rpc-nats"
 aliases = ["nats"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "NATS" }
 crates = ["ulo-rpc", "ulo-rpc-nats"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_nats::Nats::url(settings.rpc.nats.url))"
@@ -124,6 +135,7 @@ needs_running = { name = "NATS", start = "docker run --rm -p 4222:4222 nats:2" }
 [[capability]]
 id = "rpc-redis"
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "Redis Pub/Sub" }
 crates = ["ulo-rpc", "ulo-rpc-redis"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_redis::Redis::url(settings.rpc.redis.url))"
@@ -135,6 +147,7 @@ needs_running = { name = "Redis", start = "docker run --rm -p 6379:6379 redis:7"
 id = "rpc-mqtt"
 aliases = ["mqtt"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "MQTT" }
 crates = ["ulo-rpc", "ulo-rpc-mqtt"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_mqtt::Mqtt::url(settings.rpc.mqtt.url))"
@@ -146,6 +159,7 @@ needs_running = { name = "an MQTT 5 broker", start = "docker run --rm -p 1883:18
 id = "rpc-rabbitmq"
 aliases = ["rabbitmq"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "RabbitMQ" }
 crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_rabbitmq::RabbitMq::url(settings.rpc.rabbitmq.url))"
@@ -157,6 +171,7 @@ needs_running = { name = "RabbitMQ", start = "docker run --rm -p 5672:5672 rabbi
 id = "rpc-kafka"
 aliases = ["kafka"]
 want = "Answer or send RPC calls and events"
+ask = { question = "receive", label = "Kafka" }
 crates = ["ulo-rpc", "ulo-rpc-kafka"]
 excludes = ["served-link"]
 server = "ulo_rpc::Server::new(ulo_rpc_kafka::Kafka::brokers(settings.rpc.kafka.brokers))"
@@ -169,6 +184,7 @@ system = "a C toolchain and `make`, to build librdkafka"
 id = "rpc-tcp-client"
 aliases = ["tcp-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "TCP" }
 crates = ["ulo-rpc", "ulo-rpc-tcp"]
 excludes = ["rpc-client"]
 config = { path = "rpc.tcp_client", key = "address", value = "127.0.0.1:4100" }
@@ -191,6 +207,7 @@ client = { field = "rpc", type = "ulo_rpc::RpcClient" }
 id = "rpc-udp-client"
 aliases = ["udp-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "UDP" }
 crates = ["ulo-rpc", "ulo-rpc-udp"]
 excludes = ["rpc-client"]
 config = { path = "rpc.udp_client", key = "address", value = "127.0.0.1:7001" }
@@ -213,6 +230,7 @@ client = { field = "rpc", type = "ulo_rpc::RpcClient" }
 id = "rpc-nats-client"
 aliases = ["nats-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "NATS" }
 crates = ["ulo-rpc", "ulo-rpc-nats"]
 excludes = ["rpc-client"]
 config = { path = "rpc.nats_client", key = "url", value = "nats://127.0.0.1:4222" }
@@ -236,6 +254,7 @@ needs_running = { name = "NATS", start = "docker run --rm -p 4222:4222 nats:2" }
 id = "rpc-redis-client"
 aliases = ["redis-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "Redis Pub/Sub" }
 crates = ["ulo-rpc", "ulo-rpc-redis"]
 excludes = ["rpc-client"]
 config = { path = "rpc.redis_client", key = "url", value = "redis://127.0.0.1:6379" }
@@ -261,6 +280,7 @@ needs_running = { name = "Redis", start = "docker run --rm -p 6379:6379 redis:7"
 id = "rpc-mqtt-client"
 aliases = ["mqtt-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "MQTT" }
 crates = ["ulo-rpc", "ulo-rpc-mqtt"]
 excludes = ["rpc-client"]
 config = { path = "rpc.mqtt_client", key = "url", value = "mqtt://127.0.0.1:1883" }
@@ -284,6 +304,7 @@ needs_running = { name = "an MQTT 5 broker", start = "docker run --rm -p 1883:18
 id = "rpc-rabbitmq-client"
 aliases = ["rabbitmq-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "RabbitMQ" }
 crates = ["ulo-rpc", "ulo-rpc-rabbitmq"]
 excludes = ["rpc-client"]
 config = { path = "rpc.rabbitmq_client", key = "url", value = "amqp://guest:guest@127.0.0.1:5672/%2f" }
@@ -309,6 +330,7 @@ needs_running = { name = "RabbitMQ", start = "docker run --rm -p 5672:5672 rabbi
 id = "rpc-kafka-client"
 aliases = ["kafka-client"]
 want = "Answer or send RPC calls and events"
+ask = { question = "send", label = "Kafka" }
 crates = ["ulo-rpc", "ulo-rpc-kafka"]
 excludes = ["rpc-client"]
 config = { path = "rpc.kafka_client", key = "brokers", value = "127.0.0.1:9092" }
@@ -335,6 +357,7 @@ system = "a C toolchain and `make`, to build librdkafka"
 id = "sqlx-postgres"
 aliases = ["postgres", "postgresql"]
 want = "Use a SQL database"
+ask = { question = "database", label = "PostgreSQL", library = "SQLx" }
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["postgres"] }
@@ -352,6 +375,7 @@ needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e 
 id = "sqlx-mysql"
 aliases = ["mysql"]
 want = "Use a SQL database"
+ask = { question = "database", label = "MySQL", library = "SQLx" }
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["mysql"] }
@@ -370,6 +394,7 @@ needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL
 id = "sqlx-sqlite"
 aliases = ["sqlite"]
 want = "Use a SQL database"
+ask = { question = "database", label = "SQLite", library = "SQLx" }
 crates = ["ulo-db-sqlx"]
 excludes = ["sql-store"]
 features = { "ulo-db-sqlx" = ["sqlite"] }
@@ -386,6 +411,7 @@ client = { field = "pool", type = "ulo_db_sqlx::sqlx::SqlitePool" }
 [[capability]]
 id = "seaorm-postgres"
 want = "Use a SQL database"
+ask = { question = "database", label = "PostgreSQL", library = "SeaORM" }
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["postgres"] }
@@ -404,6 +430,7 @@ needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e 
 [[capability]]
 id = "seaorm-mysql"
 want = "Use a SQL database"
+ask = { question = "database", label = "MySQL", library = "SeaORM" }
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["mysql"] }
@@ -422,6 +449,7 @@ needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL
 [[capability]]
 id = "seaorm-sqlite"
 want = "Use a SQL database"
+ask = { question = "database", label = "SQLite", library = "SeaORM" }
 crates = ["ulo-db-seaorm"]
 excludes = ["sql-store"]
 features = { "ulo-db-seaorm" = ["sqlite"] }
@@ -439,6 +467,7 @@ client = { field = "connection", type = "sea_orm::DatabaseConnection" }
 [[capability]]
 id = "diesel-postgres"
 want = "Use a SQL database"
+ask = { question = "database", label = "PostgreSQL", library = "Diesel" }
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["postgres"] }
@@ -459,6 +488,7 @@ needs_running = { name = "PostgreSQL", start = "docker run --rm -p 5432:5432 -e 
 [[capability]]
 id = "diesel-mysql"
 want = "Use a SQL database"
+ask = { question = "database", label = "MySQL", library = "Diesel" }
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["mysql"] }
@@ -478,6 +508,7 @@ needs_running = { name = "MySQL", start = "docker run --rm -p 3306:3306 -e MYSQL
 [[capability]]
 id = "diesel-sqlite"
 want = "Use a SQL database"
+ask = { question = "database", label = "SQLite", library = "Diesel" }
 crates = ["ulo-db-diesel"]
 excludes = ["sql-store"]
 features = { "ulo-db-diesel" = ["sqlite"] }
@@ -498,6 +529,7 @@ system = "the system SQLite library, which `ulo-db-diesel` links"
 id = "mongodb"
 aliases = ["mongo"]
 want = "Use MongoDB"
+ask = { question = "database", label = "MongoDB" }
 crates = ["ulo-db-mongodb"]
 third_party = ['mongodb = "3.9"']
 config = { path = "mongodb", key = "uri", value = "mongodb://localhost:27017" }
@@ -514,6 +546,7 @@ needs_running = { name = "MongoDB", start = "docker run --rm -p 27017:27017 mong
 [[capability]]
 id = "redis-store"
 want = "Keep data in Redis"
+ask = { question = "database", label = "Redis" }
 crates = ["ulo-db-redis"]
 third_party = ['redis = { version = "1", features = ["aio", "connection-manager", "tokio-comp"] }']
 config = { path = "redis", key = "url", value = "redis://localhost:6379" }
