@@ -27,6 +27,8 @@ QUIET = ("docs", "test", "ci", "chore", "refactor")
 HEADING = re.compile(r"^## \[(?P<name>[^\]]+)\](?: - (?P<date>\S+))?$")
 LINK = re.compile(r"^\[(?P<name>[^\]]+)\]: \S+$")
 OPT_OUT = re.compile(r"^Changelog: none, \S", re.MULTILINE)
+# A line that begins a block of its own, so it continues no line above it.
+BLOCK = re.compile(r"\s*([-*+] |\d+\. |#{1,6} |```|\||>)")
 
 
 def sections(text):
@@ -118,12 +120,29 @@ def release(text, version, date):
     )
 
 
+def unwrap(body):
+    """`body` with each wrapped paragraph and list item on one line.
+
+    A GitHub release renders a newline inside one as a line break.
+    """
+    lines, fenced, open_block = [], False, False
+    for line in body.splitlines():
+        fence = line.lstrip().startswith("```")
+        if open_block and line.strip() and not BLOCK.match(line):
+            lines[-1] += " " + line.strip()
+            continue
+        lines.append(line)
+        fenced ^= fence
+        open_block = bool(line.strip()) and not fenced and not fence and not re.match(r"#{1,6} |\s*\|", line)
+    return "\n".join(lines)
+
+
 def notes(text, version):
     body = next((body for name, _, body in sections(text) if name == version), None)
     if body is None:
         raise SystemExit(f"{version} has no section")
     used = set(re.findall(r"\[(#\d+)\]", body))
-    return "\n".join([body, ""] + [line for name, line in links(text).items() if name in used]).rstrip() + "\n"
+    return "\n".join([unwrap(body), ""] + [line for name, line in links(text).items() if name in used]).rstrip() + "\n"
 
 
 def git(*args):
@@ -229,6 +248,16 @@ def self_test():
     expect("a release empties Unreleased", unreleased(released), "")
     expect("a release's notes", notes(released, "1.1.0"), "### Added\n\n- y\n")
     expect("notes carry their links", "[#1]: " in notes(released, "1.0.0"), True)
+    for what, wrapped, joined in (
+        ("a list item", "- a\n  b\n  (c)\n- d", "- a b (c)\n- d"),
+        ("a paragraph", "a\nb\n\nc", "a b\n\nc"),
+        ("a nested list", "- a\n  - b\n    c", "- a\n  - b c"),
+        ("a heading", "### Fixed\na", "### Fixed\na"),
+        ("a code block", "a\n```sh\nb\nc\n```\nd\ne", "a\n```sh\nb\nc\n```\nd e"),
+        ("a table", "| a |\n| b |", "| a |\n| b |"),
+    ):
+        expect(f"unwrapping {what}", unwrap(wrapped), joined)
+
     try:
         release(good, "1.1.0", "2000-02-03")
         failures.append("a release with nothing to say was allowed")
