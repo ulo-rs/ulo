@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -1269,6 +1269,28 @@ fn poll_listener<L: Future<Output = ()> + Unpin>(listener: &mut Option<L>, cx: &
     Poll::Ready(())
 }
 
+/// One message in flight. It is entered by the read loop, ahead of its task, so a `cancel` or a
+/// disconnect that arrives before the task has opened the execution is kept for it.
+struct Call {
+    id: Option<MessageId>,
+    exec: Option<ExecutionRef>,
+    /// Why the execution is cancelled as soon as it is attached.
+    cancelled: Option<CancelReason>,
+}
+
+impl Call {
+    fn cancel(&mut self, reason: CancelReason) {
+        match &self.exec {
+            Some(exec) => {
+                exec.cancel_with(reason);
+            }
+            None => {
+                self.cancelled.get_or_insert(reason);
+            }
+        }
+    }
+}
+
 /// A connection's messages in flight, shared with their tasks.
 struct Flight {
     /// The server's places, one held for each message counted in `handling`.
@@ -1281,7 +1303,7 @@ struct Flight {
     busy: AtomicUsize,
     /// Wakes the read loop, which registers before it reads the counts.
     progress: Event,
-    calls: Mutex<HashMap<u64, (Option<MessageId>, ExecutionRef)>>,
+    calls: Mutex<HashMap<u64, Call>>,
     next: AtomicU64,
     /// The server's [`AnswerHold`].
     answer_hold: AnswerHold,
@@ -1331,28 +1353,45 @@ impl Flight {
         self.busy.load(Ordering::Acquire) == 0
     }
 
-    fn register(&self, id: Option<MessageId>, exec: ExecutionRef) -> u64 {
+    fn calls(&self) -> MutexGuard<'_, HashMap<u64, Call>> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn register(&self, id: Option<MessageId>) -> u64 {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (id, exec));
+        self.calls().insert(key, Call { id, exec: None, cancelled: None });
         key
     }
 
-    fn unregister(&self, key: u64) {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+    /// Hands `key`'s message its execution, cancelling it at once if a `cancel` or a disconnect
+    /// came first.
+    fn attach(&self, key: u64, exec: ExecutionRef) {
+        if let Some(call) = self.calls().get_mut(&key) {
+            if let Some(reason) = call.cancelled {
+                exec.cancel_with(reason);
+            }
+            call.exec = Some(exec);
+        }
+    }
+
+    /// The call is handed back so it drops outside the lock: its execution reference may be the
+    /// last, and an extension's `Drop` then runs with it.
+    fn unregister(&self, key: u64) -> Option<Call> {
+        self.calls().remove(&key)
     }
 
     /// `ClientCancelled` on every message in flight with `id`.
     fn cancel(&self, id: &MessageId) {
-        for (call, exec) in self.calls.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            if call.as_ref() == Some(id) {
-                exec.cancel_with(CancelReason::ClientCancelled);
+        for call in self.calls().values_mut() {
+            if call.id.as_ref() == Some(id) {
+                call.cancel(CancelReason::ClientCancelled);
             }
         }
     }
 
     fn disconnected(&self) {
-        for (_, exec) in self.calls.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            exec.cancel_with(CancelReason::Disconnected);
+        for call in self.calls().values_mut() {
+            call.cancel(CancelReason::Disconnected);
         }
     }
 }
@@ -1365,12 +1404,20 @@ impl Drop for Flight {
     }
 }
 
-/// Counts one message down when its task ends, an aborted task included.
-struct Finished(Arc<Flight>);
+/// Takes one message out of the calls in flight and counts it down when its task ends, an
+/// aborted task included.
+struct Finished {
+    flight: Arc<Flight>,
+    key: u64,
+}
 
 impl Drop for Finished {
     fn drop(&mut self) {
-        self.0.finished();
+        let call = self.flight.unregister(self.key);
+        // Counted before the call drops: an extension whose `Drop` panics would skip the count,
+        // and the drain waits for it.
+        self.flight.finished();
+        drop(call);
     }
 }
 
@@ -1730,7 +1777,9 @@ fn received(
     if !flight.begin() {
         return Some(frame);
     }
-    tasks.spawn(turns.track(message(conn.clone(), Arc::clone(flight), event, head)));
+    // Entered here, in arrival order, so the frame read after this one finds it.
+    let key = flight.register(head.id.clone());
+    tasks.spawn(turns.track(message(conn.clone(), Arc::clone(flight), key, event, head)));
     None
 }
 
@@ -1778,8 +1827,8 @@ fn raw_inbox(
 /// A message without an `id` is fire-and-forget: success writes no ack and a failure writes the
 /// `error` envelope without an id. A handler that returns nothing answers a message with an id
 /// `{"id","complete":true}`.
-async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHandler<Ws>, HandlerFn)>, head: Head) {
-    let _finished = Finished(Arc::clone(&flight));
+async fn message(conn: Connection, flight: Arc<Flight>, key: u64, event: Option<(MountedHandler<Ws>, HandlerFn)>, head: Head) {
+    let _finished = Finished { flight: Arc::clone(&flight), key };
     let mut handling = Handling(Some(Arc::clone(&flight)));
     let gateway = Arc::clone(&conn.inner.gateway);
     let codec = gateway.settings().codec;
@@ -1796,7 +1845,7 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
     };
     conn.seed(&exec);
     let handle = exec.handle();
-    let registered = flight.register(id.clone(), handle.clone());
+    flight.attach(key, handle.clone());
     let cx = WsCx { inner: Arc::new(CxInner { exec: handle.clone(), conn: conn.clone(), event: name.clone(), id: id.clone(), data }) };
     let handler_name = event.as_ref().map(|(mounted, _)| format!("{}::{}", gateway.controller, mounted.name()));
     let call_span = span::call(conn.app(), &exec, span::Kind::Server, <Ws as Transport>::KEY, &name, handler_name.as_deref());
@@ -1809,10 +1858,7 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
                 Some(outcome) => outcome,
                 // Abandoned at the drain's end: the connection closes 1001 once no message is
                 // in flight, which is now.
-                None => {
-                    flight.unregister(registered);
-                    return;
-                }
+                None => return,
             }
         }
         None => {
@@ -1888,7 +1934,6 @@ async fn message(conn: Connection, flight: Arc<Flight>, event: Option<(MountedHa
         }
     }
     handling.done();
-    flight.unregister(registered);
 }
 
 /// `fut` until the drain's end cancels the execution with `CancelReason::Drain` while it runs:

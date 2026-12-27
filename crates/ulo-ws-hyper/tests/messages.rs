@@ -353,6 +353,30 @@ async fn cancel_cuts_off_a_streamed_answer_as_client_cancelled() {
     app.stop().await;
 }
 
+/// The two frames leave in one write, so the `cancel` is read before the message's task has run.
+#[tokio::test]
+async fn cancel_written_behind_its_message_cancels_it() {
+    let (app, ends) = start().await;
+    let mut socket = app.connect("/plain", &[]).await;
+    for id in 0..30 {
+        for frame in [json!({ "event": "tail", "id": id }), json!({ "event": "cancel", "id": id })] {
+            socket.feed(Message::text(frame.to_string())).await.expect("fed");
+        }
+        socket.flush().await.expect("sent");
+        let outcomes = ends.0.at_least(id + 1, "the cancelled stream's end").await;
+        assert_eq!(outcomes[id], StreamOutcome::CutOff(Some(ulo::CancelReason::ClientCancelled)));
+        // The stream's first item may have been written ahead of the cut.
+        send_json(&mut socket, &json!({ "event": "echo", "id": "next", "data": "next" })).await;
+        let mut answer = next_json(&mut socket).await;
+        if answer == json!({ "id": id, "data": 1 }) {
+            answer = next_json(&mut socket).await;
+        }
+        assert_eq!(answer, json!({ "id": "next", "data": "next" }));
+    }
+    hang_up(socket).await;
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn cancel_without_an_id_is_a_bad_request() {
     let (app, _) = start().await;
