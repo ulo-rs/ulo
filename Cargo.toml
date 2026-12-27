@@ -116,6 +116,7 @@ members = [
     "examples/39-one-app",
     "examples/40-socket-activation",
     "examples/41-one-guard-two-transports",
+    "examples/42-feature-folders",
 ]
 
 # `unsafe` is refused in every member but in the modules `ci/unsafe-allowed.txt` lists, each of which

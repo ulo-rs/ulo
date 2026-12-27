@@ -1,6 +1,6 @@
 # ulo examples
 
-Forty-one applications, one concept each, numbered in the order they are best read. The root
+Forty-two applications, one concept each, numbered in the order they are best read. The root
 [README](../README.md) lists them with one line each; every directory holds its own `README.md`
 saying what it shows and how to run it.
 

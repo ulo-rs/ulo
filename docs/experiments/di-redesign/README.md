@@ -5,7 +5,7 @@ without reference to the previous implementation, and the rebuild of the framewo
 
 On this branch the whole workspace is built to `DESIGN.md`: the core (`crates/ulo`, `crates/ulo-macros`),
 the transports (`transports/DESIGN.md`) and the integrations (`integrations/DESIGN.md`). The workspace
-tests pass, and `examples/` holds 41 runnable packages, one concept each, listed in the root `README.md`.
+tests pass, and `examples/` holds 42 runnable packages, one concept each, listed in the root `README.md`.
 
 - `CAPABILITIES.md` — the 48 capabilities and the constraints the design answers. The bracketed
   numbers in the design, such as [12], refer to this list.

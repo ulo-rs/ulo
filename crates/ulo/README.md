@@ -189,8 +189,8 @@ transports), and `ulo-cli` (`ulo new`, `ulo add`, `ulo generate`, `ulo dev`).
 [API docs](https://docs.rs/ulo).
 
 The documentation site, <https://ulo-rs.vercel.app/>, is the guide. The repository,
-<https://github.com/ulo-rs/ulo>, holds forty-one runnable examples in `examples/`, one concept each,
-from `01-hello` to `41-one-guard-two-transports`, and the design rationale in
+<https://github.com/ulo-rs/ulo>, holds forty-two runnable examples in `examples/`, one concept each,
+from `01-hello` to `42-feature-folders`, and the design rationale in
 `docs/experiments/di-redesign/DESIGN.md`.
 
 What each release changes is in the [changelog](https://github.com/ulo-rs/ulo/blob/master/CHANGELOG.md).

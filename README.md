@@ -274,6 +274,7 @@ transports), and `ulo-cli` (`ulo new`, `ulo add`, `ulo generate`, `ulo dev`).
 | `39-one-app` | HTTP, WebSocket, RPC and gRPC in one application |
 | `40-socket-activation` | Serving on a socket a supervisor opened |
 | `41-one-guard-two-transports` | One guard on an HTTP route and an RPC message |
+| `42-feature-folders` | One folder per feature, a global `Infra`, and a service one feature exports to another |
 
 ## License
 

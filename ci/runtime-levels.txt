@@ -310,3 +310,4 @@ ex-38-tracing                tokio-bound
 ex-39-one-app                tokio-bound
 ex-40-socket-activation      tokio-bound
 ex-41-one-guard-two-transports tokio-bound
+ex-42-feature-folders        tokio-bound
