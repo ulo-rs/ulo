@@ -3083,6 +3083,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex-42-feature-folders"
+version = "0.0.0"
+dependencies = [
+ "ex-support",
+ "tokio",
+ "ulo",
+ "ulo-http",
+ "ulo-http-hyper",
+ "ulo-runtime-tokio",
+]
+
+[[package]]
 name = "ex-support"
 version = "0.0.0"
 dependencies = [

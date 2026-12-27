@@ -15,4 +15,4 @@ Read first:
 - `src/lib.rs`: `Maintenance`, the guard generic over the transport, and the two controllers that both name it in `#[guards]`.
 - `tests/guard.rs`: the open handler is admitted on both transports; the shut one is refused on both, with every field each transport carries.
 
-Previous: [40 socket-activation](../40-socket-activation). Examples 16 (HTTP enhancers) and 25 (RPC basics) introduce each side.
+Previous: [40 socket-activation](../40-socket-activation). Examples 16 (HTTP enhancers) and 25 (RPC basics) introduce each side. Next: [42 feature folders](../42-feature-folders).
