@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package @@snake@@.v1;
+
+service @@pascal@@ {
+  rpc List(ListRequest) returns (ListReply);
+  rpc Find(FindRequest) returns (@@message@@);
+  rpc Create(CreateRequest) returns (@@message@@);
+  rpc Update(UpdateRequest) returns (@@message@@);
+  rpc Delete(DeleteRequest) returns (@@message@@);
+}
+
+message ListRequest {}
+
+message ListReply {
+  repeated @@message@@ items = 1;
+}
+
+message FindRequest {
+  uint64 id = 1;
+}
+
+message CreateRequest {
+  string name = 1;
+}
+
+// A field left out stays as it is.
+message UpdateRequest {
+  uint64 id = 1;
+  optional string name = 2;
+}
+
+message DeleteRequest {
+  uint64 id = 1;
+}
+
+message @@message@@ {
+  uint64 id = 1;
+  string name = 2;
+}

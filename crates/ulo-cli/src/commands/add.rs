@@ -747,9 +747,7 @@ fn write_one(catalog: &Catalog, capability: &Capability) -> String {
         "http" => feature("--http", "answers requests"),
         "ws" => feature("--ws", "answers WebSocket messages"),
         "graphql" => "  src/graphql.rs holds a query of its own; add a feature's query object to `Query` there.".to_owned(),
-        "grpc" => "  `ulo generate` writes no gRPC handler: write a `.proto` under proto/ and a controller for it, as\n  \
-                   https://github.com/ulo-rs/ulo/tree/master/examples/29-grpc-service does."
-            .to_owned(),
+        "grpc" => feature("--grpc", "answers gRPC calls"),
         _ if rpc => feature("--rpc", "answers messages"),
         _ => "  Write its handler in a feature's folder.".to_owned(),
     }

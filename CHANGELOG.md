@@ -9,6 +9,10 @@ any of them may break the one before.
 
 ### Added
 
+- `ulo-cli`: `ulo generate feature users --grpc` adds gRPC methods to a feature, with
+  `proto/users.proto` in the package `users.v1`, and five methods with `--crud`. A project that
+  serves gRPC gets them without the flag. It writes nothing where the build script would not compile
+  the new file, and prints the line to add. ([#575])
 - `ulo-cli`: in a terminal, `ulo new shop` with nothing named asks what the project answers, its
   message system and direction, and its database and library, then confirms; `ulo add` with nothing
   named asks what to add. `ulo add` shows its changes and asks before writing them. Each prints the
@@ -215,3 +219,4 @@ The first pre-release of the rebuilt framework.
 [#572]: https://github.com/ulo-rs/ulo/pull/572
 [#573]: https://github.com/ulo-rs/ulo/pull/573
 [#574]: https://github.com/ulo-rs/ulo/pull/574
+[#575]: https://github.com/ulo-rs/ulo/pull/575

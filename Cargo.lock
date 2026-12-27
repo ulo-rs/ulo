@@ -9013,6 +9013,7 @@ dependencies = [
  "command-fds",
  "dialoguer",
  "glob",
+ "heck 0.5.0",
  "ignore-files",
  "proc-macro2",
  "serde",

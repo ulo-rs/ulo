@@ -1,5 +1,6 @@
 //! `ulo generate feature`: a feature folder under `src/` with its handlers for the transports the
-//! project serves, and the two lines that reach it, added through [`crate::editor`].
+//! project serves, and the lines that reach it, added through [`crate::editor`]. gRPC handlers
+//! come with a `.proto`, which [`grpc`] holds.
 //!
 //! Every check comes before the first write, so a refused run leaves the project as it was.
 
@@ -18,6 +19,8 @@ use super::generate::{Names, check_identifier, names, pascal_case, snake_case};
 use super::render;
 use crate::editor::{self, Edit, ModuleAt, Staged, Table};
 
+mod grpc;
+
 /// Crates that serve HTTP inside another framework's server, so that `main` names no server.
 pub(super) const HOSTS: [&str; 5] = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"];
 
@@ -30,7 +33,7 @@ const TAKEN: [&str; 26] = [
 
 /// The modules a feature's own module declares. A feature of one of these names would hold a
 /// module of its own name, which clippy refuses.
-const PARTS: [&str; 6] = ["dto", "error", "http", "rpc", "service", "ws"];
+const PARTS: [&str; 7] = ["dto", "error", "grpc", "http", "rpc", "service", "ws"];
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default)]
@@ -39,6 +42,7 @@ pub(super) struct Options {
     pub(super) http: bool,
     pub(super) rpc: bool,
     pub(super) ws: bool,
+    pub(super) grpc: bool,
     pub(super) crud: bool,
     pub(super) entity: Option<String>,
     pub(super) no_edit: bool,
@@ -50,6 +54,7 @@ enum Transport {
     Http,
     Rpc,
     Ws,
+    Grpc,
 }
 
 impl Transport {
@@ -58,6 +63,7 @@ impl Transport {
             Transport::Http => "http",
             Transport::Rpc => "rpc",
             Transport::Ws => "ws",
+            Transport::Grpc => "grpc",
         }
     }
 
@@ -66,6 +72,7 @@ impl Transport {
             Transport::Http => "Http",
             Transport::Rpc => "Rpc",
             Transport::Ws => "Ws",
+            Transport::Grpc => "Grpc",
         }
     }
 
@@ -74,6 +81,7 @@ impl Transport {
             Transport::Http => "ulo-http",
             Transport::Rpc => "ulo-rpc",
             Transport::Ws => "ulo-ws",
+            Transport::Grpc => "ulo-grpc",
         }
     }
 
@@ -85,6 +93,8 @@ impl Transport {
             (Transport::Rpc, true) => include_str!("../templates/generate/feature/rpc_crud.rs"),
             (Transport::Ws, false) => include_str!("../templates/generate/feature/ws.rs"),
             (Transport::Ws, true) => include_str!("../templates/generate/feature/ws_crud.rs"),
+            (Transport::Grpc, false) => include_str!("../templates/generate/feature/grpc.rs"),
+            (Transport::Grpc, true) => include_str!("../templates/generate/feature/grpc_crud.rs"),
         }
     }
 }
@@ -119,13 +129,41 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
     let served = served(root, &dependency_names(&manifest, &["dependencies"]))?;
     let transports = chosen(root, options, &served, &dependencies)?;
     let entity = entity(options.entity.as_deref(), snake, ask)?;
-    if ["Service", "Error", "Module", "Http", "Rpc", "Ws"].iter().any(|part| entity == format!("{}{part}", names.pascal)) {
+    let serves_grpc = transports.contains(&Transport::Grpc);
+    // In a `.proto` the entity is a message, beside the service and the requests.
+    let message = grpc::message(&entity);
+    // `Message` and `From` are written in `grpc.rs`, where the entity's type is imported.
+    let in_proto = serves_grpc
+        && (["Message", "From"].contains(&entity.as_str())
+            || message == grpc::message(&names.pascal)
+            || grpc::messages(options.crud).contains(&message.as_str()));
+    let suffixed = ["Service", "Error", "Module", "Http", "Rpc", "Ws", "Grpc"];
+    if in_proto || suffixed.iter().any(|part| entity == format!("{}{part}", names.pascal)) {
         bail!("`{entity}` is a name the generated files already use; pass `--entity` with another");
     }
-    let files = files(&names, &entity, &transports, options.crud)?;
+    let proto = grpc::proto_file(snake);
+    let mut script = None;
+    if serves_grpc {
+        grpc::package(snake)?;
+        if grpc::messages(options.crud).contains(&names.pascal.as_str()) {
+            bail!("`{}` is a message of the feature's own `.proto`, which its service would also be named; choose another name", names.pascal);
+        }
+        grpc::free(root, snake)?;
+        script = Some(grpc::script(root, &manifest, &proto)?);
+    }
+    let mut files = files(&names, &entity, &transports, options.crud)?;
+    if script == Some(grpc::Script::Absent) {
+        files.push(("build.rs".to_owned(), super::compose::template("grpc/build.rs")?.to_owned()));
+    }
     let package = manifest.get("package").and_then(toml::Value::as_table);
     let edition = package.and_then(|package| package.get("edition")).and_then(toml::Value::as_str).unwrap_or("2024");
-    let files: Vec<(String, String)> = files.into_iter().map(|(path, text)| (path, formatted(root, edition, text))).collect();
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, text)| match path.ends_with(".rs") {
+            true => (path, formatted(root, edition, text)),
+            false => (path, text),
+        })
+        .collect();
 
     let mut edits: Vec<Edit> =
         files.iter().map(|(file, content)| Edit::Create { file: file.clone(), content: content.clone() }).collect();
@@ -136,6 +174,9 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
     others.push(dependency(r#"serde = { version = "1", features = ["derive"] }"#));
     if options.crud {
         others.push(dependency(r#"thiserror = "2""#));
+    }
+    if serves_grpc {
+        others.push(Edit::Dependency { table: Table::BuildDependencies, line: format!("ulo-build = \"={VERSION}\"") });
     }
     let (crate_root, module) = placement(root, &manifest);
     others.push(Edit::Mod { file: crate_root, name: snake.to_owned(), public: false });
@@ -149,16 +190,40 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
     if !options.no_edit {
         edits.append(&mut others);
     }
-    let changes = staged.stage(&edits).map_err(|refusal| {
-        let mut message = String::new();
-        for (file, reason) in &refusal.reasons {
-            message.push_str(&format!("{file}: {reason}\n"));
+    let missed = match &script {
+        Some(grpc::Script::Misses { file, why }) => Some((file.as_str(), why.as_str())),
+        _ => None,
+    };
+    let staging = staged.stage(&edits);
+    let changes = match staging {
+        Ok(changes) if options.no_edit || missed.is_none() => changes,
+        staging => {
+            let mut message = String::new();
+            for (file, reason) in staging.err().into_iter().flat_map(|refusal| refusal.reasons) {
+                message.push_str(&format!("{file}: {reason}\n"));
+            }
+            if let Some((file, why)) = missed {
+                message.push_str(&format!("{file}: {why}\n"));
+            }
+            message.push_str("Nothing was written. `--no-edit` writes the feature's files and leaves these to you:\n");
+            if let Some((file, _)) = missed {
+                message.push_str(&grpc::by_hand(file, &proto));
+            }
+            let project = Staged::new(root);
+            message.push_str(&by_hand(missing(&project, &edits).filter(|edit| !matches!(edit, Edit::Create { .. }))));
+            if missed.is_some() {
+                let others: Vec<String> = transports
+                    .iter()
+                    .filter(|transport| **transport != Transport::Grpc)
+                    .map(|transport| format!("--{}", transport.file()))
+                    .collect();
+                if !others.is_empty() {
+                    message.push_str(&format!("`{}` writes the feature without gRPC.\n", others.join(" ")));
+                }
+            }
+            bail!(message.trim_end().to_owned());
         }
-        message.push_str("Nothing was written. `--no-edit` writes the feature's files and leaves these to you:\n");
-        let project = Staged::new(root);
-        message.push_str(&by_hand(missing(&project, &edits).filter(|edit| !matches!(edit, Edit::Create { .. }))));
-        anyhow::anyhow!(message.trim_end().to_owned())
-    })?;
+    };
 
     let width = changes.iter().map(|change| change.file.len()).max().unwrap_or(0) + 2;
     let mut report = format!("Entity: {entity}\n");
@@ -174,6 +239,10 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
     }
     if options.no_edit {
         report.push_str("\nAdd these by hand, without which the feature is not part of the application:\n");
+        if let Some((file, why)) = missed {
+            report.push_str(&format!("{file} {why}.\n"));
+            report.push_str(&grpc::by_hand(file, &proto));
+        }
         report.push_str(&by_hand(missing(&Staged::new(root), &others)));
     }
     if options.dry_run {
@@ -389,7 +458,12 @@ pub(super) fn names_item(tokens: TokenStream, krate: &str, item: &str) -> bool {
 /// The transports to write handlers for: those named, or else every one the project serves. In the
 /// order the catalog lists them, which is the order of the module's `controllers`.
 fn chosen(root: &Path, options: &Options, served: &Served, dependencies: &BTreeSet<String>) -> Result<Vec<Transport>> {
-    let asked = [(Transport::Http, options.http, served.http), (Transport::Ws, options.ws, served.ws), (Transport::Rpc, options.rpc, served.rpc)];
+    let asked = [
+        (Transport::Http, options.http, served.http),
+        (Transport::Ws, options.ws, served.ws),
+        (Transport::Grpc, options.grpc, served.grpc),
+        (Transport::Rpc, options.rpc, served.rpc),
+    ];
     let named = asked.iter().any(|(_, named, _)| *named);
     let chosen: Vec<Transport> = asked
         .iter()
@@ -397,11 +471,10 @@ fn chosen(root: &Path, options: &Options, served: &Served, dependencies: &BTreeS
         .map(|(transport, ..)| *transport)
         .collect();
     if chosen.is_empty() {
-        let grpc = match served.grpc {
-            true => " It serves gRPC, which `generate feature` does not write yet.",
-            false => "",
-        };
-        bail!("This project serves no HTTP, RPC or WebSocket.{grpc} Name one with --http, --rpc or --ws to see what it needs.");
+        bail!(
+            "This project serves no HTTP, gRPC, RPC or WebSocket. Name one with --http, --grpc, --rpc or --ws to see \
+             what it needs."
+        );
     }
     let missing: Vec<Transport> = asked
         .iter()
@@ -443,6 +516,10 @@ fn unserved(
                 }
                 wanted.push(capability("ws")?);
             }
+            Transport::Grpc => {
+                said.push("gRPC");
+                wanted.push(capability("grpc")?);
+            }
             Transport::Rpc => {
                 said.push("RPC");
                 // A link the manifest already names, as a client's does, or else TCP.
@@ -476,6 +553,9 @@ fn unserved(
     for capability in wanted {
         for name in &capability.crates {
             edits.push(Edit::Dependency { table: Table::Dependencies, line: format!("{name} = \"={VERSION}\"") });
+        }
+        for name in &capability.build {
+            edits.push(Edit::Dependency { table: Table::BuildDependencies, line: format!("{name} = \"={VERSION}\"") });
         }
         if let (Some(server), Some(setting)) = (&capability.server, &capability.config) {
             edits.push(Edit::Config {
@@ -542,14 +622,17 @@ fn files(names: &Names, entity: &str, transports: &[Transport], crud: bool) -> R
     let Names { pascal, snake, route, .. } = names;
     let words = snake_case(entity).replace('_', " ");
     // `Classify` is one trait, offered by every transport crate; the first the feature uses names it.
-    let classify = [Transport::Http, Transport::Rpc, Transport::Ws]
+    let classify = [Transport::Http, Transport::Rpc, Transport::Ws, Transport::Grpc]
         .into_iter()
         .find(|transport| transports.contains(transport))
         .map_or("ulo_http", |transport| match transport {
             Transport::Http => "ulo_http",
             Transport::Rpc => "ulo_rpc",
             Transport::Ws => "ulo_ws",
+            Transport::Grpc => "ulo_grpc",
         });
+    let message = grpc::message(entity);
+    let module = grpc::marker_module(pascal);
     let mut modules = vec!["mod dto;".to_owned(), "mod service;".to_owned()];
     if crud {
         modules.push("mod error;".to_owned());
@@ -571,6 +654,8 @@ fn files(names: &Names, entity: &str, transports: &[Transport], crud: bool) -> R
         ("classify", classify),
         ("modules", modules.as_str()),
         ("controllers", controllers.as_str()),
+        ("message", message.as_str()),
+        ("module", module.as_str()),
     ];
 
     let mut templates = vec![
@@ -595,6 +680,13 @@ fn files(names: &Names, entity: &str, transports: &[Transport], crud: bool) -> R
     }
     for transport in transports {
         templates.push((format!("src/{snake}/{}.rs", transport.file()), transport.template(crud)));
+    }
+    if transports.contains(&Transport::Grpc) {
+        let proto = match crud {
+            true => include_str!("../templates/generate/feature/feature_crud.proto"),
+            false => include_str!("../templates/generate/feature/feature.proto"),
+        };
+        templates.push((grpc::proto_file(snake), proto));
     }
     templates.into_iter().map(|(path, template)| Ok((path, render(template, &slots)?))).collect()
 }
