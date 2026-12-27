@@ -1,7 +1,7 @@
 //! What a project is made of: `catalog.toml`, the words that name its capabilities, and the edits
 //! that add one of them to a project.
 //!
-//! [`additions`] is the one description of what a capability adds. It answers [`Edit`]s, so what a
+//! [`parts`] is the one description of what a capability adds. It answers [`Edit`]s, so what a
 //! project gains does not depend on the order its capabilities were added in.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,22 @@ pub(super) struct Capability {
 }
 
 impl Capability {
+    /// The shortest word that names it: its first alias, or its id. `websocket`, longer than
+    /// `ws`, is not one.
+    pub(super) fn word(&self) -> &str {
+        self.aliases.first().filter(|alias| alias.len() < self.id.len()).unwrap_or(&self.id)
+    }
+
+    /// The tags of which a project holds at most one.
+    pub(super) fn excludes(&self) -> &[String] {
+        &self.excludes
+    }
+
+    /// The crates it takes, and the features it asks of each.
+    pub(super) fn required(&self) -> impl Iterator<Item = (&str, &[String])> {
+        self.crates.iter().map(|name| (name.as_str(), self.features.get(name).map(Vec::as_slice).unwrap_or_default()))
+    }
+
     /// Whether the client it binds is one of another service, not of a database.
     pub(super) fn settings_client(&self) -> bool {
         self.client.is_some() && self.settings
@@ -125,6 +141,8 @@ fn yes() -> bool {
 pub(super) struct Extra {
     pub(super) path: String,
     pub(super) template: String,
+    /// The template in its place when the capability's sample handler is not written.
+    without_sample: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,9 +199,9 @@ impl Catalog {
                 }
                 refused.push(message);
             } else if self.by_hand.iter().any(|row| row.words.contains(word)) {
-                let mut message = format!("`{word}` is added by hand; `ulo new` does not write it.");
+                let mut message = format!("`{word}` is added by hand; the CLI does not write it.");
                 if word.contains("smol") {
-                    message.push_str(" `ulo new` writes tokio projects only.");
+                    message.push_str(" The CLI writes tokio projects only.");
                 }
                 for row in self.by_hand.iter().filter(|row| row.words.contains(word)) {
                     message.push_str(&format!("\n  {}: {SOURCE}/{}", row.want, row.see));
@@ -220,7 +238,7 @@ impl Catalog {
     }
 
     /// Every id, with its aliases.
-    fn listing(&self) -> String {
+    pub(super) fn listing(&self) -> String {
         let named: Vec<String> = self
             .capabilities
             .iter()
@@ -265,19 +283,24 @@ pub(super) fn version_number(version: &str) -> (u32, u32) {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
 }
 
+/// Why a project cannot hold `second` beside `first`, both of which carry `tag`.
+pub(super) fn excluded(first: &str, second: &str, tag: &str) -> String {
+    let (both, other) = match tag {
+        "sql-store" => ("SQL stores", format!("{SOURCE}/examples/36-db-two-instances binds a second one")),
+        "served-link" => ("RPC servers", format!("a second is added by hand, with a link from {SOURCE}/examples/28-rpc-links")),
+        "rpc-client" => ("RPC clients", "`RpcClientModule::keyed` binds a second one by hand".to_owned()),
+        _ => ("of one kind", "a second one is added by hand".to_owned()),
+    };
+    format!("`{first}` and `{second}` are both {both}, and the CLI writes one: {other}.")
+}
+
 /// Refuses two capabilities of which a project takes one.
 pub(super) fn exclusions(chosen: &[&Capability]) -> Result<()> {
     let mut taken: BTreeMap<&str, &str> = BTreeMap::new();
     for capability in chosen {
         for tag in &capability.excludes {
             if let Some(first) = taken.insert(tag, &capability.id) {
-                let (both, second) = match tag.as_str() {
-                    "sql-store" => ("SQL stores", format!("{SOURCE}/examples/36-db-two-instances binds a second one")),
-                    "served-link" => ("RPC servers", format!("a second is added by hand, with a link from {SOURCE}/examples/28-rpc-links")),
-                    "rpc-client" => ("RPC clients", "`RpcClientModule::keyed` binds a second one by hand".to_owned()),
-                    _ => ("of one kind", "a second one is added by hand".to_owned()),
-                };
-                bail!("`{first}` and `{}` are both {both}, and `ulo new` writes one: {second}.", capability.id);
+                bail!(excluded(first, &capability.id, tag));
             }
         }
     }
@@ -308,6 +331,7 @@ pub(super) fn notes(chosen: &[&Capability]) -> Vec<String> {
 pub(super) fn template(path: &str) -> Result<&'static str> {
     Ok(match path {
         "graphql/api.rs" => include_str!("../templates/new/graphql/api.rs"),
+        "graphql/api_alone.rs" => include_str!("../templates/new/graphql/api_alone.rs"),
         "greetings/graphql.rs" => include_str!("../templates/new/greetings/graphql.rs"),
         "greetings/grpc.rs" => include_str!("../templates/new/greetings/grpc.rs"),
         "greetings/http.rs" => include_str!("../templates/new/greetings/http.rs"),
@@ -333,16 +357,58 @@ fn imported(statement: &str) -> Option<String> {
     squashed.strip_prefix("m.import(").and_then(|rest| rest.strip_suffix(");")).map(str::to_owned)
 }
 
-/// What adding the capability `asked`, and every one it needs, is to a project laid out as
-/// `ulo new` lays one out. A capability that another one needs brings its server and its crates,
-/// and not its sample. Edits a project already holds change nothing.
+/// Where a project holds what a capability's lines are added to.
+pub(super) struct Layout {
+    /// The file that declares the modules: `src/main.rs`, or the library's root.
+    pub(super) crate_root: String,
+    /// The root module.
+    pub(super) root: ModuleAt,
+    /// The file that hands the servers to the runtime.
+    pub(super) serving: String,
+}
+
+impl Layout {
+    /// A project as `ulo new` writes it.
+    pub(super) fn generated() -> Layout {
+        let main = || "src/main.rs".to_owned();
+        Layout { crate_root: main(), root: ModuleAt::Root { main: main() }, serving: main() }
+    }
+}
+
+/// What one capability adds to a project.
+pub(super) struct Parts {
+    /// The dependencies, the settings, and the lines that serve or bind it.
+    pub(super) plumbing: Vec<Edit>,
+    /// The handler of the sample feature and the lines that reach it; empty for a capability with
+    /// none.
+    pub(super) sample: Vec<Edit>,
+}
+
+/// What adding the capability `asked`, and every one it needs, is to a project as `ulo new` writes
+/// one. A capability that another one needs brings its server and its crates, and not its sample.
+/// Edits a project already holds change nothing.
 pub(super) fn additions(catalog: &Catalog, asked: &str) -> Result<Vec<Edit>> {
-    let main = || "src/main.rs".to_owned();
+    let layout = Layout::generated();
+    let mut edits = Vec::new();
+    for capability in catalog.closure(&[asked.to_owned()])? {
+        let parts = parts(catalog, capability, &layout, true)?;
+        edits.extend(parts.plumbing);
+        if capability.id == asked {
+            edits.extend(parts.sample);
+        }
+    }
+    Ok(edits)
+}
+
+/// What adding `capability` alone is to a project laid out as `layout`. `sampled` is whether its
+/// sample handler is written too, which decides between the two forms of a file that names it.
+pub(super) fn parts(catalog: &Catalog, capability: &Capability, layout: &Layout, sampled: bool) -> Result<Parts> {
     let infra = || "src/infra.rs".to_owned();
     let greetings = || "src/greetings.rs".to_owned();
     let named = |file: String, name: &str| ModuleAt::Named { file, name: name.into() };
     let mut edits = Vec::new();
-    for capability in catalog.closure(&[asked.to_owned()])? {
+    let mut handler = Vec::new();
+    {
         // What comes after this capability in the catalog, in front of which its lines go.
         let at = catalog.capabilities.iter().position(|other| other.id == capability.id).map_or(0, |at| at + 1);
         let later = &catalog.capabilities[at..];
@@ -383,7 +449,7 @@ pub(super) fn additions(catalog: &Catalog, asked: &str) -> Result<Vec<Edit>> {
         }
         if let Some(server) = &capability.server {
             edits.push(Edit::Server {
-                file: main(),
+                file: layout.serving.clone(),
                 expr: server.clone(),
                 before: later
                     .iter()
@@ -414,14 +480,14 @@ pub(super) fn additions(catalog: &Catalog, asked: &str) -> Result<Vec<Edit>> {
                 .collect();
             // The features come after whatever the application serves as a whole.
             before.push("crate::".into());
-            edits.push(Edit::Register { module: ModuleAt::Root { main: main() }, statement: statement.clone(), before });
+            edits.push(Edit::Register { module: layout.root.clone(), statement: statement.clone(), before });
         }
 
-        if let Some(sample) = capability.sample.as_ref().filter(|_| capability.id == asked) {
+        if let Some(sample) = &capability.sample {
             let module = sample.file.trim_end_matches(".rs");
-            edits.push(Edit::Mod { file: greetings(), name: module.to_owned(), public: !sample.controller });
+            handler.push(Edit::Mod { file: greetings(), name: module.to_owned(), public: !sample.controller });
             if sample.controller {
-                edits.push(Edit::Register {
+                handler.push(Edit::Register {
                     module: named(greetings(), "GreetingsModule"),
                     statement: format!("m.controller::<{module}::{}>();", sample.ty),
                     before: later
@@ -431,7 +497,7 @@ pub(super) fn additions(catalog: &Catalog, asked: &str) -> Result<Vec<Edit>> {
                         .collect(),
                 });
             }
-            edits.push(Edit::Create {
+            handler.push(Edit::Create {
                 file: format!("src/greetings/{}", sample.file),
                 content: template(&format!("greetings/{}", sample.file))?.to_owned(),
             });
@@ -439,11 +505,12 @@ pub(super) fn additions(catalog: &Catalog, asked: &str) -> Result<Vec<Edit>> {
         for extra in &capability.files {
             let module = extra.path.strip_prefix("src/").and_then(|path| path.strip_suffix(".rs")).filter(|name| !name.contains('/'));
             if let Some(name) = module {
-                edits.push(Edit::Mod { file: main(), name: name.to_owned(), public: false });
+                edits.push(Edit::Mod { file: layout.crate_root.clone(), name: name.to_owned(), public: false });
             }
-            let content = render(template(&extra.template)?, &[("version", VERSION)])?;
+            let from = extra.without_sample.as_ref().filter(|_| !sampled).unwrap_or(&extra.template);
+            let content = render(template(from)?, &[("version", VERSION)])?;
             edits.push(Edit::Create { file: extra.path.clone(), content });
         }
     }
-    Ok(edits)
+    Ok(Parts { plumbing: edits, sample: handler })
 }

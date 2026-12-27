@@ -12,13 +12,14 @@ use anyhow::{Context, Result, bail};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 
+use super::add;
 use super::compose::{Capability, Catalog, VERSION};
 use super::generate::{Names, check_identifier, names, pascal_case, snake_case};
 use super::render;
 use crate::editor::{self, Edit, ModuleAt, Staged, Table};
 
 /// Crates that serve HTTP inside another framework's server, so that `main` names no server.
-const HOSTS: [&str; 5] = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"];
+pub(super) const HOSTS: [&str; 5] = ["ulo-http-axum", "ulo-http-actix", "ulo-http-poem", "ulo-http-rocket", "ulo-http-salvo"];
 
 /// Type names the generated files already use, which an entity of the same name would hide.
 const TAKEN: [&str; 26] = [
@@ -154,7 +155,8 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
             message.push_str(&format!("{file}: {reason}\n"));
         }
         message.push_str("Nothing was written. `--no-edit` writes the feature's files and leaves these to you:\n");
-        message.push_str(&by_hand(missing(root, &edits).filter(|edit| !matches!(edit, Edit::Create { .. }))));
+        let project = Staged::new(root);
+        message.push_str(&by_hand(missing(&project, &edits).filter(|edit| !matches!(edit, Edit::Create { .. }))));
         anyhow::anyhow!(message.trim_end().to_owned())
     })?;
 
@@ -172,7 +174,7 @@ pub(super) fn run(root: &Path, options: &Options, ask: impl FnOnce(&str) -> Resu
     }
     if options.no_edit {
         report.push_str("\nAdd these by hand, without which the feature is not part of the application:\n");
-        report.push_str(&by_hand(missing(root, &others)));
+        report.push_str(&by_hand(missing(&Staged::new(root), &others)));
     }
     if options.dry_run {
         report.push_str("\nNothing was written (--dry-run).");
@@ -192,7 +194,7 @@ fn string_at<'a>(table: Option<&'a toml::Value>, key: &str) -> Option<&'a str> {
 
 /// The file that takes the feature's `mod` line, and the module that imports it. In a project with
 /// a library, both are the library's unless `main.rs` declares the root module's tree itself.
-fn placement(root: &Path, manifest: &toml::Table) -> (String, ModuleAt) {
+pub(super) fn placement(root: &Path, manifest: &toml::Table) -> (String, ModuleAt) {
     let main = "src/main.rs".to_owned();
     let lib = manifest.get("lib");
     let lib_file = string_at(lib, "path").unwrap_or("src/lib.rs").to_owned();
@@ -222,15 +224,18 @@ fn placement(root: &Path, manifest: &toml::Table) -> (String, ModuleAt) {
 }
 
 /// The edits the project does not already hold, one that cannot be placed among them.
-fn missing<'a>(root: &'a Path, edits: &'a [Edit]) -> impl Iterator<Item = &'a Edit> {
-    edits.iter().filter(move |edit| {
-        let alone = Staged::new(root).stage(std::slice::from_ref(*edit));
+pub(super) fn missing<'a>(
+    project: &'a Staged,
+    edits: impl IntoIterator<Item = &'a Edit> + 'a,
+) -> impl Iterator<Item = &'a Edit> {
+    edits.into_iter().filter(move |edit| {
+        let alone = project.clone().stage(std::slice::from_ref(*edit));
         !matches!(alone, Ok(changes) if changes.iter().all(|change| !change.changed))
     })
 }
 
 /// The edits as lines under the file each goes in.
-fn by_hand<'a>(edits: impl Iterator<Item = &'a Edit>) -> String {
+pub(super) fn by_hand<'a>(edits: impl Iterator<Item = &'a Edit>) -> String {
     let mut files: Vec<(String, String)> = Vec::new();
     for edit in edits {
         let (file, added) = edit.by_hand();
@@ -271,7 +276,7 @@ fn check_version(manifest: &toml::Table, no_edit: bool) -> Result<()> {
 }
 
 /// The crates `tables` of the manifest list, as the names code refers to them by.
-fn dependency_names(manifest: &toml::Table, tables: &[&str]) -> BTreeSet<String> {
+pub(super) fn dependency_names(manifest: &toml::Table, tables: &[&str]) -> BTreeSet<String> {
     tables
         .iter()
         .filter_map(|table| manifest.get(*table).and_then(toml::Value::as_table))
@@ -280,17 +285,17 @@ fn dependency_names(manifest: &toml::Table, tables: &[&str]) -> BTreeSet<String>
 }
 
 #[derive(Debug, Default)]
-struct Served {
-    http: bool,
-    rpc: bool,
-    ws: bool,
-    grpc: bool,
+pub(super) struct Served {
+    pub(super) http: bool,
+    pub(super) rpc: bool,
+    pub(super) ws: bool,
+    pub(super) grpc: bool,
 }
 
 /// What the project's code serves, outside its tests and its `src/bin` programs: a transport is served once its server type,
 /// or `WsModule` for gateways on the HTTP port, is named anywhere under `src/`, however the
 /// server is then handed over.
-fn served(root: &Path, dependencies: &BTreeSet<String>) -> Result<Served> {
+pub(super) fn served(root: &Path, dependencies: &BTreeSet<String>) -> Result<Served> {
     let mut code = Vec::new();
     let mut tests = Vec::new();
     let bin = root.join("src/bin");
@@ -348,7 +353,7 @@ fn item_attributes(item: &syn::Item) -> &[syn::Attribute] {
 }
 
 /// Every `.rs` file below `dir`.
-fn sources(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn sources(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let entries = std::fs::read_dir(dir).with_context(|| format!("Failed to read {}", dir.display()))?;
     for entry in entries {
@@ -364,7 +369,7 @@ fn sources(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Whether `tokens` hold `krate::item`, or `item` in a `krate::{..}` group.
-fn names_item(tokens: TokenStream, krate: &str, item: &str) -> bool {
+pub(super) fn names_item(tokens: TokenStream, krate: &str, item: &str) -> bool {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let colon = |tree: Option<&TokenTree>| matches!(tree, Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
     let is_item = |tree: &TokenTree| matches!(tree, TokenTree::Ident(ident) if ident == item);
@@ -409,7 +414,8 @@ fn chosen(root: &Path, options: &Options, served: &Served, dependencies: &BTreeS
     Ok(chosen)
 }
 
-/// The refusal for a transport no server of the project answers, with the lines that add one.
+/// The refusal for a transport no server of the project answers, with the command that adds one,
+/// or the lines where the manifest already holds what it would add.
 fn unserved(
     root: &Path,
     transports: &[Transport],
@@ -423,7 +429,6 @@ fn unserved(
     };
     let mut edits = Vec::new();
     let mut said = Vec::new();
-    let mut note = "";
     let mut wanted: Vec<&Capability> = Vec::new();
     for transport in transports {
         match transport {
@@ -444,12 +449,29 @@ fn unserved(
                 let present = ["nats", "redis", "rabbitmq", "mqtt", "kafka", "udp"]
                     .into_iter()
                     .find(|link| dependencies.contains(&format!("ulo_rpc_{link}")));
-                if present.is_none() {
-                    note = "\nThese are TCP's lines. Every other link has a crate, `ulo-rpc-<link>`, and a server of its own.";
-                }
                 wanted.push(capability(&format!("rpc-{}", present.unwrap_or("tcp")))?);
             }
         }
+    }
+    let project = Staged::new(root);
+    let held = add::present(&catalog, &project)?;
+    let head = format!(
+        "This project serves no {}, and an application does not start with handlers no server answers. Nothing was \
+         written.",
+        said.join(" and no ")
+    );
+    if wanted.iter().all(|capability| held.iter().all(|other| other.id != capability.id)) {
+        let words: Vec<&str> = wanted
+            .iter()
+            // `ws` brings `http` with it.
+            .filter(|capability| capability.id != "http" || !wanted.iter().any(|other| other.needs.contains(&capability.id)))
+            .map(|capability| capability.word())
+            .collect();
+        let note = match transports.contains(&Transport::Rpc) {
+            true => "\n`ulo add --list` names the other links.",
+            false => "",
+        };
+        return Ok(anyhow::anyhow!("{head} Add it first:\n  ulo add {}{note}", words.join(" ")));
     }
     for capability in wanted {
         for name in &capability.crates {
@@ -480,12 +502,7 @@ fn unserved(
             });
         }
     }
-    Ok(anyhow::anyhow!(
-        "This project serves no {}, and an application does not start with handlers no server answers. Nothing was \
-         written. Add these first:\n{}{note}",
-        said.join(" and no "),
-        by_hand(missing(root, &edits)).trim_end(),
-    ))
+    Ok(anyhow::anyhow!("{head} Add these first:\n{}", by_hand(missing(&project, &edits)).trim_end()))
 }
 
 /// `users` to `user`, where dropping the `s` is safe: not after `s`, `u`, `i` or `w`, and not from

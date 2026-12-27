@@ -375,7 +375,7 @@ fn summary(catalog: &Catalog, name: &str, ids: &[String], added: &[String], plan
 }
 
 /// The version `rustc --version` printed in `output`, when it is older than `needed`.
-fn older_compiler(output: &str, needed: &str) -> Option<String> {
+pub(super) fn older_compiler(output: &str, needed: &str) -> Option<String> {
     let installed = output.split_whitespace().nth(1)?;
     (compose::version_number(installed) < compose::version_number(needed)).then(|| installed.to_owned())
 }

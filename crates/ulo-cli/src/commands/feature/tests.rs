@@ -147,18 +147,19 @@ fn classify_comes_from_the_first_transport_the_feature_uses() {
 }
 
 #[test]
-fn a_transport_no_server_answers_is_refused_with_the_lines_that_add_one() {
-    let project = Project::new(Transport::Http);
-    let why = project.refused(&Options { rpc: true, ..feature("users") });
-    for line in ["serves no RPC", "ulo-rpc-tcp", "[rpc.tcp]", "ulo_rpc::Server::new(", "src/main.rs"] {
-        assert!(why.contains(line), "no `{line}`:\n{why}");
-    }
-    let why = project.refused(&Options { ws: true, ..feature("users") });
-    assert!(why.contains("ulo-ws") && why.contains("m.import(ulo_ws::WsModule::for_root());"), "{why}");
-    assert!(!why.contains("ulo-http-hyper"), "HTTP is served already:\n{why}");
-
-    let why = Project::new(Transport::RpcNats).refused(&Options { http: true, ..feature("users") });
-    assert!(why.contains("ulo-http-hyper"), "{why}");
+fn a_transport_no_server_answers_is_refused_with_the_command_that_adds_one() {
+    let command = |project: &Project, options: Options| {
+        let why = project.refused(&options);
+        let line = why.lines().find_map(|line| line.trim().strip_prefix("ulo add ")).map(str::to_owned);
+        line.unwrap_or_else(|| panic!("no command:\n{why}"))
+    };
+    let http = Project::new(Transport::Http);
+    assert_eq!(command(&http, Options { rpc: true, ..feature("users") }), "tcp");
+    assert_eq!(command(&http, Options { ws: true, ..feature("users") }), "ws");
+    let nats = Project::new(Transport::RpcNats);
+    assert_eq!(command(&nats, Options { http: true, ..feature("users") }), "http");
+    // `ws` brings `http`.
+    assert_eq!(command(&nats, Options { ws: true, ..feature("users") }), "ws");
 }
 
 #[test]
@@ -166,7 +167,19 @@ fn the_link_a_client_already_uses_is_the_one_named() {
     let project = Project::new(Transport::Http);
     project.replace("Cargo.toml", "[dependencies]\n", "[dependencies]\nulo-rpc-nats = \"=0\"\n");
     let why = project.refused(&Options { rpc: true, ..feature("users") });
-    assert!(why.contains("ulo_rpc_nats::Nats::url(") && !why.contains("TCP"), "{why}");
+    assert!(why.contains("ulo add nats"), "{why}");
+}
+
+/// `ulo add` has nothing to add to a manifest that lists the link, so the lines are what is left.
+#[test]
+fn a_link_the_manifest_holds_with_no_server_is_refused_with_the_lines() {
+    let project = Project::new(Transport::Http);
+    project.replace("Cargo.toml", "[dependencies]\n", "[dependencies]\nulo-rpc = \"=0\"\nulo-rpc-tcp = \"=0\"\n");
+    let why = project.refused(&Options { rpc: true, ..feature("users") });
+    for line in ["serves no RPC", "[rpc.tcp]", "ulo_rpc::Server::new(", "src/main.rs"] {
+        assert!(why.contains(line), "no `{line}`:\n{why}");
+    }
+    assert!(!why.contains("ulo add"), "{why}");
 }
 
 #[test]
@@ -382,9 +395,10 @@ fn a_library_with_no_root_module_in_sight_is_named_in_the_refusal() {
 #[test]
 fn the_lines_that_serve_a_transport_are_listed_once_under_each_file_and_only_where_missing() {
     let project = Project::new(Transport::Http);
-    project.replace("Cargo.toml", "[dependencies]\n", "[dependencies]\nulo-rpc = \"=0\"\n");
+    let held = "[dependencies]\nulo-rpc = \"=0\"\nulo-rpc-tcp = \"=0\"\nulo-ws = \"=0\"\n";
+    project.replace("Cargo.toml", "[dependencies]\n", held);
     let why = project.refused(&Options { rpc: true, ws: true, ..feature("users") });
-    for file in ["Cargo.toml", "src/infra.rs"] {
+    for file in ["config/app.toml", "src/infra.rs"] {
         assert_eq!(why.matches(&format!("  {file}\n")).count(), 1, "{file}:\n{why}");
     }
     assert!(!why.contains("ulo-rpc = "), "the project holds it:\n{why}");

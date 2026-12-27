@@ -270,7 +270,7 @@ async fn in_feature(root: &Path, kind: Kind, folder: &str, names: &Names, genera
 /// The nearest directory from `start` upward holding a `Cargo.toml` beside a `src` directory, which
 /// is where `generate` writes however deep in the project it is run. A virtual workspace's root has
 /// no `src`, so the search passes it rather than write beside the members.
-fn project_root(start: &Path) -> Option<PathBuf> {
+pub(super) fn project_root(start: &Path) -> Option<PathBuf> {
     start.ancestors().find(|dir| dir.join("Cargo.toml").is_file() && dir.join("src").is_dir()).map(Path::to_path_buf)
 }
 

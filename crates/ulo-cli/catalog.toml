@@ -15,7 +15,9 @@
 #                   injects. `sample` is the feature's handler file and the controller in it, from
 #                   `src/templates/new/greetings/`; `files` are written at the paths they name,
 #                   each from `src/templates/new/`, and one under `src/` is declared in `main`. A sample
-#                   with `controller = false` registers nothing and its module is `pub`.
+#                   with `controller = false` registers nothing and its module is `pub`. A file's
+#                   `without_sample` is the template `ulo add` writes instead when it leaves the
+#                   sample out.
 #                   `third_party` is manifest lines for crates that are not ulo's. `settings` puts
 #                   the setting in `AppConfig` for a capability with no server, so that a missing
 #                   one fails `wire()`. `needs_running` is what has to be reachable before the
@@ -85,7 +87,7 @@ m.import(ulo_graphql_http::GraphqlModule::for_root(
 ]
 sample = { file = "graphql.rs", type = "GreetingsQuery", controller = false }
 third_party = ['async-graphql = "7"']
-files = [{ path = "src/graphql.rs", template = "graphql/api.rs" }]
+files = [{ path = "src/graphql.rs", template = "graphql/api.rs", without_sample = "graphql/api_alone.rs" }]
 
 [[capability]]
 id = "rpc-tcp"

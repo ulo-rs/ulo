@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-pub(crate) use rust::{root_module, test_only};
+pub(crate) use rust::{root_module, test_only, written_out};
 
 /// The manifest table a dependency line goes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +158,7 @@ struct Staging {
 }
 
 /// A project with edits held in memory.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Staged {
     /// `None` for a project held in memory alone, which reads nothing from disk.
     root: Option<PathBuf>,
@@ -174,6 +174,34 @@ impl Staged {
     pub(crate) fn over(files: impl IntoIterator<Item = (String, String)>) -> Self {
         let files = files.into_iter().map(|(file, text)| (file, Staging { original: None, text })).collect();
         Staged { root: None, files }
+    }
+
+    /// The staged text of `file`; `None` when the project has no such file.
+    pub(crate) fn read(&self, file: &str) -> Result<Option<String>> {
+        self.text(file).map_err(|reason| anyhow::anyhow!("{file} {reason}"))
+    }
+
+    /// The file that declares `module`; `None` when `main` does not name it.
+    pub(crate) fn module_file(&self, module: &ModuleAt) -> Option<String> {
+        self.find_module(module).ok().map(|(file, _)| file)
+    }
+
+    /// Refuses an edited file that cannot be replaced as one: a read-only one, which the rename
+    /// would overwrite, and two names of one file, of which the second would undo the first.
+    pub(crate) fn check(&self) -> Result<()> {
+        let Some(root) = &self.root else { return Ok(()) };
+        let mut seen: BTreeMap<PathBuf, &str> = BTreeMap::new();
+        for (file, _) in self.files.iter().filter(|(_, staging)| staging.original.is_some()) {
+            let path = fs::canonicalize(root.join(file)).with_context(|| format!("Failed to find {file}"))?;
+            let metadata = fs::metadata(&path).with_context(|| format!("Failed to read {file}"))?;
+            if metadata.permissions().readonly() {
+                bail!("{file} is read-only; nothing was written");
+            }
+            if let Some(other) = seen.insert(path, file) {
+                bail!("{other} and {file} are one file; nothing was written");
+            }
+        }
+        Ok(())
     }
 
     /// Every file read or written so far, with its text, by path.
@@ -330,6 +358,7 @@ impl Staged {
     /// the edited files back and removes what was created.
     pub(crate) fn commit(self) -> Result<()> {
         let root = self.root.as_deref().context("a project held in memory has nowhere to be written")?;
+        self.check()?;
         for (file, staging) in &self.files {
             if let Some(original) = &staging.original {
                 let now = fs::read_to_string(root.join(file)).with_context(|| format!("Failed to read {file}"))?;

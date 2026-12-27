@@ -129,6 +129,7 @@ fn yes() -> bool {
 struct Extra {
     path: String,
     template: String,
+    without_sample: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -508,8 +509,10 @@ fn scaffolding(catalog: &Catalog, template: impl Fn(&str) -> Option<String>) -> 
             }
         }
         for extra in &capability.files {
-            if extra.path.is_empty() || template(&extra.template).is_none() {
-                problems.push(format!("{owner} writes `{}` from `{}`, which is not there", extra.path, extra.template));
+            for from in std::iter::once(&extra.template).chain(&extra.without_sample) {
+                if extra.path.is_empty() || template(from).is_none() {
+                    problems.push(format!("{owner} writes `{}` from `{from}`, which is not there", extra.path));
+                }
             }
         }
     }
@@ -778,6 +781,10 @@ fn each_fault_is_reported() {
     scaffold(&capability("http", &|c| c.server = None), "which nothing reads");
     scaffold(&capability("ws", &|c| c.needs.clear()), "has a sample and no server");
     scaffold(&capability("grpc", &|c| c.files[0].template = "grpc/nothing.rs".to_owned()), "which is not there");
+    scaffold(
+        &capability("graphql", &|c| c.files[0].without_sample = Some("graphql/nothing.rs".to_owned())),
+        "graphql/nothing.rs",
+    );
     scaffold(&capability("grpc", &|c| c.also.clear()), "a path into `ulo_health`");
     scaffold(&capability("mongodb", &|c| c.third_party.clear()), "a path into `mongodb`");
     scaffold(&capability("mongodb", &|c| c.third_party.push("ulo-http = \"1\"".to_owned())), "third-party line");

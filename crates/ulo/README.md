@@ -168,7 +168,7 @@ Around them: `ulo-config` (layered configuration), `ulo-health` with `ulo-health
 `ulo-health-grpc` (probes), `ulo-db` with `ulo-db-sqlx`, `-seaorm`, `-diesel`, `-mongodb` and
 `-redis` (a database as a module; each store passes `ulo-db-conformance`, the suite a store written
 outside this repository runs too), `ulo-otel` with `ulo-otel-otlp` (trace context across
-transports), and `ulo-cli` (`ulo new`, `ulo generate`, `ulo dev`).
+transports), and `ulo-cli` (`ulo new`, `ulo add`, `ulo generate`, `ulo dev`).
 
 ## Will it work for me
 
