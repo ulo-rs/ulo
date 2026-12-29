@@ -7,10 +7,10 @@ each service, and a marker type for each method, which a handler binds to.
 
 ```toml
 [dependencies]
-ulo-grpc = "=0.1.0-alpha.5"
+ulo-grpc = "=0.1.0-alpha.6"
 
 [build-dependencies]
-ulo-build = "=0.1.0-alpha.5"
+ulo-build = "=0.1.0-alpha.6"
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

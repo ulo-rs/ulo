@@ -9,12 +9,12 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-graphql = "=0.1.0-alpha.5"
-//! ulo-graphql-http = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-graphql = "=0.1.0-alpha.6"
+//! ulo-graphql-http = "=0.1.0-alpha.6"
 //! # The engine; the example below stands one in.
-//! ulo-graphql-async-graphql = "=0.1.0-alpha.5"
-//! ulo-ws = "=0.1.0-alpha.5"
+//! ulo-graphql-async-graphql = "=0.1.0-alpha.6"
+//! ulo-ws = "=0.1.0-alpha.6"
 //! futures-util = "0.3"
 //! ```
 //!

@@ -11,8 +11,8 @@ Someone testing a runtime, a link, a host or a store depends on a suite instead:
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-conformance-support = { version = "=0.1.0-alpha.5", features = ["tokio"] }
+ulo = "=0.1.0-alpha.6"
+ulo-conformance-support = { version = "=0.1.0-alpha.6", features = ["tokio"] }
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

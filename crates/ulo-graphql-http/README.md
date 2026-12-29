@@ -8,12 +8,12 @@ route.
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-graphql = "=0.1.0-alpha.5"
-ulo-graphql-http = "=0.1.0-alpha.5"
-ulo-graphql-async-graphql = "=0.1.0-alpha.5"
-ulo-http-hyper = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-graphql = "=0.1.0-alpha.6"
+ulo-graphql-http = "=0.1.0-alpha.6"
+ulo-graphql-async-graphql = "=0.1.0-alpha.6"
+ulo-http-hyper = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 async-graphql = "7"
 ```
 

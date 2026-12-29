@@ -8,9 +8,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-http-salvo = "=0.1.0-alpha.5"
-//! ulo-runtime-tokio = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-http-salvo = "=0.1.0-alpha.6"
+//! ulo-runtime-tokio = "=0.1.0-alpha.6"
 //! salvo = "0.92"
 //! ```
 //!

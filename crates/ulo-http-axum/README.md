@@ -8,10 +8,10 @@ mount them at.
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-http = "=0.1.0-alpha.5"
-ulo-http-axum = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-http = "=0.1.0-alpha.6"
+ulo-http-axum = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```

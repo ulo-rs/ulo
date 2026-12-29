@@ -2,7 +2,7 @@
 //! a server, a database or a client to one, `ulo generate` writes a feature or one file into it,
 //! and `ulo dev` runs a project and rebuilds and restarts it when its source changes.
 //!
-//! Installed with `cargo install ulo-cli --version 0.1.0-alpha.5`: without `--version`, cargo
+//! Installed with `cargo install ulo-cli --version 0.1.0-alpha.6`: without `--version`, cargo
 //! installs no pre-release. The `dev` cargo feature, on by default, carries `ulo dev` and the
 //! watcher it needs; `--no-default-features` builds the scaffolding commands alone. The templates
 //! `new`, `add` and `generate` write are compiled into the binary from `src/templates/`.

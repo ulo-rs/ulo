@@ -8,10 +8,10 @@ Calls between services over TCP on smol, for applications built with
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-rpc = "=0.1.0-alpha.5"
-ulo-rpc-tcp-smol = "=0.1.0-alpha.5"
-ulo-runtime-smol = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-rpc = "=0.1.0-alpha.6"
+ulo-rpc-tcp-smol = "=0.1.0-alpha.6"
+ulo-runtime-smol = "=0.1.0-alpha.6"
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

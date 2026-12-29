@@ -6,7 +6,7 @@ and runs a project, rebuilding it when its source changes.
 ## Install
 
 ```bash
-cargo install ulo-cli --version 0.1.0-alpha.5
+cargo install ulo-cli --version 0.1.0-alpha.6
 ```
 
 Rust 1.88 or later. The `dev` feature, on by default, is `ulo dev`; `--no-default-features` leaves
@@ -172,8 +172,8 @@ changes are written as they are printed.
 
 ```bash
 ulo add nats
-#   Cargo.toml            + ulo-rpc = "=0.1.0-alpha.5"
-#   Cargo.toml            + ulo-rpc-nats = "=0.1.0-alpha.5"
+#   Cargo.toml            + ulo-rpc = "=0.1.0-alpha.6"
+#   Cargo.toml            + ulo-rpc-nats = "=0.1.0-alpha.6"
 #   config/app.toml       + [rpc.nats] url = "nats://127.0.0.1:4222"
 #   src/infra.rs          + the setting `url: String` at `rpc.nats` in `AppConfig`
 #   src/main.rs           + the server ulo_rpc::Server::new(ulo_rpc_nats::Nats::url(settings.rpc.nats.url))
