@@ -7,11 +7,11 @@ an executor it builds until Ctrl-C or SIGTERM, and `Smol` over an executor of yo
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-http = "=0.1.0-alpha.5"
-ulo-listener-smol = "=0.1.0-alpha.5"
-ulo-runtime-smol = "=0.1.0-alpha.5"
-ulo-http-hyper = { version = "=0.1.0-alpha.5", default-features = false }
+ulo = "=0.1.0-alpha.6"
+ulo-http = "=0.1.0-alpha.6"
+ulo-listener-smol = "=0.1.0-alpha.6"
+ulo-runtime-smol = "=0.1.0-alpha.6"
+ulo-http-hyper = { version = "=0.1.0-alpha.6", default-features = false }
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

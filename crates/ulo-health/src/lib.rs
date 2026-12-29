@@ -7,10 +7,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-health = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-health = "=0.1.0-alpha.6"
 //! # The HTTP probes; `ulo-health-grpc` for `grpc.health.v1`.
-//! ulo-health-http = "=0.1.0-alpha.5"
+//! ulo-health-http = "=0.1.0-alpha.6"
 //! ```
 //!
 //! ```

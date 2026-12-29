@@ -8,10 +8,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo-grpc = "=0.1.0-alpha.5"
+//! ulo-grpc = "=0.1.0-alpha.6"
 //!
 //! [build-dependencies]
-//! ulo-build = "=0.1.0-alpha.5"
+//! ulo-build = "=0.1.0-alpha.6"
 //! ```
 //!
 //! ```no_run

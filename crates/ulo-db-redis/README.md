@@ -7,10 +7,10 @@ retries at startup, checked for health and closed at shutdown, and injected into
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-config = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
-ulo-db-redis = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-config = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
+ulo-db-redis = "=0.1.0-alpha.6"
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```

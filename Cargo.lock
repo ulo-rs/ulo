@@ -8953,7 +8953,7 @@ checksum = "2896d95c02a80c6d6a5d6e953d479f5ddf2dfdb6a244441010e373ac0fb88971"
 
 [[package]]
 name = "ulo"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-lock",
  "serde",
@@ -8984,7 +8984,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-build"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "prettyplease",
  "prost-build",
@@ -9017,7 +9017,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-cli"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -9042,7 +9042,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-codegen-tests"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "command-fds",
  "flate2",
@@ -9084,7 +9084,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-config"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "jsonc-parser",
  "saphyr",
@@ -9100,7 +9100,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-conformance-support"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-channel",
  "socket2 0.6.5",
@@ -9113,7 +9113,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "serde",
  "tracing",
@@ -9124,7 +9124,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-conformance"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-util",
  "tokio",
@@ -9138,7 +9138,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-diesel"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "deadpool",
  "diesel",
@@ -9162,7 +9162,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-mongodb"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "mongodb",
  "serde",
@@ -9179,7 +9179,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-redis"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "redis",
  "serde",
@@ -9197,7 +9197,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-seaorm"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rustls",
  "sea-orm",
@@ -9218,7 +9218,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-sqlx"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-channel",
  "rustls",
@@ -9238,7 +9238,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-db-sqlx-smol-probe"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "sqlx",
  "tokio",
@@ -9246,7 +9246,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-graphql"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-core",
  "serde",
@@ -9256,7 +9256,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-graphql-async-graphql"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-graphql",
  "futures-util",
@@ -9272,7 +9272,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-graphql-http"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-util",
  "http 1.5.0",
@@ -9292,7 +9292,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-graphql-juniper"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures",
  "juniper",
@@ -9306,7 +9306,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-graphql-ws"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-util",
  "serde",
@@ -9325,7 +9325,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-grpc"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "flate2",
@@ -9380,7 +9380,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-grpc-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9390,7 +9390,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-handler-codegen"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9399,7 +9399,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-health"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-executor",
  "futures-util",
@@ -9413,7 +9413,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-health-grpc"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-util",
  "tokio",
@@ -9429,7 +9429,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-health-http"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "http 1.5.0",
  "http-body-util",
@@ -9445,7 +9445,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "axum",
  "bytes",
@@ -9477,7 +9477,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-actix"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -9498,7 +9498,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-axum"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "axum",
  "futures-util",
@@ -9523,7 +9523,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-conformance"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-net",
  "bytes",
@@ -9552,7 +9552,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-hyper"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-io",
  "async-net",
@@ -9585,7 +9585,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9595,7 +9595,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-poem"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-util",
@@ -9620,7 +9620,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-rocket"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "http 1.5.0",
@@ -9640,7 +9640,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-http-salvo"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-util",
@@ -9666,7 +9666,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-listener-smol"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-io",
  "async-net",
@@ -9686,7 +9686,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-listener-tokio"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "http 1.5.0",
  "hyper-util",
@@ -9703,7 +9703,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-macro-lints"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-util",
  "serde",
@@ -9718,7 +9718,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9730,7 +9730,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-net"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "command-fds",
  "libc",
@@ -9749,7 +9749,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-otel"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -9779,7 +9779,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-otel-otlp"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-trait",
  "bytes",
@@ -9801,7 +9801,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-reexport-facade"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "ulo-http",
  "ulo-reexport-renamed",
@@ -9809,14 +9809,14 @@ dependencies = [
 
 [[package]]
 name = "ulo-reexport-grpc"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "ulo-grpc",
 ]
 
 [[package]]
 name = "ulo-reexport-renamed"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "ulo",
  "ulo-http",
@@ -9824,21 +9824,21 @@ dependencies = [
 
 [[package]]
 name = "ulo-reexport-rpc"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "ulo-rpc",
 ]
 
 [[package]]
 name = "ulo-reexport-ws"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "ulo-ws",
 ]
 
 [[package]]
 name = "ulo-rpc"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-lock",
  "bytes",
@@ -9861,7 +9861,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-conformance"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-executor",
@@ -9877,7 +9877,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-kafka"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-core",
@@ -9898,7 +9898,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9908,7 +9908,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-mqtt"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-core",
@@ -9932,7 +9932,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-nats"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-nats",
  "base64 0.22.1",
@@ -9958,7 +9958,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-rabbitmq"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-core",
@@ -9979,7 +9979,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-redis"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-core",
@@ -10000,7 +10000,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-tcp"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-executor",
  "futures-executor",
@@ -10025,7 +10025,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-tcp-core"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -10040,7 +10040,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-tcp-smol"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-net",
  "futures-executor",
@@ -10060,7 +10060,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-rpc-udp"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "futures-core",
@@ -10079,7 +10079,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-runtime-conformance"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures",
  "tracing",
@@ -10090,7 +10090,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-runtime-smol"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-executor",
  "async-io",
@@ -10109,7 +10109,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-runtime-tokio"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "futures-executor",
  "tokio",
@@ -10123,7 +10123,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-server-hyper"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-io",
  "async-net",
@@ -10144,7 +10144,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-test-certs"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rcgen",
  "rustls",
@@ -10154,7 +10154,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-transport"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-lock",
  "event-listener 5.4.1",
@@ -10172,7 +10172,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-transport-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -10185,7 +10185,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-ws"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-broadcast",
  "async-net",
@@ -10226,7 +10226,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-ws-conformance"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-tungstenite",
  "event-listener 5.4.1",
@@ -10246,7 +10246,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-ws-hyper"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-net",
  "futures-io",
@@ -10282,7 +10282,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-ws-macros"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10292,7 +10292,7 @@ dependencies = [
 
 [[package]]
 name = "ulo-ws-redis"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "async-executor",
  "bytes",

@@ -11,10 +11,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-http-hyper = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-http-hyper = "=0.1.0-alpha.6"
 //! # For `ServerOn` on smol, the second example below:
-//! ulo-listener-smol = "=0.1.0-alpha.5"
+//! ulo-listener-smol = "=0.1.0-alpha.6"
 //! ```
 //!
 //! | Feature | Default | What it adds |

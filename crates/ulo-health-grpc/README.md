@@ -7,11 +7,11 @@ every readiness check is up and `NOT_SERVING` when one is down or the applicatio
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-health = "=0.1.0-alpha.5"
-ulo-health-grpc = "=0.1.0-alpha.5"
-ulo-grpc = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-health = "=0.1.0-alpha.6"
+ulo-health-grpc = "=0.1.0-alpha.6"
+ulo-grpc = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

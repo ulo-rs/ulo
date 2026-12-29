@@ -8,12 +8,12 @@ one for each call, are exported with the caller's trace as their parent and flus
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-http = "=0.1.0-alpha.5"
-ulo-http-hyper = "=0.1.0-alpha.5"
-ulo-otel = "=0.1.0-alpha.5"
-ulo-otel-otlp = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-http = "=0.1.0-alpha.6"
+ulo-http-hyper = "=0.1.0-alpha.6"
+ulo-otel = "=0.1.0-alpha.6"
+ulo-otel-otlp = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 tracing-subscriber = "0.3"
 ```
 

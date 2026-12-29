@@ -8,10 +8,10 @@ where it takes the engine as `Dep<dyn Engine>`.
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-graphql = "=0.1.0-alpha.5"
-ulo-graphql-http = "=0.1.0-alpha.5"
-ulo-graphql-async-graphql = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-graphql = "=0.1.0-alpha.6"
+ulo-graphql-http = "=0.1.0-alpha.6"
+ulo-graphql-async-graphql = "=0.1.0-alpha.6"
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

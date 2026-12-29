@@ -4,9 +4,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-net = "=0.1.0-alpha.5"
-//! ulo-server-hyper = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-net = "=0.1.0-alpha.6"
+//! ulo-server-hyper = "=0.1.0-alpha.6"
 //! hyper = { version = "1", features = ["server", "http1"] }
 //! ```
 //!

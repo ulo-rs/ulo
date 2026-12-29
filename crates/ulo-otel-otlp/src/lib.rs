@@ -4,9 +4,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-otel = "=0.1.0-alpha.5"
-//! ulo-otel-otlp = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-otel = "=0.1.0-alpha.6"
+//! ulo-otel-otlp = "=0.1.0-alpha.6"
 //! ```
 //!
 //! ```

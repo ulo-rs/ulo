@@ -16,15 +16,15 @@ outside this repository runs `ulo-runtime-conformance`, the suite both runtimes 
 
 ## Install
 
-`0.1.0-alpha.5` is the current release, on crates.io. Each crate is pinned with `=`, since a caret
+`0.1.0-alpha.6` is the current release, on crates.io. Each crate is pinned with `=`, since a caret
 on a pre-release also takes a later alpha, which may break this one:
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-http = "=0.1.0-alpha.5"
-ulo-http-hyper = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-http = "=0.1.0-alpha.6"
+ulo-http-hyper = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -32,7 +32,7 @@ Or start from a template. `ulo new` writes a working application with health pro
 pre-release is installed by naming its version:
 
 ```bash
-cargo install ulo-cli --version 0.1.0-alpha.5
+cargo install ulo-cli --version 0.1.0-alpha.6
 ulo new my-app && cd my-app && cargo run
 ```
 
@@ -53,9 +53,9 @@ published container port cannot reach, so the address is overridden:
 
 ```bash
 docker run --rm -it -p 3000:3000 rust:1 bash
-cargo install ulo-cli --version 0.1.0-alpha.5
+cargo install ulo-cli --version 0.1.0-alpha.6
 ulo new my-app && cd my-app
-APP_SERVER__ADDRESS=0.0.0.0:3000 cargo run
+APP_HTTP__ADDRESS=0.0.0.0:3000 cargo run
 ```
 
 ## Quick start

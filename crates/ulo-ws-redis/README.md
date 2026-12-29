@@ -8,11 +8,11 @@ message sent to a room reaches its members in every instance of the application.
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-ws = "=0.1.0-alpha.5"
-ulo-ws-redis = "=0.1.0-alpha.5"
-ulo-http-hyper = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-ws = "=0.1.0-alpha.6"
+ulo-ws-redis = "=0.1.0-alpha.6"
+ulo-http-hyper = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 ```
 
 Each `ulo` crate is pinned with `=`, since a caret on a pre-release also takes a later alpha, which

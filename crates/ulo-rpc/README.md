@@ -8,10 +8,10 @@ calls travel: TCP, UDP or a message broker.
 
 ```toml
 [dependencies]
-ulo = "=0.1.0-alpha.5"
-ulo-rpc = "=0.1.0-alpha.5"
-ulo-rpc-tcp = "=0.1.0-alpha.5"
-ulo-runtime-tokio = "=0.1.0-alpha.5"
+ulo = "=0.1.0-alpha.6"
+ulo-rpc = "=0.1.0-alpha.6"
+ulo-rpc-tcp = "=0.1.0-alpha.6"
+ulo-runtime-tokio = "=0.1.0-alpha.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

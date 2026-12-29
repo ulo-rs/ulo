@@ -7,9 +7,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ulo = "=0.1.0-alpha.5"
-//! ulo-health = "=0.1.0-alpha.5"
-//! ulo-health-grpc = "=0.1.0-alpha.5"
+//! ulo = "=0.1.0-alpha.6"
+//! ulo-health = "=0.1.0-alpha.6"
+//! ulo-health-grpc = "=0.1.0-alpha.6"
 //! ```
 //!
 //! and imports it beside `ulo-health`'s module:

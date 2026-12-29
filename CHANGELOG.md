@@ -7,6 +7,8 @@ any of them may break the one before.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-12-29
+
 ### Added
 
 - `ulo-cli`: `ulo generate feature users --grpc` adds gRPC methods to a feature, with
@@ -200,7 +202,8 @@ No notes were written for this release.
 
 The first pre-release of the rebuilt framework.
 
-[Unreleased]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.5...HEAD
+[Unreleased]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.6...HEAD
+[0.1.0-alpha.6]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.5...v0.1.0-alpha.6
 [0.1.0-alpha.5]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.4...v0.1.0-alpha.5
 [0.1.0-alpha.4]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.3...v0.1.0-alpha.4
 [0.1.0-alpha.3]: https://github.com/ulo-rs/ulo/compare/v0.1.0-alpha.2...v0.1.0-alpha.3
